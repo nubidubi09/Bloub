@@ -20,7 +20,7 @@ struct NotchView: View {
     var body: some View {
         let open = model.isOpen
         VStack(spacing: 0) {
-            if open && model.thinking {
+            if open && (model.thinking || model.listening) {
                 thinkingPill
                     .transition(reduceMotion ? .identity : .modifier(active: Settle(progress: 0, anchor: .top), identity: Settle(progress: 1, anchor: .top)))
             } else if open {
@@ -33,7 +33,7 @@ struct NotchView: View {
                 .transition(reduceMotion ? .identity : .modifier(active: Settle(progress: 0, anchor: .top), identity: Settle(progress: 1, anchor: .top)))
             }
         }
-        .frame(width: open ? (model.thinking ? model.notch.width + 2 * NotchModel.pillSide : NotchModel.barWidth)
+        .frame(width: open ? (model.thinking || model.listening ? model.notch.width + 2 * NotchModel.pillSide : NotchModel.barWidth)
                            : model.notch.width + (model.hovering ? NotchModel.hoverGrow : 0))
         .frame(minHeight: model.notch.height + (model.hovering ? NotchModel.hoverDrop : 0), alignment: .top)
         .padding(.horizontal, NotchModel.flare)
@@ -57,16 +57,17 @@ struct NotchView: View {
             .onTapGesture(perform: onToggle)
     }
 
-    /// After you send: the bar shrinks to a slim pill around the camera. Bloub thinks on the left, three dots pulse
-    /// on the right.
+    /// While you talk, and after you send: a slim pill around the camera. Bloub listens or thinks on the left; on
+    /// the right, three orbs bounce with your voice, or pulse while he thinks.
     private var thinkingPill: some View {
         HStack(spacing: 0) {
-            Bloub(center: model.mascotCenter, caret: nil, typedAt: .distantPast, entrance: .thinking,
-                  maxTravel: 0, maxRight: 0, hidden: 0...0)
+            Bloub(center: model.mascotCenter, caret: nil, typedAt: .distantPast,
+                  entrance: model.listening ? .listening : .thinking, maxTravel: 0, maxRight: 0, hidden: 0...0)
+                .id(model.listening) // a fresh Bloub when listening turns into thinking
                 .frame(width: NotchModel.mascotBox, height: NotchModel.mascotBox)
                 .frame(width: NotchModel.pillSide)
             Spacer(minLength: model.notch.width) // the camera
-            ThinkingDots()
+            ThinkingDots(level: model.listening ? model.micLevel : nil)
                 .frame(width: NotchModel.pillSide)
         }
         .frame(height: NotchModel.mascotBox + 4)
@@ -110,11 +111,20 @@ struct NotchView: View {
     }
 
     private var input: some View {
-        TextField("Ask Bloub", text: $model.text)
-            .textFieldStyle(.plain)
-            .font(Font(Self.font))
-            .foregroundStyle(.white)
-            .focused($typing)
+        HStack {
+            TextField(model.hint ?? "Ask Bloub", text: $model.text)
+                .textFieldStyle(.plain)
+                .font(Font(Self.font))
+                .foregroundStyle(.white)
+                .focused($typing)
+            if model.micTrouble {
+                Button("Choose microphone") { // opens the Mac's Sound settings, where the microphone is picked
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension")!)
+                }
+                .buttonStyle(.bordered)
+                .transition(.modifier(active: Settle(progress: 0, anchor: .trailing), identity: Settle(progress: 1, anchor: .trailing)))
+            }
+        }
             .onSubmit { model.send() }
             .onChange(of: model.text) { model.lastTyped = .now }
             .padding(.horizontal, Self.textInset)
@@ -147,24 +157,30 @@ struct NotchView: View {
     }
 }
 
-/// Three dots right of the camera. A wave runs through them, left to right, every 1.35 s (from the KLAX mascot).
+/// Three dots right of the camera. While Bloub thinks a wave runs through them, left to right, every 1.35 s (from the
+/// KLAX mascot); while you talk they bounce with your voice.
 struct ThinkingDots: View {
+    var level: Double? = nil // while you talk: how loud, 0 to 1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         TimelineView(.animation(paused: reduceMotion)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 5) {
+            HStack(spacing: 2) { // each dot has a fixed 10-point spot, so growing never shifts the gaps
                 ForEach(0..<3, id: \.self) { i in
-                    let p = Self.pulse(i, at: t, still: reduceMotion)
+                    let p = level.map { (scale: 1 + $0 * [0.9, 1.4, 1.1][i], opacity: 0.55 + 0.45 * $0) }
+                        ?? Self.pulse(i, at: t, still: reduceMotion)
                     Circle()
                         .fill(.white.opacity(p.opacity))
                         .frame(width: 7, height: 7)
                         .scaleEffect(p.scale)
+                        .offset(y: reduceMotion ? 0 : -(level ?? 0) * [4, 7, 5][i])
+                        .frame(width: 10, height: 10)
                 }
             }
+            .animation(.spring(duration: 0.18, bounce: 0.5), value: level)
         }
-        .accessibilityLabel("Thinking")
+        .accessibilityLabel(level == nil ? "Thinking" : "Listening")
     }
 
     /// Each dot swells and brightens in turn.

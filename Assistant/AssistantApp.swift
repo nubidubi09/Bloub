@@ -28,7 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notchLog.notice("Input Monitoring allowed: \(allowed)")
         let notch = NotchPanel()
         self.notch = notch
-        shortcut = ModifierShortcut { notch.toggle() }
+        shortcut = ModifierShortcut(onTap: { notch.toggle() },
+                                    onHoldStart: { notch.startListening() },
+                                    onHoldEnd: { notch.stopListening() })
         #if DEBUG
         if CommandLine.arguments.contains("-cycleNotch") { // lets a test open and close the notch without a click
             notch.toggle()

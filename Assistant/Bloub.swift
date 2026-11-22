@@ -7,7 +7,7 @@ import SwiftUI
 /// squints, looks up, frowns and glances around in random order; when the answer comes he looks surprised, then
 /// winks. Typing cancels any show.
 /// Reduce Motion: no moving, zooming, breathing or bob; his face still changes and he still blinks.
-enum BloubEntrance: Equatable { case greet(big: Bool), thinking, answered }
+enum BloubEntrance: Equatable { case greet(big: Bool), listening, thinking, answered }
 
 struct Bloub: View {
     let center: CGPoint             // his home spot on screen, in points
@@ -133,6 +133,8 @@ final class BloubEngine {
                 set(.excited, for: 0.8)
                 route = randomRoute(stops: 2, right: maxTravel)
             }
+        case .listening:
+            set(.surprised, for: 0.45) // all ears
         case .thinking:
             thinking = true
             set(.squint, for: 0.7)

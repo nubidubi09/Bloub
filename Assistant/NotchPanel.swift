@@ -9,6 +9,7 @@ let notchLog = Logger(subsystem: "com.notchassistant.Assistant", category: "notc
 /// SwiftUI was still laid out for the open bar sent AppKit into an endless layout loop and crashed the app.
 final class NotchPanel: NSPanel {
     private let model: NotchModel
+    private let listener = Listener()
     private let notchArea: CGRect // where hovering and clicking count while closed, in screen points
 
     init() {
@@ -40,6 +41,47 @@ final class NotchPanel: NSPanel {
     override var canBecomeKey: Bool { true } // so you can type into the bar
 
     func toggle() { model.isOpen ? collapse() : open() }
+
+    /// You hold Option and Command: the notch becomes the slim pill and listens.
+    func startListening() {
+        guard !model.listening else { return }
+        withAnimation(.spring(duration: 0.4, bounce: 0.2)) {
+            model.listening = true
+            model.micLevel = 0
+        }
+        if !model.isOpen { open() }
+        let model = model
+        Task { [listener] in
+            if let problem = await listener.start(level: { model.micLevel = $0 }) {
+                notchLog.error("listening failed: \(problem, privacy: .public)")
+                withAnimation(.spring(duration: 0.4)) {
+                    model.listening = false
+                    model.hint = problem
+                }
+            }
+        }
+    }
+
+    /// You let go: what you said is sent like a typed question. Nothing said: the notch closes.
+    func stopListening() {
+        guard model.listening else { return }
+        listener.stop { [weak self] said, heardSound in
+            guard let self else { return }
+            notchLog.notice("heard \(said.count) characters")
+            withAnimation(.spring(duration: 0.4)) {
+                self.model.listening = false
+                if said.isEmpty { // stay open and say why
+                    self.model.hint = heardSound ? "Bloub didn't catch that. Hold Option and Command and try again."
+                                                 : "Bloub couldn't hear you."
+                    self.model.micTrouble = !heardSound
+                }
+            }
+            if !said.isEmpty {
+                self.model.text = said
+                self.model.send()
+            }
+        }
+    }
 
     #if DEBUG
     func debugSend(_ text: String) { // lets a test send a question without typing
@@ -145,6 +187,10 @@ final class NotchPanel: NSPanel {
     var hovering = false
     var barSize = CGSize.zero // the visible bar, measured by the view
     var thinking = false      // Bloub is thinking about your question
+    var listening = false     // you hold Option and Command and talk
+    var micLevel = 0.0        // how loud you are while talking, 0 to 1
+    var hint: String?         // shown in the typing row instead of "Ask Bloub", for example when talking can't start
+    var micTrouble = false    // the microphone heard nothing: offer to choose another one
     var justAnswered = false  // the answer just arrived: Bloub reacts to it instead of greeting
     var text = ""
     var question: String?
@@ -181,6 +227,8 @@ final class NotchPanel: NSPanel {
         withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
             self.question = question
             text = ""
+            hint = nil
+            micTrouble = false
             thinking = true
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.thinkSeconds) { [weak self] in
