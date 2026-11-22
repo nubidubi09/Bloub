@@ -1,0 +1,199 @@
+import SwiftUI
+
+/// Closed: a black notch that grows a little under the pointer. Open: a Liquid Glass bar that grows out of the middle
+/// of the notch, with Bloub at the top, your question and the answer, and the typing row at the bottom.
+/// Nothing fades: the shape morphs, its growing outline uncovers the content, and things blur into place.
+/// The conversation scrolls once the bar reaches its full height.
+struct NotchView: View {
+    @Bindable var model: NotchModel
+    let onToggle: () -> Void
+    @FocusState private var typing: Bool
+    @State private var conversationHeight: CGFloat = 0
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let font = NSFont.systemFont(ofSize: 17)
+    private static let textInset: CGFloat = 28 // every line of text starts here, from the bar's left edge
+    private static let bottomPadding: CGFloat = 8
+
+    var body: some View {
+        let open = model.isOpen
+        VStack(spacing: 0) {
+            if open {
+                VStack(alignment: .leading, spacing: 0) {
+                    band
+                    if let question = model.question { conversation(question) }
+                    input
+                }
+                .padding(.bottom, Self.bottomPadding)
+                .transition(reduceMotion ? .identity : .modifier(active: Settle(progress: 0, anchor: .top), identity: Settle(progress: 1, anchor: .top)))
+            }
+        }
+        .frame(width: open ? NotchModel.barWidth : model.notch.width + (model.hovering ? NotchModel.hoverGrow : 0))
+        .frame(minHeight: model.notch.height + (model.hovering ? NotchModel.hoverDrop : 0), alignment: .top)
+        .padding(.horizontal, NotchModel.flare)
+        .background { background(open: open) }
+        .clipShape(NotchShape(flare: NotchModel.flare, radius: open ? 30 : 10)) // the growing outline uncovers the content
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { model.barHeight = $0 }
+        .shadow(color: Color(red: 0, green: 0.16, blue: 0.35).opacity(open ? 0.5 : 0), radius: 14, y: 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .environment(\.colorScheme, .dark)
+        .onChange(of: model.isOpen) { typing = model.isOpen }
+    }
+
+    private var band: some View {
+        Bloub(center: model.mascotCenter, caret: caret, typedAt: model.lastTyped, sentAt: model.sentAt,
+              greetBig: model.greetBig, maxTravel: model.maxTravel, maxRight: model.maxRight)
+            .frame(width: NotchModel.mascotBox, height: NotchModel.mascotBox)
+            .padding(.leading, NotchModel.inset - 3) // the cloud starts 3 points into its box
+            .frame(maxWidth: .infinity, minHeight: model.bandHeight, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onToggle)
+    }
+
+    private var room: CGFloat { model.maxHeight - model.bandHeight - NotchModel.rowHeight - Self.bottomPadding }
+
+    /// Where the end of your text is, seen from Bloub's home spot (points, y down). Nil while the row is empty.
+    private var caret: CGVector? {
+        guard !model.text.isEmpty else { return nil }
+        let width = NSAttributedString(string: model.text, attributes: [.font: Self.font]).size().width
+        let x = Self.textInset + min(width, NotchModel.barWidth - 2 * Self.textInset)
+        let y = model.bandHeight + (model.question == nil ? 0 : min(conversationHeight, room)) + NotchModel.rowHeight / 2
+        return CGVector(dx: x - model.home.x, dy: y - model.home.y)
+    }
+
+    private func conversation(_ question: String) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Text(question)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 15)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                AnswerText(text: NotchModel.answer)
+                    .padding(.horizontal, 16)
+            }
+            .font(Font(Self.font))
+            .foregroundStyle(.white.opacity(0.92))
+            .textSelection(.enabled)
+            .padding(.horizontal, Self.textInset - 16)
+            .padding(.top, 4)
+            .padding(.bottom, 14)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                withAnimation(.spring(duration: 0.45, bounce: 0.15)) { conversationHeight = height }
+            }
+        }
+        .frame(height: min(conversationHeight, room))
+        .id(question) // a new question rises in, the old one settles away
+        .transition(reduceMotion ? .identity : .modifier(active: Settle(progress: 0, anchor: .bottom, rise: 24), identity: Settle(progress: 1, anchor: .bottom, rise: 24)))
+    }
+
+    private var input: some View {
+        TextField("Ask Bloub", text: $model.text)
+            .textFieldStyle(.plain)
+            .font(Font(Self.font))
+            .foregroundStyle(.white)
+            .focused($typing)
+            .onSubmit { withAnimation(.spring(duration: 0.45, bounce: 0.15)) { model.send() } }
+            .onChange(of: model.text) { model.lastTyped = .now }
+            .padding(.horizontal, Self.textInset)
+            .frame(height: NotchModel.rowHeight)
+    }
+
+    /// Apple's Liquid Glass, tinted only lightly so it bends the light at its edges like HALO's glass; solid black
+    /// where it meets the camera; a thin rim from white into light blue and purple. Closed, a black layer covers it,
+    /// and that layer melts away as the bar opens. Reduce Transparency makes it solid, Increase Contrast a white edge.
+    private func background(open: Bool) -> some View {
+        let shape = NotchShape(flare: NotchModel.flare, radius: open ? 30 : 10)
+        return ZStack {
+            if reduceTransparency {
+                shape.fill(Color(white: 0.08))
+            } else {
+                Color.clear.glassEffect(.regular.tint(.black.opacity(0.2)), in: shape)
+            }
+            shape.fill(.black).mask(alignment: .top) {
+                LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: model.bandHeight + 6)
+            }
+            shape.stroke(contrast == .increased ? AnyShapeStyle(.white.opacity(0.7)) : AnyShapeStyle(LinearGradient(colors: [.clear, .white.opacity(0.25),
+                                                 Color(red: 0.6, green: 0.8, blue: 1).opacity(0.35),
+                                                 Color(red: 0.75, green: 0.6, blue: 1).opacity(0.3)],
+                                        startPoint: .top, endPoint: .bottom)), lineWidth: 1)
+            shape.fill(.black).opacity(open ? 0 : 1)
+        }
+    }
+}
+
+/// Things settle into place: they grow from a bit smaller, rise a little and come out of a blur.
+struct Settle: ViewModifier {
+    var progress: Double
+    var anchor: UnitPoint
+    var rise: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(0.6 + 0.4 * progress, anchor: anchor)
+            .offset(y: (1 - progress) * rise)
+            .blur(radius: (1 - progress) * 10)
+            .opacity(min(1, progress * 3)) // only the first third, so it never reads as a fade
+    }
+}
+
+/// The answer appears letter by letter, each one rising out of a blur. With Reduce Motion it is just there.
+struct AnswerText: View {
+    let text: String
+    @State private var progress = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Text(text)
+            .textRenderer(Materialize(progress: reduceMotion ? 1 : progress))
+            .onAppear { withAnimation(.easeOut(duration: 0.9).delay(0.2)) { progress = 1 } }
+    }
+}
+
+struct Materialize: TextRenderer, Animatable {
+    var progress: Double
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+        let glyphs = layout.flatMap { $0 }.flatMap { $0 }
+        let count = Double(max(glyphs.count, 1))
+        for (i, glyph) in glyphs.enumerated() {
+            let p = min(1, max(0, (progress - Double(i) / count * 0.7) / 0.3)) // each glyph takes 30% of the time
+            var g = ctx
+            g.opacity = min(1, p * 3)
+            g.translateBy(x: 0, y: (1 - p) * 6)
+            g.addFilter(.blur(radius: (1 - p) * 5))
+            g.draw(glyph)
+        }
+    }
+}
+
+/// The notch outline: square top, shoulders that bend in from the screen edge, rounded bottom corners.
+struct NotchShape: Shape {
+    var flare: CGFloat
+    var radius: CGFloat
+
+    var animatableData: CGFloat {
+        get { radius }
+        set { radius = newValue }
+    }
+
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
+        p.addArc(tangent1End: CGPoint(x: r.maxX - flare, y: r.minY), tangent2End: CGPoint(x: r.maxX - flare, y: r.minY + flare), radius: flare)
+        p.addArc(tangent1End: CGPoint(x: r.maxX - flare, y: r.maxY), tangent2End: CGPoint(x: r.minX + flare, y: r.maxY), radius: radius)
+        p.addArc(tangent1End: CGPoint(x: r.minX + flare, y: r.maxY), tangent2End: CGPoint(x: r.minX + flare, y: r.minY), radius: radius)
+        p.addArc(tangent1End: CGPoint(x: r.minX + flare, y: r.minY), tangent2End: CGPoint(x: r.minX, y: r.minY), radius: flare)
+        p.closeSubpath()
+        return p
+    }
+}

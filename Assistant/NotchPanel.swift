@@ -1,0 +1,168 @@
+import AppKit
+import SwiftUI
+import os
+
+let notchLog = Logger(subsystem: "com.notchassistant.Assistant", category: "notch")
+
+/// A borderless window on the MacBook notch, always as big as the bar can get. Closed, it lets every click through
+/// to the apps below and watches the mouse itself; open, it takes clicks. It never changes size: shrinking it while
+/// SwiftUI was still laid out for the open bar sent AppKit into an endless layout loop and crashed the app.
+final class NotchPanel: NSPanel {
+    private let model: NotchModel
+    private let notchArea: CGRect // where hovering and clicking count while closed, in screen points
+
+    init() {
+        let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main!
+        let notch = Self.notchRect(screen: screen.frame, leftArea: screen.auxiliaryTopLeftArea,
+                                   rightArea: screen.auxiliaryTopRightArea, topInset: screen.safeAreaInsets.top)
+        model = NotchModel(notch: notch.size, maxHeight: (screen.frame.height * 0.4).rounded())
+        notchArea = CGRect(x: notch.minX - NotchModel.flare - NotchModel.hoverGrow / 2, y: notch.minY - NotchModel.hoverDrop,
+                           width: notch.width + 2 * NotchModel.flare + NotchModel.hoverGrow, height: notch.height + NotchModel.hoverDrop)
+        let width = NotchModel.barWidth + 2 * (NotchModel.flare + NotchModel.shadowRoom)
+        let height = model.maxHeight + NotchModel.shadowRoom
+        let frame = CGRect(x: notch.midX - width / 2, y: notch.maxY - height, width: width, height: height)
+        model.mascotCenter = CGPoint(x: notch.midX - NotchModel.barWidth / 2 + model.home.x, y: notch.maxY - model.home.y)
+        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = true // closed: clicks go to the apps below
+        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        let hosting = NSHostingView(rootView: NotchView(model: model, onToggle: { [weak self] in self?.toggle() }))
+        hosting.sizingOptions = [] // the window's size is set here, never by SwiftUI
+        contentView = hosting
+        orderFrontRegardless()
+        installMouseWatchers()
+        notchLog.notice("notch window at \(NSStringFromRect(self.frame), privacy: .public)")
+    }
+
+    override var canBecomeKey: Bool { true } // so you can type into the bar
+
+    func toggle() { model.isOpen ? collapse() : open() }
+
+    private func open() {
+        ignoresMouseEvents = false
+        makeKeyAndOrderFront(nil)
+        model.greetBig = model.closedAt.map { Date.now.timeIntervalSince($0) > 600 } ?? true // away 10 min: big hello
+        withAnimation(.spring(duration: 0.5, bounce: 0.22)) {
+            model.hovering = false
+            model.isOpen = true
+        }
+    }
+
+    func collapse() {
+        guard model.isOpen else { return }
+        ignoresMouseEvents = true
+        withAnimation(.spring(duration: 0.35, bounce: 0)) {
+            model.isOpen = false
+        } completion: { [weak self] in
+            guard let self, !self.model.isOpen else { return }
+            model.closedAt = .now
+            orderOut(nil) // hands the keyboard back to the app you were using
+            orderFrontRegardless()
+        }
+    }
+
+    /// Closed: a click on the notch opens it, and the notch grows a little (with a soft tick on Force Touch trackpads)
+    /// while the pointer is over it. Open: a click anywhere outside the bar closes it.
+    private func installMouseWatchers() {
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        _ = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.model.isOpen {
+                    self.collapse()
+                } else if event.type == .leftMouseDown, self.notchArea.contains(NSEvent.mouseLocation) {
+                    notchLog.notice("notch clicked")
+                    self.open()
+                }
+            }
+        }
+        _ = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
+            guard let self, model.isOpen else { return event }
+            if event.window !== self || !barRect.contains(event.locationInWindow) { // somewhere else, or our empty part
+                collapse()
+                return event.window === self ? nil : event
+            }
+            return event
+        }
+        _ = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateHover() }
+        }
+    }
+
+    /// The visible bar, in window points (origin bottom left).
+    private var barRect: CGRect {
+        let width = NotchModel.barWidth + 2 * NotchModel.flare
+        return CGRect(x: (frame.width - width) / 2, y: frame.height - model.barHeight, width: width, height: model.barHeight)
+    }
+
+    private func updateHover() {
+        let over = !model.isOpen && notchArea.contains(NSEvent.mouseLocation)
+        guard over != model.hovering else { return }
+        if over { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
+        withAnimation(.spring(duration: 0.3, bounce: over ? 0.4 : 0)) { model.hovering = over }
+    }
+
+    // Without this, macOS pushes borderless windows down below the menu bar.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    /// The notch is the gap between the menu bar areas left and right of the camera.
+    nonisolated static func notchRect(screen: CGRect, leftArea: CGRect?, rightArea: CGRect?, topInset: CGFloat) -> CGRect {
+        guard let leftArea, let rightArea, topInset > 0 else {
+            return CGRect(x: screen.midX - 100, y: screen.maxY - 32, width: 200, height: 32) // screen without a notch
+        }
+        let width = screen.width - leftArea.width - rightArea.width
+        return CGRect(x: screen.midX - width / 2, y: screen.maxY - topInset, width: width, height: topInset)
+    }
+}
+
+@Observable final class NotchModel {
+    static let flare: CGFloat = 14       // how far the bent-in shoulders reach out at the top
+    static let barWidth: CGFloat = 440
+    static let rowHeight: CGFloat = 48   // the typing row
+    static let shadowRoom: CGFloat = 24
+    static let inset: CGFloat = 20
+    static let mascotBox: CGFloat = 40   // Bloub's drawing box; the cloud fills about 84% of its width
+    static let hoverGrow: CGFloat = 16   // how much wider the closed notch gets under the pointer
+    static let hoverDrop: CGFloat = 5    // and how much taller
+    static let answer = "Hey, not linked yet" // until the AI is connected in slice 4
+
+    let notch: CGSize
+    let maxHeight: CGFloat // the open bar never gets taller than 40% of the screen
+    var isOpen = false
+    var hovering = false
+    var barHeight: CGFloat = 0 // the open bar's height, measured by the view
+    var text = ""
+    var question: String?
+    var lastTyped = Date.distantPast
+    var sentAt = Date.distantPast
+    var closedAt: Date?
+    var greetBig = true
+    var mascotCenter = CGPoint.zero // in screen points, for the eyes to aim from
+
+    init(notch: CGSize, maxHeight: CGFloat) {
+        self.notch = notch
+        self.maxHeight = maxHeight
+    }
+
+    var bandHeight: CGFloat { notch.height + 6 } // the black strip at the top, where Bloub sits
+
+    /// Bloub's home spot in the bar (points from its top left). He looks from here.
+    var home: CGPoint { CGPoint(x: Self.inset - 3 + 0.53 * Self.mascotBox, y: (bandHeight - Self.mascotBox) / 2 + 0.45 * Self.mascotBox) }
+
+    /// How far right Bloub may zoom inside the bar.
+    var maxRight: CGFloat { Self.barWidth - 12 - (Self.inset - 3) - Self.mascotBox }
+
+    /// How far Bloub can wander right and still stay left of the camera, which would hide him.
+    var maxTravel: CGFloat { max(0, (Self.barWidth - notch.width) / 2 - 6 - Self.mascotBox - (Self.inset - 3)) }
+
+    func send() {
+        let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { return }
+        self.question = question
+        text = ""
+        sentAt = .now
+    }
+}

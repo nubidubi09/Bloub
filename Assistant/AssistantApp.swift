@@ -6,12 +6,36 @@
 //
 
 import SwiftUI
+import os
 
 @main
 struct AssistantApp: App {
+    @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
+
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        Settings { EmptyView() }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var notch: NotchPanel?
+    private var shortcut: ModifierShortcut?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // macOS hides which keys are held in other apps unless the app may watch keyboard input
+        // (System Settings > Privacy & Security > Input Monitoring). The first time, this shows the request.
+        let allowed = CGPreflightListenEventAccess() || CGRequestListenEventAccess()
+        notchLog.notice("Input Monitoring allowed: \(allowed)")
+        let notch = NotchPanel()
+        self.notch = notch
+        shortcut = ModifierShortcut { notch.toggle() }
+        #if DEBUG
+        if CommandLine.arguments.contains("-cycleNotch") { // lets a test open and close the notch without a click
+            notch.toggle()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { notch.toggle() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { notch.toggle() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { notch.toggle() }
         }
+        #endif
     }
 }
