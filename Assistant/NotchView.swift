@@ -7,6 +7,7 @@ import SwiftUI
 struct NotchView: View {
     @Bindable var model: NotchModel
     let onToggle: () -> Void
+    let onOpenApp: () -> Void
     @FocusState private var typing: Bool
     @State private var conversationHeight: CGFloat = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -47,14 +48,28 @@ struct NotchView: View {
     }
 
     private var band: some View {
-        Bloub(center: model.mascotCenter, caret: caret, typedAt: model.lastTyped,
-              entrance: model.justAnswered ? .answered : .greet(big: model.greetBig),
-              maxTravel: model.maxTravel, maxRight: model.maxRight, hidden: model.hidden)
-            .frame(width: NotchModel.mascotBox, height: NotchModel.mascotBox)
-            .padding(.leading, NotchModel.inset - 3) // the cloud starts 3 points into its box
-            .frame(maxWidth: .infinity, minHeight: model.bandHeight, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onToggle)
+        HStack {
+            Bloub(center: model.mascotCenter, caret: caret, typedAt: model.lastTyped,
+                  entrance: model.answeredRecently ? .answered : .greet(big: model.greetBig),
+                  maxTravel: model.maxTravel, maxRight: model.maxRight, hidden: model.hidden)
+                .frame(width: NotchModel.mascotBox, height: NotchModel.mascotBox)
+                .padding(.leading, NotchModel.inset - 3) // the cloud starts 3 points into its box
+            Spacer()
+            Button(action: onOpenApp) { // right of the camera: carry this chat over into the app window
+                Image(systemName: "macwindow")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Open in the app")
+            .accessibilityLabel("Open in the app")
+            .padding(.trailing, NotchModel.inset - 6)
+        }
+        .frame(maxWidth: .infinity, minHeight: model.bandHeight)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onToggle)
     }
 
     /// While you talk, and after you send: a slim pill around the camera. Bloub listens or thinks on the left; on
@@ -92,8 +107,10 @@ struct NotchView: View {
                     .padding(.vertical, 15)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                AnswerText(text: NotchModel.answer)
-                    .padding(.horizontal, 16)
+                if let answer = model.answer {
+                    AnswerText(text: answer)
+                        .padding(.horizontal, 16)
+                }
             }
             .font(Font(Self.font))
             .foregroundStyle(.white.opacity(0.92))
@@ -161,6 +178,7 @@ struct NotchView: View {
 /// KLAX mascot); while you talk they bounce with your voice.
 struct ThinkingDots: View {
     var level: Double? = nil // while you talk: how loud, 0 to 1
+    var ink: Color = .white
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -171,7 +189,7 @@ struct ThinkingDots: View {
                     let p = level.map { (scale: 1 + $0 * [0.9, 1.4, 1.1][i], opacity: 0.55 + 0.45 * $0) }
                         ?? Self.pulse(i, at: t, still: reduceMotion)
                     Circle()
-                        .fill(.white.opacity(p.opacity))
+                        .fill(ink.opacity(p.opacity))
                         .frame(width: 7, height: 7)
                         .scaleEffect(p.scale)
                         .offset(y: reduceMotion ? 0 : -(level ?? 0) * [4, 7, 5][i])

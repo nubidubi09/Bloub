@@ -12,11 +12,14 @@ final class NotchPanel: NSPanel {
     private let listener = Listener()
     private let notchArea: CGRect // where hovering and clicking count while closed, in screen points
 
-    init() {
+    private let onOpenApp: (UUID?) -> Void
+
+    init(store: ChatStore, onOpenApp: @escaping (UUID?) -> Void) {
+        self.onOpenApp = onOpenApp
         let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main!
         let notch = Self.notchRect(screen: screen.frame, leftArea: screen.auxiliaryTopLeftArea,
                                    rightArea: screen.auxiliaryTopRightArea, topInset: screen.safeAreaInsets.top)
-        model = NotchModel(notch: notch.size, maxHeight: (screen.frame.height * 0.4).rounded())
+        model = NotchModel(notch: notch.size, maxHeight: (screen.frame.height * 0.4).rounded(), store: store)
         notchArea = CGRect(x: notch.minX - NotchModel.flare - NotchModel.hoverGrow / 2, y: notch.minY - NotchModel.hoverDrop,
                            width: notch.width + 2 * NotchModel.flare + NotchModel.hoverGrow, height: notch.height + NotchModel.hoverDrop)
         let width = NotchModel.barWidth + 2 * (NotchModel.flare + NotchModel.shadowRoom)
@@ -30,7 +33,8 @@ final class NotchPanel: NSPanel {
         ignoresMouseEvents = true // closed: clicks go to the apps below
         level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        let hosting = NSHostingView(rootView: NotchView(model: model, onToggle: { [weak self] in self?.toggle() }))
+        let hosting = NSHostingView(rootView: NotchView(model: model, onToggle: { [weak self] in self?.toggle() },
+                                                        onOpenApp: { [weak self] in self?.openInApp() }))
         hosting.sizingOptions = [] // the window's size is set here, never by SwiftUI
         contentView = hosting
         orderFrontRegardless()
@@ -41,6 +45,13 @@ final class NotchPanel: NSPanel {
     override var canBecomeKey: Bool { true } // so you can type into the bar
 
     func toggle() { model.isOpen ? collapse() : open() }
+
+    /// The notch's button: closes the notch and opens this chat in the app window.
+    private func openInApp() {
+        let chat = model.chatID
+        collapse()
+        onOpenApp(chat)
+    }
 
     /// You hold Option and Command: the notch becomes the slim pill and listens.
     func startListening() {
@@ -94,7 +105,7 @@ final class NotchPanel: NSPanel {
         ignoresMouseEvents = false
         makeKeyAndOrderFront(nil)
         model.greetBig = model.closedAt.map { Date.now.timeIntervalSince($0) > 600 } ?? true // away 10 min: big hello
-        model.justAnswered = false
+        model.chatID = nil // each opening starts fresh; earlier chats wait in the app
         withAnimation(.spring(duration: 0.5, bounce: 0.22)) {
             model.hovering = false
             model.isOpen = true
@@ -178,30 +189,41 @@ final class NotchPanel: NSPanel {
     static let hoverGrow: CGFloat = 16   // how much wider the closed notch gets under the pointer
     static let hoverDrop: CGFloat = 5    // and how much taller
     static let pillSide: CGFloat = 56    // the thinking pill reaches this far past the camera on each side
-    static let thinkSeconds = 2.0        // a pretend think until the AI is connected
-    static let answer = "Hey, not linked yet" // until the AI is connected in slice 4
 
     let notch: CGSize
     let maxHeight: CGFloat // the open bar never gets taller than 40% of the screen
     var isOpen = false
     var hovering = false
     var barSize = CGSize.zero // the visible bar, measured by the view
-    var thinking = false      // Bloub is thinking about your question
     var listening = false     // you hold Option and Command and talk
     var micLevel = 0.0        // how loud you are while talking, 0 to 1
     var hint: String?         // shown in the typing row instead of "Ask Bloub", for example when talking can't start
     var micTrouble = false    // the microphone heard nothing: offer to choose another one
-    var justAnswered = false  // the answer just arrived: Bloub reacts to it instead of greeting
     var text = ""
-    var question: String?
+    let store: ChatStore
+    var chatID: UUID? // the chat this opening of the notch belongs to; nil until you ask something
     var lastTyped = Date.distantPast
     var closedAt: Date?
     var greetBig = true
     var mascotCenter = CGPoint.zero // in screen points, for the eyes to aim from
 
-    init(notch: CGSize, maxHeight: CGFloat) {
+    init(notch: CGSize, maxHeight: CGFloat, store: ChatStore) {
         self.notch = notch
         self.maxHeight = maxHeight
+        self.store = store
+    }
+
+    // The notch shows the last question and answer of its chat, from the shared store.
+    var question: String? { store.chat(chatID)?.messages.last { $0.role == .user }?.text }
+    var answer: String? {
+        guard let last = store.chat(chatID)?.messages.last, last.role == .assistant else { return nil }
+        return last.text
+    }
+    var thinking: Bool { store.isThinking(chatID) }
+    /// The answer just arrived: Bloub reacts to it instead of greeting.
+    var answeredRecently: Bool {
+        guard let last = store.chat(chatID)?.messages.last, last.role == .assistant else { return false }
+        return Date.now.timeIntervalSince(last.date) < 1.5
     }
 
     var bandHeight: CGFloat { notch.height + 6 } // the black strip at the top, where Bloub sits
@@ -224,18 +246,13 @@ final class NotchPanel: NSPanel {
     func send() {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
+        let id = chatID ?? store.newChat()
         withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
-            self.question = question
+            chatID = id
+            store.ask(question, in: id)
             text = ""
             hint = nil
             micTrouble = false
-            thinking = true
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.thinkSeconds) { [weak self] in
-            withAnimation(.spring(duration: 0.5, bounce: 0.2)) {
-                self?.thinking = false
-                self?.justAnswered = true
-            }
         }
     }
 }

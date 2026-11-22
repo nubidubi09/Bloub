@@ -17,6 +17,8 @@ struct Bloub: View {
     let maxTravel: CGFloat          // how far right he may drift in the strip without hiding behind the camera
     let maxRight: CGFloat           // how far right he may zoom inside the bar
     let hidden: ClosedRange<CGFloat> // sideways positions where the camera would hide him unless he is low enough
+    var ink: Color = .white          // his body: white on the black notch, the text colour in the app window
+    var eyes: Color = .black         // his eyes: the background they sit on
     @State private var engine = BloubEngine()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -36,7 +38,7 @@ struct Bloub: View {
                 body.rotate(by: .degrees(f.rot + f.gx * 3))
                 body.scaleBy(x: f.sx * (1 + f.stretch) * (1 - 0.007 * f.breathe), y: f.sy * (1 - 0.7 * f.stretch) * (1 + 0.014 * f.breathe))
                 body.translateBy(x: -50, y: -62)
-                body.fill(BloubEngine.cloud, with: .color(.white))
+                body.fill(BloubEngine.cloud, with: .color(ink))
                 let squeeze = 1 - 0.07 * min(1, abs(f.gx))
                 for e in f.eyes { // x, y, width, height, tilt
                     let w = max(0.1, e[2]), h = max(0.1, e[3])
@@ -45,7 +47,7 @@ struct Bloub: View {
                     eye.rotate(by: .degrees(e[4]))
                     eye.scaleBy(x: 1, y: f.blink)
                     eye.fill(Path(roundedRect: CGRect(x: -w / 2, y: -h / 2, width: w, height: h), cornerRadius: min(w, h) / 2),
-                             with: .color(.black))
+                             with: .color(eyes))
                 }
             }
             .offset(x: f.px, y: f.py)
