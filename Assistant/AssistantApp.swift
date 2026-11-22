@@ -36,6 +36,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { notch.toggle() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { notch.toggle() }
         }
+        if CommandLine.arguments.contains("-sendNotch") { // open, ask, think, answer, close, open again
+            notch.toggle()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { notch.debugSend("Hi") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { notch.toggle() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.5) { notch.toggle() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.5) { notch.debugSend("Again") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 7) { notch.toggle() }
+        }
         #endif
     }
 }

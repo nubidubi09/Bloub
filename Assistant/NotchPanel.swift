@@ -41,10 +41,18 @@ final class NotchPanel: NSPanel {
 
     func toggle() { model.isOpen ? collapse() : open() }
 
+    #if DEBUG
+    func debugSend(_ text: String) { // lets a test send a question without typing
+        model.text = text
+        model.send()
+    }
+    #endif
+
     private func open() {
         ignoresMouseEvents = false
         makeKeyAndOrderFront(nil)
         model.greetBig = model.closedAt.map { Date.now.timeIntervalSince($0) > 600 } ?? true // away 10 min: big hello
+        model.justAnswered = false
         withAnimation(.spring(duration: 0.5, bounce: 0.22)) {
             model.hovering = false
             model.isOpen = true
@@ -94,8 +102,8 @@ final class NotchPanel: NSPanel {
 
     /// The visible bar, in window points (origin bottom left).
     private var barRect: CGRect {
-        let width = NotchModel.barWidth + 2 * NotchModel.flare
-        return CGRect(x: (frame.width - width) / 2, y: frame.height - model.barHeight, width: width, height: model.barHeight)
+        let size = model.barSize
+        return CGRect(x: (frame.width - size.width) / 2, y: frame.height - size.height, width: size.width, height: size.height)
     }
 
     private func updateHover() {
@@ -127,17 +135,20 @@ final class NotchPanel: NSPanel {
     static let mascotBox: CGFloat = 40   // Bloub's drawing box; the cloud fills about 84% of its width
     static let hoverGrow: CGFloat = 16   // how much wider the closed notch gets under the pointer
     static let hoverDrop: CGFloat = 5    // and how much taller
+    static let pillSide: CGFloat = 56    // the thinking pill reaches this far past the camera on each side
+    static let thinkSeconds = 2.0        // a pretend think until the AI is connected
     static let answer = "Hey, not linked yet" // until the AI is connected in slice 4
 
     let notch: CGSize
     let maxHeight: CGFloat // the open bar never gets taller than 40% of the screen
     var isOpen = false
     var hovering = false
-    var barHeight: CGFloat = 0 // the open bar's height, measured by the view
+    var barSize = CGSize.zero // the visible bar, measured by the view
+    var thinking = false      // Bloub is thinking about your question
+    var justAnswered = false  // the answer just arrived: Bloub reacts to it instead of greeting
     var text = ""
     var question: String?
     var lastTyped = Date.distantPast
-    var sentAt = Date.distantPast
     var closedAt: Date?
     var greetBig = true
     var mascotCenter = CGPoint.zero // in screen points, for the eyes to aim from
@@ -155,14 +166,28 @@ final class NotchPanel: NSPanel {
     /// How far right Bloub may zoom inside the bar.
     var maxRight: CGFloat { Self.barWidth - 12 - (Self.inset - 3) - Self.mascotBox }
 
+    /// Sideways positions where the camera would hide Bloub, unless he is below it.
+    var hidden: ClosedRange<CGFloat> {
+        let half = 0.42 * Self.mascotBox
+        return ((Self.barWidth - notch.width) / 2 - home.x - half)...((Self.barWidth + notch.width) / 2 - home.x + half)
+    }
+
     /// How far Bloub can wander right and still stay left of the camera, which would hide him.
     var maxTravel: CGFloat { max(0, (Self.barWidth - notch.width) / 2 - 6 - Self.mascotBox - (Self.inset - 3)) }
 
     func send() {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
-        self.question = question
-        text = ""
-        sentAt = .now
+        withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
+            self.question = question
+            text = ""
+            thinking = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.thinkSeconds) { [weak self] in
+            withAnimation(.spring(duration: 0.5, bounce: 0.2)) {
+                self?.thinking = false
+                self?.justAnswered = true
+            }
+        }
     }
 }

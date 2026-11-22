@@ -20,7 +20,10 @@ struct NotchView: View {
     var body: some View {
         let open = model.isOpen
         VStack(spacing: 0) {
-            if open {
+            if open && model.thinking {
+                thinkingPill
+                    .transition(reduceMotion ? .identity : .modifier(active: Settle(progress: 0, anchor: .top), identity: Settle(progress: 1, anchor: .top)))
+            } else if open {
                 VStack(alignment: .leading, spacing: 0) {
                     band
                     if let question = model.question { conversation(question) }
@@ -30,12 +33,13 @@ struct NotchView: View {
                 .transition(reduceMotion ? .identity : .modifier(active: Settle(progress: 0, anchor: .top), identity: Settle(progress: 1, anchor: .top)))
             }
         }
-        .frame(width: open ? NotchModel.barWidth : model.notch.width + (model.hovering ? NotchModel.hoverGrow : 0))
+        .frame(width: open ? (model.thinking ? model.notch.width + 2 * NotchModel.pillSide : NotchModel.barWidth)
+                           : model.notch.width + (model.hovering ? NotchModel.hoverGrow : 0))
         .frame(minHeight: model.notch.height + (model.hovering ? NotchModel.hoverDrop : 0), alignment: .top)
         .padding(.horizontal, NotchModel.flare)
         .background { background(open: open) }
         .clipShape(NotchShape(flare: NotchModel.flare, radius: open ? 30 : 10)) // the growing outline uncovers the content
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { model.barHeight = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { model.barSize = $0 }
         .shadow(color: Color(red: 0, green: 0.16, blue: 0.35).opacity(open ? 0.5 : 0), radius: 14, y: 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
@@ -43,13 +47,29 @@ struct NotchView: View {
     }
 
     private var band: some View {
-        Bloub(center: model.mascotCenter, caret: caret, typedAt: model.lastTyped, sentAt: model.sentAt,
-              greetBig: model.greetBig, maxTravel: model.maxTravel, maxRight: model.maxRight)
+        Bloub(center: model.mascotCenter, caret: caret, typedAt: model.lastTyped,
+              entrance: model.justAnswered ? .answered : .greet(big: model.greetBig),
+              maxTravel: model.maxTravel, maxRight: model.maxRight, hidden: model.hidden)
             .frame(width: NotchModel.mascotBox, height: NotchModel.mascotBox)
             .padding(.leading, NotchModel.inset - 3) // the cloud starts 3 points into its box
             .frame(maxWidth: .infinity, minHeight: model.bandHeight, alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture(perform: onToggle)
+    }
+
+    /// After you send: the bar shrinks to a slim pill around the camera. Bloub thinks on the left, three dots pulse
+    /// on the right.
+    private var thinkingPill: some View {
+        HStack(spacing: 0) {
+            Bloub(center: model.mascotCenter, caret: nil, typedAt: .distantPast, entrance: .thinking,
+                  maxTravel: 0, maxRight: 0, hidden: 0...0)
+                .frame(width: NotchModel.mascotBox, height: NotchModel.mascotBox)
+                .frame(width: NotchModel.pillSide)
+            Spacer(minLength: model.notch.width) // the camera
+            ThinkingDots()
+                .frame(width: NotchModel.pillSide)
+        }
+        .frame(height: NotchModel.mascotBox + 4)
     }
 
     private var room: CGFloat { model.maxHeight - model.bandHeight - NotchModel.rowHeight - Self.bottomPadding }
@@ -95,10 +115,11 @@ struct NotchView: View {
             .font(Font(Self.font))
             .foregroundStyle(.white)
             .focused($typing)
-            .onSubmit { withAnimation(.spring(duration: 0.45, bounce: 0.15)) { model.send() } }
+            .onSubmit { model.send() }
             .onChange(of: model.text) { model.lastTyped = .now }
             .padding(.horizontal, Self.textInset)
             .frame(height: NotchModel.rowHeight)
+            .onAppear { typing = true } // ready to type again when the answer is there
     }
 
     /// Apple's Liquid Glass, tinted only lightly so it bends the light at its edges like HALO's glass; solid black
@@ -123,6 +144,35 @@ struct NotchView: View {
                                         startPoint: .top, endPoint: .bottom)), lineWidth: 1)
             shape.fill(.black).opacity(open ? 0 : 1)
         }
+    }
+}
+
+/// Three dots right of the camera. A wave runs through them, left to right, every 1.35 s (from the KLAX mascot).
+struct ThinkingDots: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 5) {
+                ForEach(0..<3, id: \.self) { i in
+                    let p = Self.pulse(i, at: t, still: reduceMotion)
+                    Circle()
+                        .fill(.white.opacity(p.opacity))
+                        .frame(width: 7, height: 7)
+                        .scaleEffect(p.scale)
+                }
+            }
+        }
+        .accessibilityLabel("Thinking")
+    }
+
+    /// Each dot swells and brightens in turn.
+    nonisolated static func pulse(_ i: Int, at t: Double, still: Bool) -> (scale: Double, opacity: Double) {
+        if still { return (1, i == 1 ? 1 : 0.45) }
+        let ph = t / 1.35 - Double(i) / 3
+        let c = 0.5 + 0.5 * cos(2 * .pi * (ph - ph.rounded(.down)))
+        return (1 + 0.2 * c * c * c, 0.42 + 0.58 * pow(c, 1.5))
     }
 }
 

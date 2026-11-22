@@ -1,18 +1,22 @@
 import SwiftUI
 
 /// Bloub, ported from the KLAX Campus mascot (src/components/Mascot.tsx): same cloud, same springs, same moods.
-/// He is glad you are here: after 10 minutes away he zooms around the bar when you open it, otherwise he gives a
-/// quick happy hop. He follows the pointer, glances around and drifts on his own, winks or frowns now and then,
-/// watches your text while you type, and looks surprised and then winks when you send. Typing cancels any show.
+/// He is glad you are here: when you open the notch he hops and dashes around, and after 10 minutes away he zooms
+/// through the whole bar. Every route is random. He follows the pointer, glances around, and at random moments
+/// winks, frowns, hops or dashes off. While you type he drifts toward your text and watches it. While he thinks he
+/// squints, looks up, frowns and glances around in random order; when the answer comes he looks surprised, then
+/// winks. Typing cancels any show.
 /// Reduce Motion: no moving, zooming, breathing or bob; his face still changes and he still blinks.
+enum BloubEntrance: Equatable { case greet(big: Bool), thinking, answered }
+
 struct Bloub: View {
-    let center: CGPoint    // his home spot on screen, in points
-    let caret: CGVector?   // the end of your text, seen from his home spot (points, y down)
-    let typedAt: Date      // when the last key was typed
-    let sentAt: Date       // when you last sent something
-    let greetBig: Bool     // you were away a while: zoom around instead of a small hop
-    let maxTravel: CGFloat // how far right he may drift in the strip without hiding behind the camera
-    let maxRight: CGFloat  // how far right he may zoom inside the bar
+    let center: CGPoint             // his home spot on screen, in points
+    let caret: CGVector?            // the end of your text, seen from his home spot (points, y down)
+    let typedAt: Date               // when the last key was typed
+    let entrance: BloubEntrance     // how he arrives
+    let maxTravel: CGFloat          // how far right he may drift in the strip without hiding behind the camera
+    let maxRight: CGFloat           // how far right he may zoom inside the bar
+    let hidden: ClosedRange<CGFloat> // sideways positions where the camera would hide him unless he is low enough
     @State private var engine = BloubEngine()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -27,15 +31,16 @@ struct Bloub: View {
                 ctx.rotate(by: .degrees(-3 * f.bob))
                 ctx.translateBy(x: -50, y: -90 - 5 * f.bob)
                 // the body leans toward where he looks, stretches with speed and breathes
-                ctx.translateBy(x: 50 + f.tx + f.gx * 1.2, y: 62 + f.ty)
-                ctx.rotate(by: .degrees(f.rot + f.gx * 3))
-                ctx.scaleBy(x: f.sx * (1 + f.stretch) * (1 - 0.007 * f.breathe), y: f.sy * (1 - 0.7 * f.stretch) * (1 + 0.014 * f.breathe))
-                ctx.translateBy(x: -50, y: -62)
-                ctx.fill(BloubEngine.cloud, with: .color(.white))
+                var body = ctx
+                body.translateBy(x: 50 + f.tx + f.gx * 1.2, y: 62 + f.ty)
+                body.rotate(by: .degrees(f.rot + f.gx * 3))
+                body.scaleBy(x: f.sx * (1 + f.stretch) * (1 - 0.007 * f.breathe), y: f.sy * (1 - 0.7 * f.stretch) * (1 + 0.014 * f.breathe))
+                body.translateBy(x: -50, y: -62)
+                body.fill(BloubEngine.cloud, with: .color(.white))
                 let squeeze = 1 - 0.07 * min(1, abs(f.gx))
                 for e in f.eyes { // x, y, width, height, tilt
                     let w = max(0.1, e[2]), h = max(0.1, e[3])
-                    var eye = ctx
+                    var eye = body
                     eye.translateBy(x: 53.4 + (e[0] - 53.4) * squeeze + f.gx * 7, y: e[1] + f.gy * 5)
                     eye.rotate(by: .degrees(e[4]))
                     eye.scaleBy(x: 1, y: f.blink)
@@ -45,16 +50,18 @@ struct Bloub: View {
             }
             .offset(x: f.px, y: f.py)
         }
-        .onAppear { engine.greet(big: greetBig, maxRight: maxRight) }
-        .onChange(of: sentAt) { engine.sent() }
-        .accessibilityLabel("Bloub")
+        .onAppear { engine.start(entrance, maxRight: maxRight, maxTravel: maxTravel, hidden: hidden) }
+        .accessibilityLabel(entrance == .thinking ? "Bloub is thinking" : "Bloub")
     }
 }
 
-enum BloubMood { case idle, excited, wink, hmm, surprised }
+enum BloubMood { case idle, excited, wink, hmm, surprised, squint, lookUp }
 
 final class BloubEngine {
-    struct Frame { var sx, sy, rot, tx, ty, gx, gy, blink, breathe, bob, px, py, stretch: Double; var eyes: [[Double]] }
+    struct Frame {
+        var sx, sy, rot, tx, ty, gx, gy, blink, breathe, bob, px, py, stretch: Double
+        var eyes: [[Double]]
+    }
 
     nonisolated struct Spring {
         var x: Double, v = 0.0, t: Double
@@ -67,7 +74,7 @@ final class BloubEngine {
     }
 
     /// Eyes as x, y, width, height, tilt in his 100 x 100 box; how far the eyes follow; body tilt; the squash kick
-    /// (sideways, up) and a jump when the mood starts. Values from the KLAX mascot.
+    /// (sideways, up) and a jump when the mood starts. Values from the KLAX mascot; squint and look-up are new.
     nonisolated struct Mood { let eyes: [[Double]]; let gaze, tilt, kickX, kickY, jump: Double }
     static let moods: [BloubMood: Mood] = [
         .idle: Mood(eyes: [[43.9, 44.8, 10, 20.4, -6], [62.9, 42.8, 10, 20.4, -6]], gaze: 1, tilt: 0, kickX: 1.4, kickY: -1.8, jump: 0),
@@ -75,6 +82,8 @@ final class BloubEngine {
         .wink: Mood(eyes: [[40.5, 45.2, 10.4, 20.5, 6], [62.5, 46.8, 21, 4.6, 5]], gaze: 0.85, tilt: 0, kickX: 1.6, kickY: -2, jump: 0),
         .hmm: Mood(eyes: [[41.5, 47.5, 18, 4.6, -4], [62.5, 44, 9.6, 17.5, -6]], gaze: 0.6, tilt: -3, kickX: 0.8, kickY: -1, jump: 0),
         .surprised: Mood(eyes: [[38, 48, 21, 21, 0], [62.5, 47.5, 21, 21, 0]], gaze: 1.1, tilt: 0, kickX: 1.8, kickY: -2.2, jump: -35),
+        .squint: Mood(eyes: [[43.9, 46.5, 12, 4.5, -4], [62.9, 44.5, 12, 4.5, -4]], gaze: 0.8, tilt: 2, kickX: 0.8, kickY: -1.2, jump: 0),
+        .lookUp: Mood(eyes: [[44.5, 39.5, 9.5, 17.5, -6], [63.5, 37.5, 9.5, 17.5, -6]], gaze: 1, tilt: -2, kickX: 0.6, kickY: 1, jump: 0),
     ]
 
     private var sx = Spring(1), sy = Spring(1), rot = Spring(0), tx = Spring(0), ty = Spring(0)
@@ -83,8 +92,11 @@ final class BloubEngine {
     private var eyes = BloubEngine.moods[.idle]!.eyes.map { $0.map(Spring.init) }
     private var mood = BloubMood.idle
     private var moodEnds = Double.infinity
+    private var thinking = false
+    private var thinkLook = CGPoint(x: 0, y: -0.6)
     private var nextMood: (BloubMood, Double)?
-    private var route: [(at: Double, x: Double, y: Double)] = [] // the zoom around the bar
+    private var route: [(at: Double, x: Double, y: Double)] = []
+    private var maxRight = 300.0, maxTravel = 60.0, hidden = 70.0...300.0
     private var last: TimeInterval?
     private var nextBlink = Date.now.timeIntervalSinceReferenceDate + 1.5 + .random(in: 0..<3)
     private var blinkAt = -1e9
@@ -93,7 +105,7 @@ final class BloubEngine {
     private var wander = CGPoint(x: 0, y: 0.08)
     private var lastMouse = CGPoint.zero
     private var mouseMovedAt = -1e9
-    private var nextQuirk = Date.now.timeIntervalSinceReferenceDate + 9 + .random(in: 0..<7)
+    private var nextSurprise = Date.now.timeIntervalSinceReferenceDate + .random(in: 8..<16)
 
     private var now: Double { Date.now.timeIntervalSinceReferenceDate }
 
@@ -108,15 +120,38 @@ final class BloubEngine {
         ty.v += spec.jump
     }
 
-    func greet(big: Bool, maxRight: Double) {
-        guard big else { set(.excited, for: 0.5); return }
-        set(.excited, for: 1.6, then: (.wink, 0.7))
-        let r = maxRight, start = now
-        let stops: [(Double, Double)] = [(0.17 * r, 44), (0.52 * r, 52), (0.9 * r, 40), (r, 6), (0.68 * r, 54), (0.3 * r, 46), (0, 0)]
-        route = stops.enumerated().map { (start + 0.2 * Double($0.offset), $0.element.0, $0.element.1) }
+    func start(_ entrance: BloubEntrance, maxRight: Double, maxTravel: Double, hidden: ClosedRange<CGFloat>) {
+        self.maxRight = maxRight
+        self.maxTravel = maxTravel
+        self.hidden = Double(hidden.lowerBound)...Double(hidden.upperBound)
+        switch entrance {
+        case .greet(let big):
+            if big {
+                set(.excited, for: 1.9, then: (.wink, 0.7))
+                route = randomRoute(stops: .random(in: 6...8), right: maxRight)
+            } else {
+                set(.excited, for: 0.8)
+                route = randomRoute(stops: 2, right: maxTravel)
+            }
+        case .thinking:
+            thinking = true
+            set(.squint, for: 0.7)
+        case .answered:
+            set(.surprised, for: 0.35, then: (.wink, 0.8))
+        }
     }
 
-    func sent() { set(.surprised, for: 0.35, then: (.wink, 0.8)) }
+    /// A random dash through the bar and back home. Where the camera would hide him, he stays low.
+    private func randomRoute(stops: Int, right: Double) -> [(at: Double, x: Double, y: Double)] {
+        var t = now, list: [(at: Double, x: Double, y: Double)] = []
+        for _ in 0..<stops {
+            t += .random(in: 0.15...0.28)
+            let x = Double.random(in: 0...max(1, right))
+            list.append((t, x, hidden.contains(x) ? .random(in: 38...52) : .random(in: 4...52)))
+        }
+        list.append((t + 0.25, 0, 0))
+        return list
+    }
 
     func frame(at date: Date, center: CGPoint, caret: CGVector?, maxTravel: Double, still: Bool) -> Frame {
         let now = date.timeIntervalSinceReferenceDate
@@ -126,18 +161,35 @@ final class BloubEngine {
         if mouse != lastMouse { lastMouse = mouse; mouseMovedAt = now }
 
         if now >= moodEnds {
-            if let (m, seconds) = nextMood { set(m, for: seconds) } else { set(.idle) }
+            if thinking { // a new thinking face, in random order and for a random time
+                set([.squint, .lookUp, .hmm, .idle].randomElement()!, for: .random(in: 0.45...1.4))
+                thinkLook = CGPoint(x: .random(in: -0.9...0.9), y: .random(in: -0.9...0.1))
+                rot.v += .random(in: -40...40)
+            } else if let (m, seconds) = nextMood {
+                set(m, for: seconds)
+            } else {
+                set(.idle)
+            }
         }
-        if caret != nil || still { route.removeAll() } // typing cancels the show
-        let zooming = route.contains { $0.at > now - 0.2 }
-        if mood == .idle, caret == nil, !zooming, now >= nextQuirk { // a wink or a frown now and then
-            if Bool.random() { set(.wink, for: 0.8) } else { set(.hmm, for: 1.3) }
-            nextQuirk = now + 9 + .random(in: 0..<8)
+        if caret != nil || still || thinking { route.removeAll() } // typing cancels the show
+        let zooming = route.contains { $0.at > now - 0.25 }
+        if !thinking, mood == .idle, caret == nil, !zooming, now >= nextSurprise { // a surprise now and then
+            switch Int.random(in: 0..<4) {
+            case 0: set(.wink, for: 0.8)
+            case 1: set(.hmm, for: 1.3)
+            case 2: set(.excited, for: 0.5)
+            default:
+                set(.excited, for: 0.9)
+                route = randomRoute(stops: .random(in: 2...3), right: maxRight)
+            }
+            nextSurprise = now + .random(in: 10..<25)
         }
 
-        // Where to go and where to look: the zoom, else your text, else the pointer, else his own glances.
+        // Where to go and where to look: the route, else your text, else the pointer, else his own glances.
         var look = CGPoint.zero, quick = false, go = CGPoint.zero
-        if let stop = route.last(where: { $0.at <= now }) {
+        if thinking {
+            look = thinkLook
+        } else if let stop = route.last(where: { $0.at <= now }) {
             go = CGPoint(x: stop.x, y: stop.y)
             let speed = max(hypot(px.v, py.v), 1)
             look = CGPoint(x: px.v / speed * 0.9, y: py.v / speed * 0.9)
@@ -222,9 +274,25 @@ final class BloubEngine {
         return 1 - 0.9 * (t < 0.4 ? pow(t / 0.4, 2) : pow(1 - (t - 0.4) / 0.6, 2))
     }
 
-    /// The cloud outline in a 100 x 100 box: 96 points traced from the mascot, joined by a smooth curve.
-    static let cloud: Path = {
-        let p: [Double] = [
+    static let cloud = smooth(cloudPoints)
+
+    /// Closed Catmull-Rom spline through x, y pairs, as cubic curves.
+    static func smooth(_ p: [Double]) -> Path {
+        let n = p.count / 2
+        let pt = { (i: Int) in CGPoint(x: p[(i % n) * 2], y: p[(i % n) * 2 + 1]) }
+        var path = Path()
+        path.move(to: pt(0))
+        for i in 0..<n {
+            let a = pt(i + n - 1), b = pt(i), c = pt(i + 1), e = pt(i + 2)
+            path.addCurve(to: c, control1: CGPoint(x: b.x + (c.x - a.x) / 6, y: b.y + (c.y - a.y) / 6),
+                          control2: CGPoint(x: c.x - (e.x - b.x) / 6, y: c.y - (e.y - b.y) / 6))
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    /// The cloud outline in a 100 x 100 box: 96 points traced from the mascot (KLAX mascotShapes.ts).
+    static let cloudPoints: [Double] = [
         50, 15.46, 52.17, 16.88, 54.26, 18.29, 56.77, 18.84, 59.29, 17.94, 62.01, 17.42, 64.93, 17.41, 67.69, 17.74, 
         70.25, 18.4, 72.69, 19.49, 74.9, 20.76, 76.85, 22.31, 78.69, 24.16, 80.18, 26.2, 81.4, 28.36, 82.36, 30.67, 
         83.02, 33.26, 83.13, 36.02, 84.12, 38.45, 86.13, 40.13, 87.99, 42.1, 89.51, 44.18, 90.82, 46.44, 91.8, 48.85, 
@@ -238,17 +306,5 @@ final class BloubEngine {
         18.09, 35.28, 18.85, 32.82, 19.02, 30, 19.71, 27.39, 20.68, 25.03, 21.87, 22.84, 23.37, 20.77, 25.2, 18.85, 
         27.14, 17.21, 29.27, 15.8, 31.56, 14.71, 34, 13.84, 36.59, 13.18, 39.43, 12.97, 42.3, 13.07, 45.01, 13.58, 
         47.59, 14.37
-        ]
-        let n = p.count / 2
-        let pt = { (i: Int) in CGPoint(x: p[(i % n) * 2], y: p[(i % n) * 2 + 1]) }
-        var path = Path()
-        path.move(to: pt(0))
-        for i in 0..<n { // closed Catmull-Rom spline as cubic curves
-            let a = pt(i + n - 1), b = pt(i), c = pt(i + 1), e = pt(i + 2)
-            path.addCurve(to: c, control1: CGPoint(x: b.x + (c.x - a.x) / 6, y: b.y + (c.y - a.y) / 6),
-                          control2: CGPoint(x: c.x - (e.x - b.x) / 6, y: c.y - (e.y - b.y) / 6))
-        }
-        path.closeSubpath()
-        return path
-    }()
+    ]
 }
