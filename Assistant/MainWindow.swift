@@ -42,6 +42,10 @@ final class MainWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) { windowDidMove(notification) }
+
+    // Answers that arrive while the window is not in front count as unread.
+    func windowDidBecomeKey(_ notification: Notification) { store.appFocused = true }
+    func windowDidResignKey(_ notification: Notification) { store.appFocused = false }
 }
 
 /// Where the window is on screen, for Bloub's eyes.
@@ -59,37 +63,8 @@ struct MainView: View {
 
     var body: some View {
         NavigationSplitView {
-            VStack(alignment: .leading, spacing: 8) {
-                GlassModeSwitch(mode: $mode)
-                Button {
-                    withAnimation(.spring(duration: 0.4)) {
-                        mode = .chat
-                        store.selected = nil
-                    }
-                } label: {
-                    Label("New chat", systemImage: "square.and.pencil")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(HaloButtonStyle())
-                .padding(.vertical, 4)
-                .keyboardShortcut("n")
-                List(selection: $store.selected) {
-                    Section("Recent") {
-                        ForEach(store.recent.filter { !$0.messages.isEmpty }) { chat in
-                            Text(chat.title)
-                                .lineLimit(1)
-                                .tag(chat.id)
-                        }
-                    }
-                }
-                .listStyle(.sidebar)
-                .scrollContentBackground(.hidden)
-                .padding(.horizontal, -12)
-                ProfileRow()
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 10)
-            .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 340)
+            Sidebar(store: store, mode: $mode)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 340)
         } detail: {
             ZStack {
                 GlowBackdrop()

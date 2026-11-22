@@ -67,3 +67,72 @@ struct BloubMathTests {
         #expect(Chat().title == "New chat")
     }
 }
+
+@MainActor struct ChatToolsTests {
+    private func store(thinkSeconds: Double = 2) -> ChatStore {
+        ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "chats-\(UUID().uuidString).json"),
+                  thinkSeconds: thinkSeconds)
+    }
+
+    @Test func pinnedChatsShowOnlyUnderPinned() {
+        let s = store()
+        let id = s.newChat()
+        s.ask("Pin me", in: id)
+        s.togglePin(id)
+        #expect(s.pinned.map(\.id) == [id])
+        #expect(s.chats(in: nil).isEmpty)
+    }
+
+    @Test func sectionsHoldChatsUntilRemoved() {
+        let s = store()
+        let id = s.newChat()
+        s.ask("School stuff", in: id)
+        let school = s.addSection("School")
+        s.move(id, to: school)
+        #expect(s.chats(in: school).map(\.id) == [id])
+        s.deleteSection(school)
+        #expect(s.sections.isEmpty)
+        #expect(s.chats(in: nil).map(\.id) == [id])
+    }
+
+    @Test func searchFindsWhatWasSaid() {
+        let s = store()
+        let id = s.newChat()
+        s.ask("Plan my trip to Berlin", in: id)
+        s.rename(id, to: "Trip")
+        #expect(s.search("berlin").map(\.id) == [id])
+        #expect(s.search("trip").map(\.id) == [id])
+        #expect(s.search("Hamburg").isEmpty)
+    }
+
+    @Test func deletingTheOpenChatClosesIt() {
+        let s = store()
+        let id = s.newChat()
+        s.ask("Delete me", in: id)
+        s.selected = id
+        s.delete(id)
+        #expect(s.chat(id) == nil)
+        #expect(s.selected == nil)
+    }
+
+    @Test func answersYouAreNotLookingAtAreUnread() async throws {
+        let s = store(thinkSeconds: 0.05)
+        let id = s.newChat()
+        s.appFocused = false // for example, you asked in the notch
+        s.ask("Hello", in: id)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(s.chat(id)?.unread == true)
+        s.selected = id // opening the chat reads it
+        #expect(s.chat(id)?.unread == false)
+    }
+
+    @Test func filesFromA1StillLoad() throws {
+        let file = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "a1-\(UUID().uuidString).json")
+        let old = #"[{"id":"\#(UUID().uuidString)","messages":[{"id":"\#(UUID().uuidString)","role":"user","text":"Old chat","date":0}],"created":0,"updated":0}]"#
+        try Data(old.utf8).write(to: file)
+        let s = ChatStore(file: file)
+        #expect(s.chats.count == 1)
+        #expect(s.chats.first?.title == "Old chat")
+        #expect(s.chats.first?.pinned == false)
+    }
+}
