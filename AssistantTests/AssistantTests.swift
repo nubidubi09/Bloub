@@ -136,3 +136,13 @@ struct BloubMathTests {
         #expect(s.chats.first?.pinned == false)
     }
 }
+
+@MainActor struct KeychainTests {
+    @Test func keysAreSavedReadAndRemoved() {
+        let account = "test-\(UUID().uuidString)"
+        Keychain.save("sk-test-123", account: account)
+        #expect(Keychain.read(account: account) == "sk-test-123")
+        Keychain.save("", account: account) // empty removes it
+        #expect(Keychain.read(account: account) == nil)
+    }
+}

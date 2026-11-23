@@ -198,25 +198,37 @@ struct HaloButtonStyle: ButtonStyle {
     }
 }
 
-/// Chat or Code, as a glass pill. The chosen side is a bright glass drop that slides over (HALO's nimbus-drop).
+/// Chat or Code, as a glass pill.
 struct GlassModeSwitch: View {
     @Binding var mode: AppMode
+
+    var body: some View {
+        GlassPicker(selection: $mode, options: AppMode.allCases.map { ($0, $0.rawValue) })
+    }
+}
+
+/// Pick one of a few options, as a glass pill. The chosen one is a bright glass drop that slides over (HALO's
+/// nimbus-drop).
+struct GlassPicker<Value: Hashable>: View {
+    @Binding var selection: Value
+    let options: [(Value, String)]
     @Namespace private var drop
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(AppMode.allCases, id: \.self) { option in
+            ForEach(options, id: \.0) { option, title in
                 Button {
-                    withAnimation(.spring(duration: 0.4, bounce: 0.25)) { mode = option }
+                    withAnimation(.spring(duration: 0.4, bounce: 0.25)) { selection = option }
                 } label: {
-                    Text(option.rawValue)
-                        .font(.system(size: 13, weight: mode == option ? .semibold : .medium))
-                        .foregroundStyle(mode == option ? .primary : .secondary)
+                    Text(title)
+                        .font(.system(size: 13, weight: selection == option ? .semibold : .medium))
+                        .foregroundStyle(selection == option ? .primary : .secondary)
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity)
                         .frame(height: 30)
                         .background {
-                            if mode == option {
+                            if selection == option {
                                 Capsule()
                                     .fill(.white.opacity(scheme == .dark ? 0.16 : 0.38))
                                     .overlay(Capsule().fill(RadialGradient(colors: [.white.opacity(scheme == .dark ? 0.3 : 0.75), .clear],
@@ -229,10 +241,64 @@ struct GlassModeSwitch: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(mode == option ? .isSelected : [])
+                .accessibilityAddTraits(selection == option ? .isSelected : [])
             }
         }
         .padding(3)
         .haloGlass(in: Capsule())
+    }
+}
+
+/// A glass text field. `secret` hides what you type, for keys.
+struct GlassField: View {
+    let title: String
+    @Binding var text: String
+    var secret = false
+
+    var body: some View {
+        Group {
+            if secret { SecureField(title, text: $text) } else { TextField(title, text: $text) }
+        }
+        .textFieldStyle(.plain)
+        .font(.system(size: 13))
+        .padding(.horizontal, 14)
+        .frame(height: 34)
+        .haloGlass(in: Capsule())
+    }
+}
+
+/// The glass behind menus and dialogs.
+extension View {
+    func glassCard() -> some View {
+        haloGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), cornerRadius: 16)
+    }
+}
+
+/// A row in a glass menu: highlights under the pointer. Destructive rows are red.
+struct GlassMenuRow: ButtonStyle {
+    var destructive = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        Row(configuration: configuration, destructive: destructive)
+    }
+
+    private struct Row: View {
+        let configuration: ButtonStyleConfiguration
+        let destructive: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 13))
+                .foregroundStyle(destructive ? Color.red : .primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(.primary.opacity(configuration.isPressed ? 0.16 : hovering ? 0.09 : 0)))
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+                .animation(.spring(duration: 0.2), value: hovering)
+        }
     }
 }

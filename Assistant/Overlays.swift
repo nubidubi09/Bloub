@@ -1,0 +1,200 @@
+import SwiftUI
+
+/// Our own right-click menu and dialogs, in glass instead of Apple's. The window catches right-clicks and asks this
+/// which chat or section is under the pointer.
+@Observable final class Overlays {
+    enum Target: Equatable { case chat(UUID), section(UUID) }
+    enum Ask: Equatable { case renameChat(UUID), renameSection(UUID), newSection(moving: UUID?), deleteChat(UUID) }
+
+    var hovered: Target?           // set by the sidebar rows as the pointer moves over them
+    var menu: (target: Target, at: CGPoint)?
+    var dialog: Ask?
+    var text = ""                  // what is typed into a dialog
+
+    /// A right-click at `point` (window points, top left): opens the menu if it was on a chat or section.
+    func rightClick(at point: CGPoint) -> Bool {
+        guard let hovered else { return false }
+        withAnimation(.spring(duration: 0.25, bounce: 0.2)) { menu = (hovered, point) }
+        return true
+    }
+
+    func ask(_ what: Ask, text: String = "") {
+        self.text = text
+        withAnimation(.spring(duration: 0.3, bounce: 0.15)) {
+            menu = nil
+            dialog = what
+        }
+    }
+
+    func close() {
+        withAnimation(.spring(duration: 0.25)) {
+            menu = nil
+            dialog = nil
+        }
+    }
+}
+
+/// The layer over the whole window that shows the menu or a dialog.
+struct OverlayLayer: View {
+    let store: ChatStore
+    @Bindable var overlays: Overlays
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                if overlays.menu != nil || overlays.dialog != nil {
+                    Color.black.opacity(overlays.dialog == nil ? 0.001 : 0.18) // a click outside closes it
+                        .ignoresSafeArea()
+                        .onTapGesture { overlays.close() }
+                        .transition(.opacity)
+                }
+                if let menu = overlays.menu {
+                    let x = min(menu.at.x, geo.size.width - 230)
+                    let y = min(menu.at.y, geo.size.height - 260)
+                    GlassMenu(store: store, overlays: overlays, target: menu.target)
+                        .frame(width: 220)
+                        .offset(x: max(8, x), y: max(8, y))
+                        .transition(.scale(scale: 0.9, anchor: .topLeading).combined(with: .opacity))
+                }
+                if let ask = overlays.dialog {
+                    GlassDialog(store: store, overlays: overlays, ask: ask)
+                        .frame(width: 340)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(.modifier(active: Settle(progress: 0, anchor: .center), identity: Settle(progress: 1, anchor: .center)))
+                }
+            }
+        }
+        .ignoresSafeArea()
+    }
+}
+
+/// The right-click menu for a chat or a section.
+struct GlassMenu: View {
+    let store: ChatStore
+    let overlays: Overlays
+    let target: Overlays.Target
+    @State private var moving = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            switch target {
+            case .chat(let id):
+                if let chat = store.chat(id) { chatItems(chat) }
+            case .section(let id):
+                Button("Rename…") { overlays.ask(.renameSection(id), text: store.sections.first { $0.id == id }?.name ?? "") }
+                Button("Remove section") { act { store.deleteSection(id) } } // its chats go back to Recent
+            }
+        }
+        .buttonStyle(GlassMenuRow())
+        .padding(6)
+        .glassCard()
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onAppear { focused = true }
+        .onExitCommand { overlays.close() }
+    }
+
+    @ViewBuilder private func chatItems(_ chat: Chat) -> some View {
+        Button(chat.pinned ? "Unpin" : "Pin") { act { store.togglePin(chat.id) } }
+        Button(chat.unread ? "Mark as read" : "Mark as unread") { act { store.setUnread(chat.id, !chat.unread) } }
+        Button { withAnimation(.spring(duration: 0.25)) { moving.toggle() } } label: {
+            HStack {
+                Text("Move to section")
+                Spacer()
+                Image(systemName: "chevron.right").rotationEffect(.degrees(moving ? 90 : 0)).font(.system(size: 10, weight: .semibold))
+            }
+        }
+        if moving {
+            Group {
+                if chat.section != nil {
+                    Button("No section") { act { store.move(chat.id, to: nil) } }
+                }
+                ForEach(store.sections.filter { $0.id != chat.section }) { section in
+                    Button(section.name) { act { store.move(chat.id, to: section.id) } }
+                }
+                Button("New section…") { overlays.ask(.newSection(moving: chat.id)) }
+            }
+            .padding(.leading, 12)
+        }
+        Button("Rename…") { overlays.ask(.renameChat(chat.id), text: chat.title) }
+        Divider().padding(.vertical, 3)
+        Button("Delete…") { overlays.ask(.deleteChat(chat.id)) }
+            .buttonStyle(GlassMenuRow(destructive: true))
+    }
+
+    private func act(_ change: () -> Void) {
+        withAnimation(.spring(duration: 0.35)) { change() }
+        overlays.close()
+    }
+}
+
+/// Rename, new section, or the warning before deleting.
+struct GlassDialog: View {
+    let store: ChatStore
+    @Bindable var overlays: Overlays
+    let ask: Overlays.Ask
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.system(size: 15, weight: .semibold))
+            if case .deleteChat = ask {
+                Text("This can't be undone.").font(.system(size: 13)).foregroundStyle(.secondary)
+            } else {
+                GlassField(title: "Name", text: $overlays.text)
+                    .focused($typing)
+                    .onSubmit(confirm)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { overlays.close() }
+                    .keyboardShortcut(.cancelAction)
+                Button(confirmTitle, action: confirm)
+                    .keyboardShortcut(.defaultAction)
+                    .foregroundStyle(isDelete ? Color.red : .primary)
+            }
+            .buttonStyle(HaloButtonStyle())
+        }
+        .padding(20)
+        .glassCard()
+        .onAppear { typing = true }
+        .onExitCommand { overlays.close() }
+    }
+
+    private var isDelete: Bool { if case .deleteChat = ask { true } else { false } }
+
+    private var title: String {
+        switch ask {
+        case .renameChat: "Rename chat"
+        case .renameSection: "Rename section"
+        case .newSection: "New section"
+        case .deleteChat: "Delete this chat?"
+        }
+    }
+
+    private var confirmTitle: String {
+        switch ask {
+        case .deleteChat: "Delete"
+        case .newSection: "Create"
+        default: "Save"
+        }
+    }
+
+    private func confirm() {
+        let name = overlays.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        withAnimation(.spring(duration: 0.35)) {
+            switch ask {
+            case .renameChat(let id): store.rename(id, to: name)
+            case .renameSection(let id): if !name.isEmpty { store.renameSection(id, to: name) }
+            case .newSection(let moving):
+                guard !name.isEmpty else { return }
+                let section = store.addSection(name)
+                if let moving { store.move(moving, to: section) }
+            case .deleteChat(let id): store.delete(id)
+            }
+        }
+        overlays.close()
+    }
+}

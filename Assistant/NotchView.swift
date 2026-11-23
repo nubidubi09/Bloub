@@ -138,7 +138,7 @@ struct NotchView: View {
                 Button("Choose microphone") { // opens the Mac's Sound settings, where the microphone is picked
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension")!)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(NotchButtonStyle())
                 .transition(.modifier(active: Settle(progress: 0, anchor: .trailing), identity: Settle(progress: 1, anchor: .trailing)))
             }
         }
@@ -279,5 +279,20 @@ struct NotchShape: Shape {
         p.addArc(tangent1End: CGPoint(x: r.minX + flare, y: r.minY), tangent2End: CGPoint(x: r.minX, y: r.minY), radius: flare)
         p.closeSubpath()
         return p
+    }
+}
+
+/// A button on the black notch, in our style instead of Apple's: white text, a dark glass capsule, our rim.
+struct NotchButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .background(Capsule().fill(.white.opacity(configuration.isPressed ? 0.2 : 0.1)))
+            .overlay(Capsule().strokeBorder(glassRim, lineWidth: 1))
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.spring(duration: 0.2), value: configuration.isPressed)
     }
 }

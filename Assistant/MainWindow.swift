@@ -5,7 +5,9 @@ import SwiftUI
 final class MainWindow: NSObject, NSWindowDelegate {
     private let store: ChatStore
     private let place = WindowPlace()
+    private let overlays = Overlays()
     private var window: NSWindow?
+    private var rightClicks: Any?
 
     init(store: ChatStore) {
         self.store = store
@@ -28,11 +30,17 @@ final class MainWindow: NSObject, NSWindowDelegate {
         w.titlebarAppearsTransparent = true
         w.isReleasedWhenClosed = false
         w.minSize = NSSize(width: 640, height: 420)
-        w.contentView = NSHostingView(rootView: MainView(store: store, place: place))
+        w.contentView = NSHostingView(rootView: MainView(store: store, place: place, overlays: overlays))
         w.center()
         w.setFrameAutosaveName("MainWindow")
         w.delegate = self
         window = w
+        // Right-clicks open our glass menu instead of Apple's.
+        rightClicks = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] event in
+            guard let self, let window = self.window, event.window === window, let content = window.contentView else { return event }
+            let point = CGPoint(x: event.locationInWindow.x, y: content.bounds.height - event.locationInWindow.y)
+            return self.overlays.rightClick(at: point) ? nil : event
+        }
     }
 
     // Bloub's eyes follow the mouse from the middle of the window.
@@ -59,11 +67,19 @@ enum AppMode: String, CaseIterable { case chat = "Chat", code = "Code" }
 struct MainView: View {
     @Bindable var store: ChatStore
     let place: WindowPlace
+    let overlays: Overlays
     @State private var mode = AppMode.chat
 
     var body: some View {
+        ZStack {
+            split
+            OverlayLayer(store: store, overlays: overlays)
+        }
+    }
+
+    private var split: some View {
         NavigationSplitView {
-            Sidebar(store: store, mode: $mode)
+            Sidebar(store: store, overlays: overlays, mode: $mode)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 340)
         } detail: {
             ZStack {
@@ -78,22 +94,32 @@ struct MainView: View {
     }
 }
 
-/// You, at the bottom of the sidebar. Your name comes from this Mac until A3 adds your own profile.
+/// You, at the bottom of the sidebar: your picture or Bloub, and your name. A click opens the settings.
 struct ProfileRow: View {
-    private let name = NSFullUserName()
+    private let settings = SettingsStore.shared
+    @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Text(String(name.prefix(1)))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.background)
-                .frame(width: 28, height: 28)
-                .background(.primary, in: Circle())
-            Text(name)
-                .lineLimit(1)
-            Spacer()
+        Button(action: openSettings) {
+            HStack(spacing: 10) {
+                Avatar(settings: settings)
+                Text(settings.name)
+                    .lineLimit(1)
+                Spacer()
+                Image(systemName: "gearshape")
+                    .foregroundStyle(.secondary)
+                    .opacity(hovering ? 1 : 0)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: 38)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.primary.opacity(hovering ? 0.07 : 0)))
+            .contentShape(Rectangle())
         }
-        .accessibilityElement(children: .combine)
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.spring(duration: 0.2), value: hovering)
+        .help("Settings")
+        .accessibilityLabel("\(settings.name), settings")
     }
 }
 

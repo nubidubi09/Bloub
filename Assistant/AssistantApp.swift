@@ -13,7 +13,7 @@ struct AssistantApp: App {
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
 
     var body: some Scene {
-        Settings { EmptyView() }
+        Settings { SettingsView(settings: .shared) }
     }
 }
 
@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let allowed = CGPreflightListenEventAccess() || CGRequestListenEventAccess()
         notchLog.notice("Input Monitoring allowed: \(allowed)")
         #if DEBUG
-        let testing = CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp"].contains($0) }
+        let testing = CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings"].contains($0) }
         let store = testing ? ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-chats.json"))
                             : ChatStore() // test runs never touch your real chats
         #else
@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { notch.toggle() }
         }
         if CommandLine.arguments.contains("-openApp") { mainWindow.show() } // lets a test open the app window
+        if CommandLine.arguments.contains("-openSettings") { openSettings() } // lets a test open the settings
         if CommandLine.arguments.contains("-sendNotch") { // open, ask, think, answer, close, open again
             notch.toggle()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { notch.debugSend("Hi") }
