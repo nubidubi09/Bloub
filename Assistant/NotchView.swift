@@ -57,12 +57,8 @@ struct NotchView: View {
             Spacer()
             Button(action: onOpenApp) { // right of the camera: carry this chat over into the app window
                 Image(systemName: "macwindow")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NotchIconStyle())
             .help("Open in the app")
             .accessibilityLabel("Open in the app")
             .padding(.trailing, NotchModel.inset - 6)
@@ -279,6 +275,31 @@ struct NotchShape: Shape {
         p.addArc(tangent1End: CGPoint(x: r.minX + flare, y: r.minY), tangent2End: CGPoint(x: r.minX, y: r.minY), radius: flare)
         p.closeSubpath()
         return p
+    }
+}
+
+/// An icon on the black notch that answers the pointer: it grows, brightens and gets a soft glass circle on hover,
+/// and gives a little when pressed.
+struct NotchIconStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Icon(configuration: configuration) }
+
+    private struct Icon: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.white.opacity(hovering ? 1 : 0.75))
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(.white.opacity(configuration.isPressed ? 0.22 : hovering ? 0.12 : 0)))
+                .overlay(Circle().strokeBorder(glassRim, lineWidth: 1).opacity(hovering ? 1 : 0))
+                .scaleEffect(configuration.isPressed ? 1.05 : hovering ? 1.25 : 1)
+                .contentShape(Circle())
+                .onHover { hovering = $0 }
+                .animation(.spring(duration: 0.3, bounce: 0.35), value: hovering)
+                .animation(.spring(duration: 0.2), value: configuration.isPressed)
+        }
     }
 }
 

@@ -39,6 +39,20 @@ nonisolated enum Screen {
         }
     }
 
+    #if DEBUG
+    /// The self-test's view of the real screen, Bloub's own windows included (they are what it checks).
+    static func everything(on place: Place) async -> CGImage? {
+        guard allowed else { return nil } // never asks: the test only runs where you already allowed it
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let display = content.displays.first(where: { $0.displayID == place.id }) else { return nil }
+        let config = SCStreamConfiguration()
+        config.width = Int(place.frame.width)
+        config.height = Int(place.frame.height)
+        return try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: display, excludingWindows: []),
+                                                           configuration: config)
+    }
+    #endif
+
     /// Draws the pointer's path in Bloub's blue on a white edge, so it shows on light and dark screens.
     /// `trail` is in image pixels; both have their origin at the bottom left.
     static func jpeg(_ image: CGImage, trail: [CGPoint]) -> Data? {

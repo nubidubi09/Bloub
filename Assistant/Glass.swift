@@ -176,15 +176,6 @@ struct LensedBackdrop: View {
     }
 }
 
-/// Chat or Code, as a glass pill.
-struct GlassModeSwitch: View {
-    @Binding var mode: AppMode
-
-    var body: some View {
-        GlassPicker(selection: $mode, options: AppMode.allCases.map { ($0, $0.rawValue) })
-    }
-}
-
 /// Pick one of a few options, as a glass pill. The chosen one is a bright glass drop that slides over (HALO's
 /// nimbus-drop).
 struct GlassPicker<Value: Hashable>: View {

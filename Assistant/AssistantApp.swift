@@ -10,7 +10,7 @@ import os
 
 /// Tests and the debug launch switches never touch your key or ask for permissions.
 nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings"].contains($0) }
+    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-layoutWindow", "-layoutFull"].contains($0) }
 
 @main
 struct AssistantApp: App {
@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static func makeStore() -> ChatStore {
         #if DEBUG
-        let testing = CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings"].contains($0) }
+        let testing = isTestRun
         // Test runs never touch your real chats and never call Claude (that would cost money).
         let fake: ChatStore.Asker = { _, _, _, _ in
             AsyncThrowingStream { $0.yield(.text("A test answer.")); $0.finish() }
@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Only one Bloub: a second copy (started twice, or another build) hands over to the older one and quits.
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
-        if let older = others.first(where: { $0.processIdentifier < getpid() }) {
+        if !isTestRun, let older = others.first(where: { $0.processIdentifier < getpid() }) { // tests run beside yours
             older.activate()
             NSApp.terminate(nil)
             return
@@ -75,6 +75,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if CommandLine.arguments.contains("-openApp") { mainWindow.show() } // lets a test open the app window
         if CommandLine.arguments.contains("-openSettings") { showSettings() } // lets a test open the settings
+        for (flag, full) in [("-layoutWindow", false), ("-layoutFull", true)] where CommandLine.arguments.contains(flag) {
+            mainWindow.show()
+            mainWindow.checkLayout(fullScreen: full) // scripts/check-layout.mjs reads what it saves
+        }
         if CommandLine.arguments.contains("-sendNotch") { // open, ask, think, answer, close, open again
             notch.toggle()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { notch.debugSend("Hi") }

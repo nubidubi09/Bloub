@@ -1,3 +1,5 @@
 xcuserdata/
 .DS_Store
 *.profraw
+.build-check/
+GATES.md

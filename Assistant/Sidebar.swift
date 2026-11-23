@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Chat or Code, search, new chat or section, then Pinned, your sections and Recent; you at the bottom.
+/// Search, new chat or section, then Pinned, your sections and Recent; you at the bottom.
 /// Right-click a chat or section, or click a chat's "…", for our glass menu (no Apple menus).
 struct Sidebar: View {
     @Bindable var store: ChatStore
@@ -10,8 +10,8 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            GlassModeSwitch(mode: $mode)
             SearchField(text: $query)
+                .background(WindowProbe()) // lets the self-test check that the title row doesn't cover it
             HStack(spacing: 8) {
                 Button {
                     withAnimation(.spring(duration: 0.4)) {

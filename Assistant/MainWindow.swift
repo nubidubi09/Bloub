@@ -26,7 +26,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         if window == nil { make() }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
-        windowDidMove(Notification(name: NSWindow.didMoveNotification))
+        windowDidResize(Notification(name: NSWindow.didResizeNotification)) // also measures the title bar
     }
 
     private func make() {
@@ -34,10 +34,15 @@ final class MainWindow: NSObject, NSWindowDelegate {
                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                          backing: .buffered, defer: false)
         w.title = "Assistant"
+        w.titleVisibility = .hidden // like Claude: no title, our own row of buttons next to the traffic lights
+        w.toolbar = NSToolbar(identifier: "main") // an empty toolbar gives the taller title bar with centred traffic lights
+        w.toolbarStyle = .unified
         w.titlebarAppearsTransparent = true
         w.isReleasedWhenClosed = false
         w.minSize = NSSize(width: 640, height: 420)
-        w.contentView = NSHostingView(rootView: MainView(store: store, place: place, overlays: overlays))
+        let hosting = NSHostingView(rootView: MainView(store: store, place: place, overlays: overlays))
+        hosting.sceneBridgingOptions = [] // SwiftUI adds nothing to the title bar; the row is ours
+        w.contentView = hosting
         w.center()
         w.setFrameAutosaveName("MainWindow")
         w.delegate = self
@@ -56,7 +61,59 @@ final class MainWindow: NSObject, NSWindowDelegate {
         place.center = CGPoint(x: frame.midX, y: frame.midY)
     }
 
-    func windowDidResize(_ notification: Notification) { windowDidMove(notification) }
+    func windowDidResize(_ notification: Notification) {
+        windowDidMove(notification)
+        // Where the traffic lights are, from the window's top left, so the row lines up with them exactly.
+        if let w = window { place.band = w.frame.height - w.contentLayoutRect.height }
+        // Only in a window: full screen hides the traffic lights and reports nonsense for them (1844 pt down).
+        if let w = window, !place.fullScreen, !w.styleMask.contains(.fullScreen), let zoom = w.standardWindowButton(.zoomButton) {
+            let r = zoom.convert(zoom.bounds, to: nil)
+            place.lightsEnd = r.maxX
+            place.lightsMiddle = w.frame.height - r.midY
+        }
+    }
+
+    #if DEBUG
+    /// Self-test: goes full screen if asked, then saves a picture of the window and its measurements in the temp
+    /// folder `bloub-layout`, and quits.
+    func checkLayout(fullScreen: Bool) {
+        guard let w = window else { return }
+        if fullScreen { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { w.toggleFullScreen(nil) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (fullScreen ? 4 : 1.5)) { [place] in
+            let name = fullScreen ? "full" : "window"
+            let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if let frame = w.contentView?.superview, let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
+                frame.cacheDisplay(in: frame.bounds, to: rep) // the whole window with its title bar
+                try? rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "\(name).png"))
+            }
+            let facts: [String: Any] = ["fullScreen": w.styleMask.contains(.fullScreen), "window": w.contentView?.bounds.height ?? 0,
+                                        "searchTop": WindowProbe.top() ?? -1,
+                                        "layout": place.layoutHeight, "row": place.rowHeight, "band": place.band,
+                                        "lightsMiddle": place.lightsMiddle]
+            try? JSONSerialization.data(withJSONObject: facts).write(to: folder.appending(path: "\(name).json"))
+            Task { // and what is really on the screen: the full-screen toolbar is a separate window on top
+                if let screen = w.screen, let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+                   let image = await Screen.everything(on: (id, screen.frame)) {
+                    try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+                        .write(to: folder.appending(path: "\(name)-screen.png"))
+                }
+                NSApp.terminate(nil)
+            }
+        }
+    }
+    #endif
+
+    // Full screen hides the traffic lights, so the row moves to the left edge.
+    func windowWillEnterFullScreen(_ notification: Notification) { place.fullScreen = true }
+
+    // In full screen macOS draws the toolbar as its own window on top, which covered our row. Hidden until you move
+    // the pointer to the top edge (as Safari does), the row takes its place.
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions = [])
+        -> NSApplication.PresentationOptions {
+        proposedOptions.union(.autoHideToolbar)
+    }
+    func windowWillExitFullScreen(_ notification: Notification) { place.fullScreen = false }
 
     // Answers that arrive while the window is not in front count as unread.
     func windowDidBecomeKey(_ notification: Notification) { store.appFocused = true }
@@ -66,6 +123,42 @@ final class MainWindow: NSObject, NSWindowDelegate {
 /// Where the window is on screen, for Bloub's eyes.
 @Observable final class WindowPlace {
     var center = CGPoint.zero
+    var lightsEnd: CGFloat = 70     // the traffic lights' right edge and their middle from the top, measured
+    var lightsMiddle: CGFloat = 26
+    var band: CGFloat = 52          // the title bar's height: everything above the content
+    var layoutHeight: CGFloat = 0   // how tall the window's content actually laid out, for the self-test
+    var rowHeight: CGFloat { lightsMiddle * 2 } // centred on the traffic lights
+    var fullScreen = false
+}
+
+/// The chats you opened, like a browser's history: back and forward step through it. nil is a new, empty chat.
+struct History {
+    private(set) var stack: [UUID?] = [nil]
+    private(set) var index = 0
+
+    /// Opening a chat drops anything you could still go forward to, as in a browser.
+    mutating func visit(_ id: UUID?) {
+        guard id != stack[index] else { return }
+        stack.removeSubrange((index + 1)...)
+        stack.append(id)
+        index += 1
+    }
+
+    /// One step back (-1) or forward (+1), skipping chats that no longer exist. Nil if there is nowhere to go.
+    mutating func step(_ by: Int, exists: (UUID) -> Bool) -> UUID?? {
+        var i = index + by
+        while stack.indices.contains(i) {
+            if let id = stack[i], !exists(id) { i += by; continue }
+            index = i
+            return .some(stack[i])
+        }
+        return nil
+    }
+
+    func can(_ by: Int, exists: (UUID) -> Bool) -> Bool {
+        var copy = self
+        return copy.step(by, exists: exists) != nil
+    }
 }
 
 enum AppMode: String, CaseIterable { case chat = "Chat", code = "Code" }
@@ -76,16 +169,71 @@ struct MainView: View {
     let place: WindowPlace
     let overlays: Overlays
     @State private var mode = AppMode.chat
+    @State private var columns = NavigationSplitViewVisibility.all
+    @State private var sidebarWidth: CGFloat = 250
+    @State private var history = History()
+    /// Narrowest sidebar: the title row (traffic lights, three buttons, Chat/Code) and "New chat" still fit.
+    static let sidebarMin: CGFloat = 270
 
     var body: some View {
         ZStack {
             split
+                .overlay(alignment: .topLeading) { titleRow } // an overlay takes no room, so it can't push the layout
             OverlayLayer(store: store, overlays: overlays)
+        }
+        .onChange(of: store.selected) { history.visit(store.selected) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { place.layoutHeight = $0 }
+    }
+
+    /// Like Claude's: next to the traffic lights the sidebar button, back and forward; Chat and Code at the sidebar's edge.
+    private var titleRow: some View {
+        let leading: CGFloat = place.fullScreen ? 12 : place.lightsEnd + 14
+        let exists = { (id: UUID) in store.chat(id) != nil }
+        return HStack(spacing: 2) {
+            Button { withAnimation(.spring(duration: 0.35)) { columns = columns == .detailOnly ? .all : .detailOnly } } label: {
+                Image(systemName: "sidebar.left")
+            }
+            .help(columns == .detailOnly ? "Show sidebar" : "Hide sidebar")
+            .accessibilityLabel(columns == .detailOnly ? "Show sidebar" : "Hide sidebar")
+            Button { go(-1) } label: { Image(systemName: "chevron.left") }
+                .disabled(!history.can(-1, exists: exists))
+                .help("Back")
+                .accessibilityLabel("Back")
+            Button { go(1) } label: { Image(systemName: "chevron.right") }
+                .disabled(!history.can(1, exists: exists))
+                .help("Forward")
+                .accessibilityLabel("Forward")
+            Spacer(minLength: 12)
+            ModeIcons(mode: Binding(get: { mode }, set: { new in
+                withAnimation(.spring(duration: 0.35)) {
+                    overlays.settings = nil
+                    mode = new
+                }
+            }))
+        }
+        .buttonStyle(TitleIconStyle())
+        .frame(width: max(170, (columns == .detailOnly ? Self.sidebarMin : sidebarWidth) - leading - 10),
+               height: place.rowHeight)
+        .padding(.leading, leading)
+        .animation(.spring(duration: 0.35), value: place.fullScreen)
+        .ignoresSafeArea()
+    }
+
+    /// In full screen the toolbar hides and each column starts at the very top, so each one leaves room for the row
+    /// itself. (Room added around the split view from outside is ignored by its columns.)
+    private var rowRoom: CGFloat { place.fullScreen ? place.rowHeight : 0 }
+
+    private func go(_ by: Int) {
+        guard let id = history.step(by, exists: { store.chat($0) != nil }) else { return }
+        withAnimation(.spring(duration: 0.35)) {
+            overlays.settings = nil
+            mode = .chat
+            store.selected = id
         }
     }
 
     private var split: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             Group { // Settings' pages take the place of your chats, like Claude
                 if overlays.settings != nil {
                     SettingsSidebar(overlays: overlays)
@@ -93,18 +241,25 @@ struct MainView: View {
                     Sidebar(store: store, overlays: overlays, mode: $mode)
                 }
             }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 340)
+            .padding(.top, rowRoom)
+            .frame(minWidth: Self.sidebarMin) // the column's own minimum alone didn't stop dragging it narrower
+            .navigationSplitViewColumnWidth(min: Self.sidebarMin, ideal: 280, max: 380)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
+            .toolbar(removing: .sidebarToggle) // ours is in the title row
         } detail: {
             ZStack {
                 Backdrop()
-                if let page = overlays.settings {
-                    SettingsView(settings: .shared, chats: store, page: page)
-                } else {
-                    switch mode {
-                    case .chat: ChatView(store: store, place: place)
-                    case .code: CodeComing(place: place)
+                Group {
+                    if let page = overlays.settings {
+                        SettingsView(settings: .shared, chats: store, page: page)
+                    } else {
+                        switch mode {
+                        case .chat: ChatView(store: store, place: place)
+                        case .code: CodeComing(place: place)
+                        }
                     }
                 }
+                .padding(.top, rowRoom)
             }
         }
         .onChange(of: store.selected) { if store.selected != nil { mode = .chat } }
@@ -337,5 +492,81 @@ struct ContextRing: View {
         .frame(width: 16, height: 16)
         .help(String(format: "%.1f%% of Bloub's memory for this chat is used", used * 100))
         .accessibilityLabel(String(format: "Memory %.0f percent used", used * 100))
+    }
+}
+
+/// Chat or Code as two icons, like Claude's: the chosen one sits on a soft solid tile that slides over.
+struct ModeIcons: View {
+    @Binding var mode: AppMode
+    @Namespace private var tile
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(AppMode.allCases, id: \.self) { option in
+                Button { mode = option } label: {
+                    Image(systemName: option == .chat ? "bubble.left" : "chevron.left.forwardslash.chevron.right")
+                        .frame(width: 32, height: 26)
+                        .background {
+                            if mode == option {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(0.12))
+                                    .matchedGeometryEffect(id: "tile", in: tile)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(mode == option ? .primary : .secondary)
+                .help(option.rawValue)
+                .accessibilityLabel(option.rawValue)
+                .accessibilityAddTraits(mode == option ? .isSelected : [])
+            }
+        }
+        .font(.system(size: 13, weight: .medium))
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.primary.opacity(0.05)))
+    }
+}
+
+/// The title row's icon buttons: quiet until you point at them; greyed out when there is nowhere to go.
+struct TitleIconStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Icon(configuration: configuration) }
+
+    private struct Icon: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hovering = false
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(enabled ? AnyShapeStyle(.secondary) : AnyShapeStyle(.quaternary))
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(.primary.opacity(!enabled ? 0 : configuration.isPressed ? 0.14 : hovering ? 0.08 : 0)))
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+                .animation(.spring(duration: 0.2), value: hovering)
+        }
+    }
+}
+
+/// An invisible marker for the self-test: AppKit itself says where it is in the window. (SwiftUI's own coordinates
+/// inside the split view's columns came back wrong: 289 pt for a field at the top.)
+struct WindowProbe: NSViewRepresentable {
+    private static weak var marker: NSView?
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        Self.marker = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    /// How far below the window's top edge the marker starts, in points.
+    static func top() -> CGFloat? {
+        guard let marker, let content = marker.window?.contentView else { return nil }
+        let r = marker.convert(marker.bounds, to: content)
+        return content.isFlipped ? r.minY : content.bounds.height - r.maxY
     }
 }
