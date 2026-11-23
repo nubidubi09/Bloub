@@ -91,6 +91,7 @@ private nonisolated struct Saved: Codable {
     /// How an answer is fetched; tests pass a fake one.
     typealias Asker = (_ model: AIModel, _ system: String, _ turns: [Claude.Turn], _ key: String) -> AsyncThrowingStream<Claude.Event, Error>
     private let asker: Asker
+    private var answering: [UUID: Task<Void, Never>] = [:] // so deleting a chat stops its answer (and its cost)
 
     /// `file` is where the chats are kept and `asker` how answers are fetched; tests pass their own.
     init(file: URL = ChatStore.defaultFile, asker: @escaping Asker = Claude.stream) {
@@ -135,7 +136,10 @@ private nonisolated struct Saved: Codable {
         let turns = (chat(id)?.messages ?? []).filter { $0.notice != true }.map { Claude.Turn(role: $0.role.rawValue, content: $0.text) }
         let model = settings.model
         let events = asker(model, Self.personality(inNotch: fromNotch), turns, settings.key)
-        Task { await receive(events, into: id, model: model) }
+        answering[id] = Task {
+            await receive(events, into: id, model: model)
+            answering[id] = nil
+        }
     }
 
     private func receive(_ events: AsyncThrowingStream<Claude.Event, Error>, into id: UUID, model: AIModel) async {
@@ -154,7 +158,7 @@ private nonisolated struct Saved: Codable {
             for try await event in events {
                 switch event {
                 case .text(let piece):
-                    if let answer { update(id) { chat in
+                    if let answer { update(id, save: false) { chat in // saved once at the end, not every word
                         if let i = chat.messages.firstIndex(where: { $0.id == answer }) { chat.messages[i].text += piece }
                     } } else { say(piece) }
                 case .usage(let i, let o):
@@ -213,6 +217,7 @@ private nonisolated struct Saved: Codable {
     }
 
     func delete(_ id: UUID) {
+        answering[id]?.cancel()
         chats.removeAll { $0.id == id }
         thinking.remove(id)
         if selected == id { selected = nil }
@@ -252,10 +257,10 @@ private nonisolated struct Saved: Codable {
         }
     }
 
-    private func update(_ id: UUID, _ change: (inout Chat) -> Void) {
+    private func update(_ id: UUID, save: Bool = true, _ change: (inout Chat) -> Void) {
         guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
         change(&chats[i])
-        save()
+        if save { self.save() }
     }
 
     private func save() {

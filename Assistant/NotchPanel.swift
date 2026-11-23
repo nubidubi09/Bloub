@@ -245,7 +245,7 @@ final class NotchPanel: NSPanel {
 
     func send() {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty else { return }
+        guard !question.isEmpty, !thinking else { return } // one question at a time, or the answers get mixed up
         let id = chatID ?? store.newChat()
         withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
             chatID = id

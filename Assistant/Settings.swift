@@ -75,7 +75,10 @@ enum ApprovalMode: String, CaseIterable, Codable {
         bloubColor = defaults.integer(forKey: "bloubColor")
         model = AIModel(rawValue: defaults.string(forKey: "model") ?? "") ?? .opus
         approval = ApprovalMode(rawValue: defaults.string(forKey: "approval") ?? "") ?? .plan
-        key = Keychain.read(account: "ai-key") ?? ""
+        // Test runs never read the real key: a rebuilt app makes macOS ask for your Mac password first.
+        let testRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings"].contains($0) }
+        key = testRun ? "" : Keychain.read(account: "ai-key") ?? ""
         picture = NSImage(contentsOf: Self.pictureFile)
     }
 
@@ -146,80 +149,126 @@ struct Avatar: View {
     }
 }
 
-/// Settings, in glass. Opens with Cmd+, or from your profile at the bottom left.
+/// The pages of Settings, listed where your chats usually are.
+enum SettingsPage: String, CaseIterable, Identifiable {
+    case profile = "Profile", ai = "AI", usage = "Usage", code = "Code mode", shortcut = "Shortcut"
+    var id: Self { self }
+
+    var icon: String {
+        switch self {
+        case .profile: "person.crop.circle"
+        case .ai: "sparkles"
+        case .usage: "chart.bar"
+        case .code: "chevron.left.forwardslash.chevron.right"
+        case .shortcut: "command"
+        }
+    }
+}
+
+/// Settings' left side: back to your chats, then the pages.
+struct SettingsSidebar: View {
+    let overlays: Overlays
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Button { withAnimation(.spring(duration: 0.35)) { overlays.settings = nil } } label: {
+                Label("Back to chats", systemImage: "chevron.left").foregroundStyle(.secondary)
+            }
+            .keyboardShortcut(.cancelAction)
+            .padding(.bottom, 8)
+            ForEach(SettingsPage.allCases) { page in
+                let selected = overlays.settings == page
+                Button { overlays.settings = page } label: { Label(page.rawValue, systemImage: page.icon) }
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(selected ? 0.1 : 0)))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            Spacer()
+        }
+        .buttonStyle(GlassMenuRow())
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .background(Backdrop())
+    }
+}
+
+/// One page of Settings, inside the main window. Opens with Cmd+, or from your profile menu.
 struct SettingsView: View {
     @Bindable var settings: SettingsStore
     let chats: ChatStore
+    let page: SettingsPage
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                group("Profile") {
-                    HStack(spacing: 16) {
-                        Avatar(settings: settings, size: 64)
-                        VStack(alignment: .leading, spacing: 10) {
-                            GlassField(title: "Your name", text: $settings.name)
-                            HStack(spacing: 8) {
-                                Button(settings.picture == nil ? "Choose picture…" : "Change picture…") { settings.choosePicture() }
-                                if settings.picture != nil {
-                                    Button("Remove") { settings.removePicture() }
-                                }
-                            }
-                            .buttonStyle(SolidButtonStyle())
-                        }
-                    }
-                    if settings.picture == nil {
-                        HStack(spacing: 10) {
-                            Text("Bloub's colour").foregroundStyle(.secondary)
-                            ForEach(SettingsStore.avatarColors.indices, id: \.self) { i in
-                                Button { settings.bloubColor = i } label: {
-                                    Circle().fill(SettingsStore.avatarColors[i])
-                                        .frame(width: 20, height: 20)
-                                        .overlay(Circle().strokeBorder(glassRim, lineWidth: settings.bloubColor == i ? 2.5 : 1))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Colour \(i + 1)")
-                                .accessibilityAddTraits(settings.bloubColor == i ? .isSelected : [])
-                            }
-                        }
-                        .font(.system(size: 13))
-                    }
-                }
-                group("AI") {
-                    GlassField(title: "Your AI key", text: $settings.key, secret: true)
-                    Text("Kept in the Mac's Keychain. Bloub uses it once the AI is connected.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                    GlassPicker(selection: $settings.model, options: AIModel.allCases.map { ($0, $0.name) })
-                    Text(settings.model.about).font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-                group("Usage") {
-                    let calendar = Calendar.current
-                    HStack(spacing: 24) {
-                        usage("Today", chats.spent(since: calendar.startOfDay(for: .now)))
-                        usage("This month", chats.spent(since: calendar.dateInterval(of: .month, for: .now)?.start ?? .now))
-                    }
-                    Text("What your questions cost on the Claude account behind your key, counted on this Mac.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-                group("Code mode") {
-                    GlassPicker(selection: $settings.approval, options: ApprovalMode.allCases.map { ($0, $0.name) })
-                    Text(settings.approval.about + " Anything permanent always needs your OK.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-                group("Shortcut") {
-                    HStack(spacing: 8) {
-                        KeyCap("option")
-                        KeyCap("command")
-                        Text("Tap to open or close the notch. Hold to talk to Bloub.")
-                            .font(.system(size: 13)).foregroundStyle(.secondary)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 14) {
+                Text(page.rawValue).font(.system(size: 22, weight: .semibold))
+                VStack(alignment: .leading, spacing: 10) { content }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .solidCard()
             }
             .padding(28)
-            .frame(maxWidth: 520, alignment: .leading)
+            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minWidth: 480, minHeight: 520)
-        .background(Backdrop())
+    }
+
+    @ViewBuilder private var content: some View {
+        switch page {
+        case .profile:
+            HStack(spacing: 16) {
+                Avatar(settings: settings, size: 64)
+                VStack(alignment: .leading, spacing: 10) {
+                    GlassField(title: "Your name", text: $settings.name)
+                    HStack(spacing: 8) {
+                        Button(settings.picture == nil ? "Choose picture…" : "Change picture…") { settings.choosePicture() }
+                        if settings.picture != nil {
+                            Button("Remove") { settings.removePicture() }
+                        }
+                    }
+                    .buttonStyle(SolidButtonStyle())
+                }
+            }
+            if settings.picture == nil {
+                HStack(spacing: 10) {
+                    Text("Bloub's colour").foregroundStyle(.secondary)
+                    ForEach(SettingsStore.avatarColors.indices, id: \.self) { i in
+                        Button { settings.bloubColor = i } label: {
+                            Circle().fill(SettingsStore.avatarColors[i])
+                                .frame(width: 20, height: 20)
+                                .overlay(Circle().strokeBorder(glassRim, lineWidth: settings.bloubColor == i ? 2.5 : 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Colour \(i + 1)")
+                        .accessibilityAddTraits(settings.bloubColor == i ? .isSelected : [])
+                    }
+                }
+                .font(.system(size: 13))
+            }
+        case .ai:
+            GlassField(title: "Your Claude key", text: $settings.key, secret: true)
+            Text("Kept in the Mac's Keychain, never in a file.")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+            GlassPicker(selection: $settings.model, options: AIModel.allCases.map { ($0, $0.name) })
+            Text(settings.model.about).font(.system(size: 12)).foregroundStyle(.secondary)
+        case .usage:
+            let calendar = Calendar.current
+            HStack(spacing: 24) {
+                usage("Today", chats.spent(since: calendar.startOfDay(for: .now)))
+                usage("This month", chats.spent(since: calendar.dateInterval(of: .month, for: .now)?.start ?? .now))
+            }
+            Text("What your questions cost on the Claude account behind your key, counted on this Mac.")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+        case .code:
+            GlassPicker(selection: $settings.approval, options: ApprovalMode.allCases.map { ($0, $0.name) })
+            Text(settings.approval.about + " Anything permanent always needs your OK.")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+        case .shortcut:
+            HStack(spacing: 8) {
+                KeyCap("option")
+                KeyCap("command")
+                Text("Tap to open or close the notch. Hold to talk to Bloub.")
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func usage(_ title: String, _ dollars: Double) -> some View {
@@ -227,15 +276,6 @@ struct SettingsView: View {
             Text(title).font(.system(size: 12)).foregroundStyle(.secondary)
             Text(String(format: "$%.2f", dollars)).font(.system(size: 20, weight: .semibold)).monospacedDigit()
         }
-    }
-
-    private func group<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.system(size: 15, weight: .semibold))
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .solidCard()
     }
 }
 
@@ -251,10 +291,4 @@ struct KeyCap: View {
             .frame(height: 26)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(0.1)))
     }
-}
-
-/// Opens the settings window (the app's Settings scene).
-@MainActor func openSettings() {
-    NSApp.activate()
-    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
 }

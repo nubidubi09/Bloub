@@ -264,16 +264,17 @@ struct GlassMenuRow: ButtonStyle {
         let configuration: ButtonStyleConfiguration
         let destructive: Bool
         @State private var hovering = false
+        @Environment(\.isEnabled) private var enabled
 
         var body: some View {
             configuration.label
                 .font(.system(size: 13))
-                .foregroundStyle(destructive ? Color.red : .primary)
+                .foregroundStyle(destructive ? AnyShapeStyle(Color.red) : enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10)
                 .frame(height: 28)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(.primary.opacity(configuration.isPressed ? 0.16 : hovering ? 0.09 : 0)))
+                    .fill(.primary.opacity(!enabled ? 0 : configuration.isPressed ? 0.16 : hovering ? 0.09 : 0)))
                 .contentShape(Rectangle())
                 .onHover { hovering = $0 }
                 .animation(.spring(duration: 0.2), value: hovering)

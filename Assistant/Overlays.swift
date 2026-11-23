@@ -1,21 +1,26 @@
 import SwiftUI
 
-/// Our own right-click menu and dialogs, in glass instead of Apple's. The window catches right-clicks and asks this
-/// which chat or section is under the pointer.
+/// Our own menus and dialogs, in glass instead of Apple's, and whether Settings fills the window. The window catches
+/// right-clicks and asks this which chat or section is under the pointer.
 @Observable final class Overlays {
-    enum Target: Equatable { case chat(UUID), section(UUID) }
+    enum Target: Hashable { case chat(UUID), section(UUID), profile }
     enum Ask: Equatable { case renameChat(UUID), renameSection(UUID), newSection(moving: UUID?), deleteChat(UUID) }
 
     var hovered: Target?           // set by the sidebar rows as the pointer moves over them
     var menu: (target: Target, at: CGPoint)?
     var dialog: Ask?
     var text = ""                  // what is typed into a dialog
+    var settings: SettingsPage?    // Settings open in the window on this page; nil = the chats
 
     /// A right-click at `point` (window points, top left): opens the menu if it was on a chat or section.
     func rightClick(at point: CGPoint) -> Bool {
         guard let hovered else { return false }
-        withAnimation(.spring(duration: 0.25, bounce: 0.2)) { menu = (hovered, point) }
+        open(hovered, at: point)
         return true
+    }
+
+    func open(_ target: Target, at point: CGPoint) {
+        withAnimation(.spring(duration: 0.25, bounce: 0.2)) { menu = (target, point) }
     }
 
     func ask(_ what: Ask, text: String = "") {
@@ -27,6 +32,7 @@ import SwiftUI
     }
 
     func close() {
+        hovered = nil // the row may be gone; the pointer sets it again when it moves
         withAnimation(.spring(duration: 0.25)) {
             menu = nil
             dialog = nil
@@ -48,10 +54,19 @@ struct OverlayLayer: View {
                         .onTapGesture { overlays.close() }
                         .transition(.opacity)
                 }
-                if let menu = overlays.menu {
-                    let x = min(menu.at.x, geo.size.width - 230)
-                    let y = min(menu.at.y, geo.size.height - 260)
+                if let menu = overlays.menu, menu.target == .profile { // pops up from your profile, bottom left
                     GlassMenu(store: store, overlays: overlays, target: menu.target)
+                        .frame(width: 220)
+                        .padding(.leading, 12)
+                        .padding(.bottom, 56)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        .transition(.scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity))
+                } else if let menu = overlays.menu {
+                    let x = min(menu.at.x, geo.size.width - 230)
+                    // Near the bottom it opens above the row instead of being pushed up over it.
+                    let y = menu.at.y + 220 < geo.size.height ? menu.at.y : menu.at.y - 30 - 220
+                    GlassMenu(store: store, overlays: overlays, target: menu.target)
+                        .id(menu.target) // a fresh menu per chat, so "Move to section" starts folded
                         .frame(width: 220)
                         .offset(x: max(8, x), y: max(8, y))
                         .transition(.scale(scale: 0.9, anchor: .topLeading).combined(with: .opacity))
@@ -75,6 +90,7 @@ struct GlassMenu: View {
     let target: Overlays.Target
     @State private var moving = false
     @FocusState private var focused: Bool
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -84,6 +100,8 @@ struct GlassMenu: View {
             case .section(let id):
                 Button("Rename…") { overlays.ask(.renameSection(id), text: store.sections.first { $0.id == id }?.name ?? "") }
                 Button("Remove section") { act { store.deleteSection(id) } } // its chats go back to Recent
+            case .profile:
+                profileItems
             }
         }
         .buttonStyle(GlassMenuRow())
@@ -122,6 +140,32 @@ struct GlassMenu: View {
         Divider().padding(.vertical, 3)
         Button("Delete…") { overlays.ask(.deleteChat(chat.id)) }
             .buttonStyle(GlassMenuRow(destructive: true))
+    }
+
+    @ViewBuilder private var profileItems: some View {
+        Button { act { overlays.settings = .profile } } label: {
+            HStack {
+                Label("Settings", systemImage: "gearshape")
+                Spacer()
+                Text("⌘,").foregroundStyle(.secondary)
+            }
+        }
+        Group { // not linked yet
+            Button {} label: { Label("Usage", systemImage: "chart.bar") }
+            Button {} label: { Label("Help", systemImage: "questionmark.circle") }
+        }
+        .disabled(true)
+        Divider().padding(.vertical, 3)
+        Button {
+            openURL(URL(string: "https://platform.claude.com/settings/keys")!)
+            overlays.close()
+        } label: {
+            HStack {
+                Label("Get a Claude key", systemImage: "key")
+                Spacer()
+                Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func act(_ change: () -> Void) {
@@ -183,6 +227,7 @@ struct GlassDialog: View {
     }
 
     private func confirm() {
+        guard overlays.dialog == ask else { return } // Return can arrive twice: as submit and as the default button
         let name = overlays.text.trimmingCharacters(in: .whitespacesAndNewlines)
         withAnimation(.spring(duration: 0.35)) {
             switch ask {
