@@ -67,7 +67,7 @@ struct MainView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 340)
         } detail: {
             ZStack {
-                GlowBackdrop()
+                Backdrop()
                 switch mode {
                 case .chat: ChatView(store: store, place: place)
                 case .code: CodeComing(place: place)
@@ -176,7 +176,7 @@ struct ChatView: View {
         .padding(.leading, 18)
         .padding(.trailing, 8)
         .padding(.vertical, 8)
-        .haloGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), glow: typing)
+        .haloGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), cornerRadius: 22, glow: typing)
         .animation(.spring(duration: 0.3), value: typing)
             .frame(maxWidth: 720)
             .padding(.horizontal, 28)

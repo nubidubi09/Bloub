@@ -1,7 +1,11 @@
 import SwiftUI
 
-// The app's own controls, in HALO's glass (Ben-Brain/nsac-2026, liquid-glass-navbar): real glass with a light tint,
-// a bright top edge, a thin white inner border, our white-blue-purple rim and a soft blue shadow. Light and dark.
+// The app's own controls, in HALO's glass (Ben-Brain/nsac-2026, liquid-glass-navbar). Like HALO, the glass bends what
+// is behind it: the window's backdrop (soft colour clouds and fine lines) is drawn again inside each control and bent
+// through our lens (HaloLens.metal: magnified middle, light bent at the rim, a ripple, colour fringes), then softened
+// as HALO does (blur 2, saturate 1.2, brighten 1.08). On top: a light tint, HALO's water light that follows the
+// cursor and ripples on clicks (haloLight), a bright top edge, our white-blue-purple rim and a soft blue shadow.
+// Text scrolling behind a control is not bent; only the backdrop is.
 
 /// Our rim: white at the top, into light blue and purple, like the notch.
 let glassRim = LinearGradient(colors: [.white.opacity(0.6), Color(red: 0.6, green: 0.8, blue: 1).opacity(0.35),
@@ -12,15 +16,20 @@ let glassRim = LinearGradient(colors: [.white.opacity(0.6), Color(red: 0.6, gree
 let glassShadow = Color(red: 0, green: 40 / 255, blue: 90 / 255)
 
 extension View {
-    /// HALO glass behind this view, in `shape`. `glow` brightens it, for hover and focus.
-    func haloGlass<S: InsettableShape>(in shape: S, glow: Bool = false) -> some View {
-        modifier(HaloGlass(shape: shape, glow: glow))
+    /// HALO glass behind this view, in `shape` (`cornerRadius` nil = a capsule). `glow` brightens the rim.
+    func haloGlass<S: InsettableShape>(in shape: S, cornerRadius: CGFloat? = nil, glow: Bool = false) -> some View {
+        modifier(HaloGlass(shape: shape, cornerRadius: cornerRadius, glow: glow))
     }
 }
 
 struct HaloGlass<S: InsettableShape>: ViewModifier {
     let shape: S
+    var cornerRadius: CGFloat?
     var glow: Bool
+    @State private var hovering = false
+    @State private var cursor = CGPoint.zero
+    @State private var hoverChanged = Date.distantPast
+    @State private var ripples: [GlassRipple] = []
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -31,8 +40,13 @@ struct HaloGlass<S: InsettableShape>: ViewModifier {
                 if reduceTransparency {
                     shape.fill(Color(nsColor: .controlBackgroundColor))
                 } else {
-                    Color.clear.glassEffect(.regular.tint(dark ? Color(red: 10 / 255, green: 18 / 255, blue: 40 / 255).opacity(0.26)
-                                                               : .white.opacity(0.14)), in: shape)
+                    GeometryReader { geo in
+                        LensedBackdrop(frame: geo.frame(in: .global), dark: dark)
+                    }
+                    .clipShape(shape)
+                    shape.fill(dark ? Color(red: 10 / 255, green: 18 / 255, blue: 40 / 255).opacity(0.26) : .white.opacity(0.14))
+                    GlassLight(cornerRadius: cornerRadius, hovering: hovering, cursor: cursor,
+                               hoverChanged: hoverChanged, ripples: ripples)
                 }
             }
             .overlay {
@@ -42,16 +56,131 @@ struct HaloGlass<S: InsettableShape>: ViewModifier {
             }
             .shadow(color: glassShadow.opacity(glow ? 0.35 : 0.2), radius: glow ? 16 : 12, y: 8)
             .shadow(color: glassShadow.opacity(0.08), radius: 3, y: 2)
+            .onContinuousHover { phase in // the cursor lifts the water where it is
+                switch phase {
+                case .active(let point):
+                    if !hovering { hoverChanged = .now }
+                    hovering = true
+                    cursor = point
+                case .ended:
+                    hovering = false
+                    hoverChanged = .now
+                }
+            }
+            .simultaneousGesture(SpatialTapGesture().onEnded { tap in // every click sends a ripple
+                ripples = ripples.filter { Date.now.timeIntervalSince($0.at) < 2.4 } + [GlassRipple(at: tap.location)]
+            })
+    }
+}
+
+struct GlassRipple {
+    var x: CGFloat, y: CGFloat
+    var at = Date.now
+    var strength: Float = 0.8 // HALO's tap strength
+    init(at point: CGPoint) { x = point.x; y = point.y }
+}
+
+/// HALO's water light over the glass (haloLight in HaloLens.metal). The cursor's bump eases in and out over about
+/// 0.15 s, as in HALO. With Reduce Motion the gentle wave stops; the light still follows the cursor.
+struct GlassLight: View {
+    let cornerRadius: CGFloat?
+    let hovering: Bool
+    let cursor: CGPoint
+    let hoverChanged: Date
+    let ripples: [GlassRipple]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            TimelineView(.animation) { timeline in
+                let now = timeline.date
+                let since = now.timeIntervalSince(hoverChanged)
+                let strength = hovering ? min(1, since * 7) : max(0, 1 - since * 7)
+                let waves: [Float] = ripples.flatMap { [Float($0.x), Float($0.y), Float(now.timeIntervalSince($0.at)), $0.strength] }
+                let size = geo.size
+                Rectangle().fill(ShaderLibrary.haloLight(
+                    .float2(size),
+                    .float(Float(cornerRadius ?? size.height / 2)),
+                    .float3(Float(cursor.x), Float(cursor.y), Float(strength)),
+                    .float(Float(now.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000))),
+                    .floatArray(waves.isEmpty ? [0, 0, 0, 0] : waves),
+                    .float(reduceMotion ? 0 : 1)))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// The window's backdrop, drawn in window points so every piece of it lines up: soft colour clouds and fine lines.
+enum BackdropPattern {
+    static func draw(_ ctx: inout GraphicsContext, region: CGRect, dark: Bool) {
+        ctx.translateBy(x: -region.minX, y: -region.minY)
+        ctx.fill(Path(region), with: .color(Color(nsColor: .windowBackgroundColor)))
+        let clouds: [(CGPoint, Color, CGFloat)] = [
+            (CGPoint(x: 160, y: 110), Color(red: 0.45, green: 0.65, blue: 1), 360),
+            (CGPoint(x: 760, y: 560), Color(red: 0.7, green: 0.55, blue: 1), 420),
+            (CGPoint(x: 520, y: 40), .white, 300),
+        ]
+        for (center, color, radius) in clouds {
+            ctx.fill(Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius)),
+                     with: .radialGradient(Gradient(colors: [color.opacity(dark ? 0.16 : 0.22), .clear]),
+                                           center: center, startRadius: 0, endRadius: radius))
+        }
+        // Fine diagonal lines: the glass bends them, which is what makes it read as glass.
+        var lines = Path()
+        let step: CGFloat = 18
+        var x = ((region.minX - region.height) / step).rounded(.down) * step
+        while x < region.maxX {
+            lines.move(to: CGPoint(x: x, y: region.minY))
+            lines.addLine(to: CGPoint(x: x + region.height, y: region.maxY))
+            x += step
+        }
+        ctx.stroke(lines, with: .color((dark ? Color.white : .black).opacity(dark ? 0.09 : 0.08)), lineWidth: 1)
+    }
+}
+
+/// The backdrop behind a window area.
+struct Backdrop: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        GeometryReader { geo in
+            let region = geo.frame(in: .global)
+            Canvas { ctx, _ in BackdropPattern.draw(&ctx, region: region, dark: scheme == .dark) }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+}
+
+/// The backdrop under a control, bent through the lens. Drawn a little larger than the control so the lens has
+/// something to pull in at the rim.
+struct LensedBackdrop: View {
+    let frame: CGRect // the control, in window points
+    let dark: Bool
+    private let pad: CGFloat = 20
+
+    var body: some View {
+        let size = CGSize(width: frame.width + 2 * pad, height: frame.height + 2 * pad)
+        let region = CGRect(x: frame.minX - pad, y: frame.minY - pad, width: size.width, height: size.height)
+        Canvas { ctx, _ in BackdropPattern.draw(&ctx, region: region, dark: dark) }
+            .frame(width: size.width, height: size.height)
+            .layerEffect(ShaderLibrary.haloLens(.float2(size), .float(1)), maxSampleOffset: CGSize(width: pad, height: pad))
+            .blur(radius: 0.5)
+            .saturation(1.2)
+            .brightness(0.04)
+            .offset(x: -pad, y: -pad)
+            .allowsHitTesting(false)
     }
 }
 
 /// A glass capsule button. It glows under the pointer and dips a little when pressed.
 struct HaloButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        GlassButton(configuration: configuration)
+        HaloButton(configuration: configuration)
     }
 
-    private struct GlassButton: View {
+    private struct HaloButton: View {
         let configuration: ButtonStyleConfiguration
         @State private var hovering = false
 
@@ -105,19 +234,5 @@ struct GlassModeSwitch: View {
         }
         .padding(3)
         .haloGlass(in: Capsule())
-    }
-}
-
-/// Our glow behind the app's content, so the glass has something to bend.
-struct GlowBackdrop: View {
-    var body: some View {
-        ZStack {
-            RadialGradient(colors: [Color(red: 0.45, green: 0.65, blue: 1).opacity(0.14), .clear],
-                           center: .top, startRadius: 0, endRadius: 520)
-            RadialGradient(colors: [Color(red: 0.7, green: 0.55, blue: 1).opacity(0.10), .clear],
-                           center: .bottomTrailing, startRadius: 0, endRadius: 480)
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
     }
 }

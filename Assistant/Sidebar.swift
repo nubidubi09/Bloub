@@ -73,6 +73,7 @@ struct Sidebar: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+        .background(Backdrop()) // the same backdrop as the chat side, so the glass has something to bend
         .alert(namingTitle, isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
             TextField("Name", text: $name)
             Button("Save", action: saveName)
