@@ -348,6 +348,17 @@ struct WorkspaceTests {
         #expect(!FileManager.default.fileExists(atPath: root.appending(path: "d.txt").path))
         #expect(text(root.appending(path: "e.txt")) == "keep me")
     }
+
+    @Test func countsChangedLines() throws {
+        let root = tempFolder()
+        try Data("1\n2\n3".utf8).write(to: root.appending(path: "a.txt"))
+        let ws = Workspace(root: root, copies: tempFolder())
+        let changes = [try ws.edit("a.txt", old: "2", new: "two\nmore"), try ws.write("b.txt", "x\ny"), try ws.edit("a.txt", old: "3", new: "3")]
+        let counts = ws.lines(changes)
+        #expect(counts.map(\.path) == ["a.txt", "b.txt"])                       // one line per file, in order
+        #expect(counts.map(\.added) == [2, 2])
+        #expect(counts.map(\.removed) == [1, 0])
+    }
 }
 
 @MainActor struct CodeTaskTests {
@@ -415,5 +426,62 @@ struct WorkspaceTests {
         #expect(!FileManager.default.fileExists(atPath: root.appending(path: "b.txt").path))
         task.undo(id)
         #expect(text(root.appending(path: "b.txt")) == "keep") // and undo brings it back
+    }
+
+    @Test func commandsAlwaysAsk() async throws {
+        for yes in [false, true] {
+            let root = tempFolder()
+            let claude = ScriptedClaude([[["type": "tool_use", "id": "t1", "name": "run_command", "input": ["command": "echo ran > proof.txt; echo hi"]]]])
+            let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .auto, model: .opus, key: "k", caller: claude.call)
+            task.send("run it")
+            await until { actions(task).first?.action.state == .asking }
+            #expect(!FileManager.default.fileExists(atPath: root.appending(path: "proof.txt").path)) // asks even in automatic
+            task.answer(try #require(actions(task).first?.id), yes: yes)
+            await until { !task.working && claude.sent.count == 2 }
+            let result = try #require(((claude.sent.last?["messages"] as? [[String: Any]])?[2]["content"] as? [[String: Any]])?.first)
+            #expect(FileManager.default.fileExists(atPath: root.appending(path: "proof.txt").path) == yes) // "no" runs nothing
+            #expect(result["is_error"] as? Bool == !yes)
+            if yes { #expect((result["content"] as? String)?.contains("hi") == true) }
+        }
+    }
+}
+
+struct TerminalTests {
+    @Test func runsInTheFolder() async {
+        let root = tempFolder()
+        let (code, output) = await Shell.run("pwd; echo hi", in: root)
+        #expect(code == 0)
+        #expect(output.contains(root.path))
+        #expect(output.contains("hi"))
+    }
+
+    @Test func stopsACommandThatHangs() async {
+        let start = Date()
+        let (code, _) = await Shell.run("sleep 30", in: tempFolder(), timeout: 0.5)
+        #expect(code != 0)
+        #expect(Date().timeIntervalSince(start) < 10)
+    }
+}
+
+@MainActor struct SessionTests {
+    @Test func sessionsComeBackAfterRestart() async throws {
+        let file = tempFolder().appending(path: "sessions.json"), root = tempFolder()
+        let claude = ScriptedClaude([
+            [["type": "thinking", "thinking": "", "signature": "sig-9"],
+             ["type": "tool_use", "id": "t1", "name": "write_file", "input": ["path": "a.txt", "content": "hi"]]],
+        ])
+        let sessions = CodeSessions(file: file)
+        let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .ask, model: .sonnet, key: "k", caller: claude.call)
+        sessions.adopt(task)
+        task.send("make a.txt")
+        await until { actions(task).first?.action.state == .asking } // saved while it waits for your OK
+        let reopened = CodeSessions(file: file)
+        let back = try #require(reopened.all.first)
+        #expect(back.id == task.id)
+        #expect(back.title == "make a.txt")
+        #expect(back.model == .sonnet)
+        #expect(actions(back).first?.action.state == .refused("the app was closed"))
+        let messages = try #require(try JSONSerialization.jsonObject(with: back.saved.messages) as? [[String: Any]])
+        #expect((messages[1]["content"] as? [[String: Any]])?.first?["signature"] as? String == "sig-9") // Claude's blocks unchanged
     }
 }

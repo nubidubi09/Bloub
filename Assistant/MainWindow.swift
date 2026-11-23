@@ -6,7 +6,8 @@ final class MainWindow: NSObject, NSWindowDelegate {
     private let store: ChatStore
     private let place = WindowPlace()
     private let overlays = Overlays()
-    private let code = CodeSession()
+    private let code = CodeSessions(file: isTestRun ? URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-sessions-\(UUID().uuidString).json")
+                                                    : CodeSessions.defaultFile) // test runs never touch your sessions
     private var window: NSWindow?
     private var rightClicks: Any?
 
@@ -80,7 +81,8 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func checkLayout(fullScreen: Bool, name: String? = nil) {
         guard let w = window else { return }
         if fullScreen { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { w.toggleFullScreen(nil) } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (fullScreen ? 4 : 1.5)) { [place] in
+        let wait = name == "codenew" ? 3.2 : fullScreen ? 4 : 1.5 // codenew: Bloub has peeked up by then
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [place] in
             let name = name ?? (fullScreen ? "full" : "window")
             let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -119,16 +121,29 @@ final class MainWindow: NSObject, NSWindowDelegate {
             [["type": "text", "text": "Done."]],
         ])
         let task = CodeTask(workspace: Workspace(root: folder), mode: .ask, model: .opus, key: "test", caller: script.call)
-        code.task = task
+        code.openCode = true
+        code.terminalOpen = true
+        code.adopt(task)
         task.send("Fix the typo in hello.txt and leave me a note.")
+        Task { await task.terminal.run("ls") }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { // allow the first change; leave the second asking
             if let first = task.entries.first(where: { if case .action = $0.kind { true } else { false } }) { task.answer(first.id, yes: true) }
         }
     }
+
+    /// Code self-test of the new-session screen: a folder chosen, nothing started.
+    func demoNewSession() {
+        code.openCode = true
+        code.folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "Bloub-Test")
+    }
     #endif
 
     // Full screen hides the traffic lights, so the row moves to the left edge.
-    func windowWillEnterFullScreen(_ notification: Notification) { place.fullScreen = true }
+    // Full screen has no toolbar at all: a hidden one slid in at the top edge and pushed everything down.
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        place.fullScreen = true
+        window?.toolbar = nil
+    }
 
     // In full screen macOS draws the toolbar as its own window on top, which covered our row. Hidden until you move
     // the pointer to the top edge (as Safari does), the row takes its place.
@@ -136,7 +151,10 @@ final class MainWindow: NSObject, NSWindowDelegate {
         -> NSApplication.PresentationOptions {
         proposedOptions.union(.autoHideToolbar)
     }
-    func windowWillExitFullScreen(_ notification: Notification) { place.fullScreen = false }
+    func windowWillExitFullScreen(_ notification: Notification) {
+        place.fullScreen = false
+        window?.toolbar = NSToolbar(identifier: "main")
+    }
 
     // Answers that arrive while the window is not in front count as unread.
     func windowDidBecomeKey(_ notification: Notification) { store.appFocused = true }
@@ -191,13 +209,13 @@ struct MainView: View {
     @Bindable var store: ChatStore
     let place: WindowPlace
     let overlays: Overlays
-    let code: CodeSession
+    let code: CodeSessions
     @State private var mode = AppMode.chat
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var sidebarWidth: CGFloat = 250
     @State private var history = History()
     /// Narrowest sidebar: the title row (traffic lights, three buttons, Chat/Code) and "New chat" still fit.
-    static let sidebarMin: CGFloat = 270
+    static let sidebarMin: CGFloat = 290
 
     var body: some View {
         ZStack {
@@ -207,7 +225,7 @@ struct MainView: View {
         }
         .onChange(of: store.selected) { history.visit(store.selected) }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { place.layoutHeight = $0 }
-        .onAppear { if code.task != nil { mode = .code } } // the Code self-test starts with a task
+        .onAppear { if code.openCode { mode = .code } } // the Code self-tests start in Code mode
     }
 
     /// Like Claude's: next to the traffic lights the sidebar button, back and forward; Chat and Code at the sidebar's edge.
@@ -262,13 +280,15 @@ struct MainView: View {
             Group { // Settings' pages take the place of your chats, like Claude
                 if overlays.settings != nil {
                     SettingsSidebar(overlays: overlays)
+                } else if mode == .code { // Code has sessions, Chat has chats: never both
+                    SessionSidebar(sessions: code, overlays: overlays)
                 } else {
                     Sidebar(store: store, overlays: overlays, mode: $mode)
                 }
             }
             .padding(.top, rowRoom)
             .frame(minWidth: Self.sidebarMin) // the column's own minimum alone didn't stop dragging it narrower
-            .navigationSplitViewColumnWidth(min: Self.sidebarMin, ideal: 280, max: 380)
+            .navigationSplitViewColumnWidth(min: Self.sidebarMin, ideal: 300, max: 400)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
             .toolbar(removing: .sidebarToggle) // ours is in the title row
         } detail: {
@@ -280,11 +300,11 @@ struct MainView: View {
                     } else {
                         switch mode {
                         case .chat: ChatView(store: store, place: place)
-                        case .code: CodeView(session: code, place: place)
+                        case .code: CodeView(sessions: code, place: place, top: rowRoom)
                         }
                     }
                 }
-                .padding(.top, rowRoom)
+                .padding(.top, mode == .code && overlays.settings == nil ? 0 : rowRoom)
             }
         }
         .onChange(of: store.selected) { if store.selected != nil { mode = .chat } }
@@ -305,7 +325,7 @@ struct ProfileRow: View {
                     .lineLimit(1)
                 Spacer()
                 Image(systemName: "chevron.up")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 6)
@@ -326,7 +346,7 @@ struct ChatView: View {
     @Bindable var store: ChatStore
     let place: WindowPlace
     @State private var text = ""
-    @FocusState private var typing: Bool
+    private let settings = SettingsStore.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -364,46 +384,24 @@ struct ChatView: View {
             }
             input
         }
-        .onAppear { typing = true }
-        .onChange(of: store.selected) { typing = true }
     }
 
     private var input: some View {
-        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isThinking(store.selected)
-        return HStack(alignment: .bottom, spacing: 10) {
-            TextField("Ask Bloub", text: $text, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: 15))
-                .lineLimit(1...8)
-                .focused($typing)
-                .onSubmit(send)
-                .padding(.vertical, 6)
-            if store.contextUsed(store.selected) > 0 {
+        VStack(spacing: 0) {
+            TypingRow(text: $text, prompt: "Ask Bloub", busy: store.isThinking(store.selected), send: send)
+            HStack(spacing: 12) { // under the typing row, like Code mode: model, effort, how full the memory is
+                Spacer()
+                ChipMenu(title: settings.model.name, options: AIModel.allCases.map { ($0, $0.name) }) { settings.model = $0 }
+                Text(settings.model == .sonnet ? "High" : "Medium").foregroundStyle(.tertiary) // the effort each model answers with
                 ContextRing(used: store.contextUsed(store.selected))
-                    .padding(.bottom, 7)
             }
-            Button(action: send) { // glows once there is something to send
-                Image(systemName: "arrow.up") // the one bright main button, solid like VoiceOS's Update
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(empty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.background))
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(empty ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.primary)))
-            }
-            .buttonStyle(.plain)
-            .disabled(empty)
-            .help("Send")
-            .accessibilityLabel("Send")
-            .animation(.spring(duration: 0.3), value: empty)
-        }
-        .padding(.leading, 18)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
-        .haloGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), cornerRadius: 22, glow: typing)
-        .animation(.spring(duration: 0.3), value: typing)
+            .font(.system(size: 14))
+            .foregroundStyle(.secondary)
             .frame(maxWidth: 720)
-            .padding(.horizontal, 28)
-            .padding(.bottom, 20)
-            .padding(.top, 8)
+            .padding(.horizontal, 40)
+            .padding(.top, 6)
+            .padding(.bottom, 14)
+        }
     }
 
     private func send() {
@@ -433,7 +431,7 @@ struct MessageRow: View {
             HStack {
                 Spacer(minLength: 80)
                 Text(message.text)
-                    .font(.system(size: 15))
+                    .font(.system(size: 17))
                     .textSelection(.enabled)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 11)
@@ -441,19 +439,19 @@ struct MessageRow: View {
             }
         case .assistant where message.notice == true: // an error or a refusal: quieter, with what to do next
             Label(message.text, systemImage: "exclamationmark.bubble")
-                .font(.system(size: 14))
+                .font(.system(size: 16))
                 .foregroundStyle(.secondary)
         case .assistant:
             VStack(alignment: .leading, spacing: 6) {
                 Group {
                     if fresh { AnswerText(text: message.text) } else { Text(message.text) }
                 }
-                .font(.system(size: 15))
+                .font(.system(size: 17))
                 .lineSpacing(3)
                 .textSelection(.enabled)
                 if let cost = message.cost {
                     Text(Self.price(cost))
-                        .font(.system(size: 11))
+                        .font(.system(size: 13))
                         .foregroundStyle(.tertiary)
                         .help("\(message.inputTokens ?? 0) tokens read, \(message.outputTokens ?? 0) written")
                 }
@@ -473,7 +471,7 @@ struct EmptyChat: View {
                   maxTravel: 0, maxRight: 0, hidden: 0...0, ink: .primary, eyes: Color(nsColor: .windowBackgroundColor))
                 .frame(width: 130, height: 130)
             Text("What can I do?")
-                .font(.system(size: 26, weight: .semibold))
+                .font(.system(size: 29, weight: .semibold))
             Spacer()
         }
         .frame(maxWidth: .infinity)
@@ -525,7 +523,7 @@ struct ModeIcons: View {
                 .accessibilityAddTraits(mode == option ? .isSelected : [])
             }
         }
-        .font(.system(size: 13, weight: .medium))
+        .font(.system(size: 15, weight: .medium))
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.primary.opacity(0.05)))
     }
@@ -542,7 +540,7 @@ struct TitleIconStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(enabled ? AnyShapeStyle(.secondary) : AnyShapeStyle(.quaternary))
                 .frame(width: 28, height: 28)
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous)

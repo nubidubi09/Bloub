@@ -2,8 +2,8 @@ import Foundation
 import SwiftUI
 
 /// One change Bloub made to a file, with a copy of the file as it was before, so it can be undone.
-nonisolated struct Change: Sendable, Equatable {
-    enum Kind: Sendable { case created, changed, deleted }
+nonisolated struct Change: Sendable, Equatable, Codable {
+    enum Kind: Sendable, Codable { case created, changed, deleted }
     let path: String
     let kind: Kind
     let copy: URL? // the file before the change; nil when Bloub created it
@@ -114,6 +114,21 @@ nonisolated struct Workspace: Sendable {
         }
     }
 
+    /// Lines added and removed per file over all these changes, comparing each file's first copy with the file now.
+    func lines(_ changes: [Change]) -> [(path: String, added: Int, removed: Int)] {
+        var order: [String] = [], first: [String: Change] = [:]
+        for change in changes where first[change.path] == nil {
+            order.append(change.path)
+            first[change.path] = change
+        }
+        return order.map { path in
+            let before = first[path]?.copy.flatMap { try? String(contentsOf: $0, encoding: .utf8) }?.split(separator: "\n", omittingEmptySubsequences: false) ?? []
+            let now = (try? read(path))?.split(separator: "\n", omittingEmptySubsequences: false) ?? []
+            let diff = now.difference(from: before)
+            return (path, diff.insertions.count, diff.removals.count)
+        }
+    }
+
     /// A copy of the file as it is now, before Bloub changes it. Nil when there is no file yet.
     private func keep(_ url: URL) throws -> URL? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
@@ -127,51 +142,97 @@ nonisolated struct Workspace: Sendable {
 /// One task in Code mode: you and Bloub talking, and what he does in the folder. The loop: Claude answers, maybe asks
 /// to use tools; the app does them (asking you first where your rule says so) and sends the results back; until
 /// Claude gives his final answer. Claude's own blocks (his hidden thinking included) are sent back exactly as they came.
-@Observable final class CodeTask {
-    struct Action: Equatable {
-        enum State: Equatable { case asking, done, undone, refused(String), failed(String) }
+@Observable final class CodeTask: Identifiable {
+    struct Action: Equatable, Codable {
+        enum State: Equatable, Codable { case asking, done, undone, refused(String), failed(String) }
         let words: String // "Change hello.txt"
         let path: String
         var state: State
         var change: Change?
     }
 
-    struct Entry: Identifiable {
-        enum Kind { case you(String), bloub(String), notice(String), action(Action) }
-        let id = UUID()
+    struct Entry: Identifiable, Codable {
+        enum Kind: Codable { case you(String), bloub(String), notice(String), action(Action) }
+        var id = UUID()
         var kind: Kind
     }
 
     /// Sends one request body to Claude and returns the answer; tests pass a stand-in.
     typealias Caller = @Sendable (_ body: Data, _ key: String) async throws -> Data
 
+    let id: UUID
     let workspace: Workspace
-    let mode: ApprovalMode
+    var mode: ApprovalMode
+    var model: AIModel
+    let terminal: Terminal
+    var didChange: (() -> Void)? // the session list saves itself when a task changes
     private(set) var entries: [Entry] = []
     private(set) var working = false
     private(set) var planWaiting = false // plan first: Bloub showed his plan and waits for your OK
     private(set) var planApproved = false
     private(set) var cost = 0.0
+    private(set) var lastRead = 0 // tokens Claude read for his last answer: how full this session's memory is
     private var messages: [[String: Any]] = []
     private var waiting: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private let caller: Caller
-    private let model: AIModel
-    private let key: String
+    private let key: () -> String // read at each request, so a new key in Settings counts at once
 
-    init(workspace: Workspace, mode: ApprovalMode, model: AIModel, key: String, caller: @escaping Caller = Claude.call) {
+    init(workspace: Workspace, mode: ApprovalMode, model: AIModel, key: @autoclosure @escaping () -> String,
+         caller: @escaping Caller = Claude.call, id: UUID = UUID()) {
+        self.id = id
         self.workspace = workspace
         self.mode = mode
         self.model = model
         self.key = key
         self.caller = caller
+        terminal = Terminal(folder: workspace.root)
+    }
+
+    /// Its name in the sessions list: what you asked first.
+    var title: String {
+        let first = entries.lazy.compactMap { if case .you(let said) = $0.kind { said } else { nil } }.first ?? "New session"
+        return first.count > 40 ? String(first.prefix(40)) + "…" : first
+    }
+
+    var changes: [Change] {
+        entries.compactMap { if case .action(let a) = $0.kind, a.state == .done { a.change } else { nil } }
+    }
+
+    // MARK: Saving
+
+    struct Saved: Codable {
+        var id: UUID, folder: URL, copies: URL, mode: ApprovalMode, model: AIModel
+        var entries: [Entry], messages: Data, cost: Double, planApproved: Bool, lastRead: Int
+    }
+
+    var saved: Saved {
+        Saved(id: id, folder: workspace.root, copies: workspace.copies, mode: mode, model: model, entries: entries,
+              messages: (try? JSONSerialization.data(withJSONObject: messages)) ?? Data("[]".utf8), cost: cost,
+              planApproved: planApproved, lastRead: lastRead)
+    }
+
+    /// A session from the file, as it was. A change that was still waiting for your OK counts as not done.
+    convenience init(saved: Saved, key: @autoclosure @escaping () -> String, caller: @escaping Caller = Claude.call) {
+        self.init(workspace: Workspace(root: saved.folder, copies: saved.copies), mode: saved.mode, model: saved.model,
+                  key: key(), caller: caller, id: saved.id)
+        entries = saved.entries.map { entry in
+            guard case .action(var action) = entry.kind, action.state == .asking else { return entry }
+            action.state = .refused("the app was closed")
+            return Entry(id: entry.id, kind: .action(action))
+        }
+        messages = (try? JSONSerialization.jsonObject(with: saved.messages)) as? [[String: Any]] ?? []
+        cost = saved.cost
+        planApproved = saved.planApproved
+        lastRead = saved.lastRead
     }
 
     var system: String {
         """
         You are Bloub in Code mode, working in the folder "\(workspace.root.lastPathComponent)" that the user picked. \
-        Use the tools to look at and change files; paths are relative to that folder. You can't run programs or reach \
-        anything outside the folder. Make the smallest change that does the job, and say in one or two sentences what \
-        you changed. Every change can be undone by the user. Before deleting a file, say why. \
+        Use the tools to look at and change files; paths are relative to that folder. You may run shell commands in that \
+        folder with run_command; the user is asked before each one, and commands can't be undone like file changes, so \
+        prefer the file tools for editing. Make the smallest change that does the job, and say in one or two sentences \
+        what you changed. Every file change can be undone by the user. Before deleting a file, say why. \
         \(mode == .plan && !planApproved ? "Plan first: you may read files, but before changing anything reply with a short numbered plan and wait for the user's OK." : "")
         """
     }
@@ -186,6 +247,7 @@ nonisolated struct Workspace: Sendable {
         Task {
             await run()
             working = false
+            didChange?()
         }
     }
 
@@ -210,6 +272,14 @@ nonisolated struct Workspace: Sendable {
             action.state = .failed("Couldn't undo: \(error.localizedDescription)")
         }
         entries[i].kind = .action(action)
+        didChange?()
+    }
+
+    /// Undoes every change Bloub made in this session, newest first.
+    func undoAll() {
+        for entry in entries.reversed() {
+            if case .action(let a) = entry.kind, a.state == .done { undo(entry.id) }
+        }
     }
 
     private func run() async {
@@ -244,10 +314,11 @@ nonisolated struct Workspace: Sendable {
         var body: [String: Any] = ["model": model.rawValue, "max_tokens": 16000, "system": system, "tools": Self.tools,
                                    "messages": messages, "output_config": ["effort": "high"]] // code work gains from more thought
         if model != .haiku { body["fallbacks"] = "default" }
-        let answer = try await caller(try JSONSerialization.data(withJSONObject: body), key)
+        let answer = try await caller(try JSONSerialization.data(withJSONObject: body), key())
         guard let json = try JSONSerialization.jsonObject(with: answer) as? [String: Any],
               let content = json["content"] as? [[String: Any]] else { throw Claude.Failure.other("Claude's answer couldn't be read.") }
         if let usage = json["usage"] as? [String: Any] {
+            lastRead = usage["input_tokens"] as? Int ?? lastRead
             cost += Double(usage["input_tokens"] as? Int ?? 0) * model.price.input / 1_000_000
                 + Double(usage["output_tokens"] as? Int ?? 0) * model.price.output / 1_000_000
         }
@@ -277,7 +348,7 @@ nonisolated struct Workspace: Sendable {
                 return result("Not allowed yet: show your plan and wait for the user's OK.", error: true)
             }
             if name == "delete_file" || mode == .ask { // deleting always asks
-                let yes = await withCheckedContinuation { waiting[entry.id] = $0 }
+                let yes = await waitForOK(entry.id)
                 guard yes else {
                     set(entry.id, .refused("you said no"))
                     return result("The user said no to this change. Don't try it again unless they ask.", error: true)
@@ -295,9 +366,46 @@ nonisolated struct Workspace: Sendable {
                 set(entry.id, .failed("\(error)"))
                 return result("\(error)", error: true)
             }
+        case "run_command":
+            let command = input["command"] as? String ?? ""
+            let entry = Entry(kind: .action(Action(words: "Run " + command, path: "", state: .asking)))
+            entries.append(entry)
+            // Always asks, whatever your rule says: a command can do things the copies can't undo.
+            guard await waitForOK(entry.id) else {
+                set(entry.id, .refused("you said no"))
+                return result("The user said no to this command. Don't try it again unless they ask.", error: true)
+            }
+            let (code, output) = await terminal.run(command, byBloub: true)
+            set(entry.id, code == 0 ? .done : .failed("stopped with code \(code)"))
+            return result("exit code \(code)\n\(output)", error: code != 0)
         default:
             return result("There is no tool called \(name).", error: true)
         }
+    }
+
+    /// Waits for your Allow or Don't; the session is saved first, so the question survives nothing but is never lost.
+    private func waitForOK(_ id: UUID) async -> Bool {
+        didChange?()
+        return await withCheckedContinuation { waiting[id] = $0 }
+    }
+
+    /// What fills Bloub's memory in this session, roughly (about 4 characters a token), for the Context breakdown.
+    var contextParts: [(name: String, tokens: Int)] {
+        var talk = 0, work = 0
+        for message in messages {
+            if let text = message["content"] as? String { talk += text.count; continue }
+            for block in message["content"] as? [[String: Any]] ?? [] {
+                switch block["type"] as? String {
+                case "text": talk += (block["text"] as? String)?.count ?? 0
+                case "tool_result": work += (block["content"] as? String)?.count ?? 0
+                case "tool_use": work += (try? JSONSerialization.data(withJSONObject: block["input"] ?? [:]))?.count ?? 0
+                default: break
+                }
+            }
+        }
+        let tools = (try? JSONSerialization.data(withJSONObject: Self.tools))?.count ?? 0
+        return [("Messages", talk / 4), ("Files and command output", work / 4), ("Bloub's tools", tools / 4),
+                ("Bloub's instructions", system.count / 4)]
     }
 
     private func set(_ id: UUID, _ state: Action.State, change: Change? = nil) {
@@ -314,12 +422,81 @@ nonisolated struct Workspace: Sendable {
         tool("edit_file", "Replace one exact piece of text in a file. old_text must appear exactly once in the file.",
              ["path", "old_text", "new_text"]),
         tool("delete_file", "Delete a file. The user is always asked first.", ["path"]),
+        tool("run_command", "Run a shell command (zsh) in the project folder, for example to build or test. The user is "
+             + "always asked first. Output is cut after 20,000 characters; a command stops after 2 minutes.", ["command"]),
     ]
 
     private static func tool(_ name: String, _ description: String, _ fields: [String]) -> [String: Any] {
         ["name": name, "description": description, "strict": true,
          "input_schema": ["type": "object", "required": fields, "additionalProperties": false,
                           "properties": Dictionary(uniqueKeysWithValues: fields.map { ($0, ["type": "string"]) })]]
+    }
+}
+
+/// The terminal of a session: you and Bloub run commands in its folder; it keeps what was run and what came out.
+// shortcut: plain commands with their output, not a full terminal (no interactive programs like vim or top);
+// embed a real terminal view if that is needed
+@Observable final class Terminal {
+    struct Line: Identifiable {
+        let id = UUID()
+        let text: String
+        let kind: Kind
+        enum Kind { case command, output, bloub }
+    }
+
+    let folder: URL
+    private(set) var lines: [Line] = []
+    private(set) var running = false
+
+    init(folder: URL) { self.folder = folder }
+
+    /// Runs `command` in the folder and returns its exit code and output (both also shown in the terminal).
+    @discardableResult func run(_ command: String, byBloub: Bool = false) async -> (code: Int32, output: String) {
+        lines.append(Line(text: (byBloub ? "Bloub $ " : "$ ") + command, kind: byBloub ? .bloub : .command))
+        running = true
+        let (code, output) = await Shell.run(command, in: folder)
+        running = false
+        if !output.isEmpty { lines.append(Line(text: output, kind: .output)) }
+        return (code, output)
+    }
+}
+
+/// Runs one command with zsh (your login settings, so your usual tools are found) and collects what it prints.
+nonisolated enum Shell {
+    static func run(_ command: String, in folder: URL, timeout: TimeInterval = 120) async -> (Int32, String) {
+        await withCheckedContinuation { done in
+            nonisolated(unsafe) let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            process.arguments = ["-lc", command]
+            process.currentDirectoryURL = folder
+            process.standardInput = FileHandle.nullDevice
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            let collected = Collected()
+            pipe.fileHandleForReading.readabilityHandler = { collected.add($0.availableData) }
+            process.terminationHandler = { finished in
+                pipe.fileHandleForReading.readabilityHandler = nil
+                collected.add(pipe.fileHandleForReading.readDataToEndOfFile())
+                done.resume(returning: (finished.terminationStatus, collected.text))
+            }
+            do { try process.run() } catch {
+                done.resume(returning: (-1, error.localizedDescription))
+                return
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
+        }
+    }
+
+    /// What a command printed, at most 20,000 characters, filled from the pipe's thread.
+    private final class Collected: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        func add(_ more: Data) { lock.withLock { if data.count < 40_000 { data.append(more) } } }
+        var text: String {
+            let all = lock.withLock { String(decoding: data, as: UTF8.self) }
+            return all.count > 20_000 ? String(all.prefix(20_000)) + "\n… (cut)" : all
+        }
     }
 }
 
