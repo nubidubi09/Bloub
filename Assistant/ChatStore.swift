@@ -98,10 +98,12 @@ private nonisolated struct Saved: Codable {
     /// How an answer is fetched; tests pass a fake one.
     typealias Asker = (_ model: AIModel, _ system: String, _ turns: [Claude.Turn], _ key: String) -> AsyncThrowingStream<Claude.Event, Error>
     private let asker: Asker
+    private let brain: Brain? // Bloub's memory of you; nil in tests that don't need it
     private var answering: [UUID: Task<Void, Never>] = [:] // so deleting a chat stops its answer (and its cost)
 
     /// `file` is where the chats are kept and `asker` how answers are fetched; tests pass their own.
-    init(file: URL = ChatStore.defaultFile, asker: @escaping Asker = Claude.stream) {
+    init(file: URL = ChatStore.defaultFile, asker: @escaping Asker = Claude.stream, brain: Brain? = .shared) {
+        self.brain = brain
         self.file = file
         self.asker = asker
         guard let data = try? Data(contentsOf: file) else { return }
@@ -145,11 +147,21 @@ private nonisolated struct Saved: Codable {
                         : "[My screenshots for this message are no longer attached.] " + message.text)
         }
         if !images.isEmpty { turns[turns.count - 1] = Claude.Turn(role: "user", content: question, images: images) } // only now
-        let model = settings.model
-        let events = asker(model, Self.personality(inNotch: fromNotch), turns, settings.key)
-        answering[id] = Task {
-            await receive(events, into: id, model: model)
-            answering[id] = nil
+        let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch)
+        func start(_ memory: String) { // then he learns from the answer, quietly, after it arrived
+            let events = asker(model, system + memory, turns, key)
+            answering[id] = Task {
+                await receive(events, into: id, model: model)
+                answering[id] = nil
+                if let reply = chat(id)?.messages.last, reply.role == .assistant, reply.notice != true {
+                    await brain?.learn(question: question, answer: reply.text)
+                }
+            }
+        }
+        if let brain, !brain.pages.isEmpty { // he remembers something: the helper picks what matters first
+            Task { start(await brain.context(for: question)) }
+        } else {
+            start("")
         }
     }
 

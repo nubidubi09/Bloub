@@ -4,7 +4,7 @@ import SwiftUI
 /// right-clicks and asks this which chat or section is under the pointer.
 @Observable final class Overlays {
     enum Target: Hashable { case chat(UUID), section(UUID), profile }
-    enum Ask: Equatable { case renameChat(UUID), renameSection(UUID), newSection(moving: UUID?), deleteChat(UUID) }
+    enum Ask: Equatable { case renameChat(UUID), renameSection(UUID), newSection(moving: UUID?), deleteChat(UUID), deleteMemory(String?) } // nil: everything
 
     var hovered: Target?           // set by the sidebar rows as the pointer moves over them
     var menu: (target: Target, at: CGPoint)?
@@ -184,7 +184,7 @@ struct GlassDialog: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title).font(.system(size: 17, weight: .semibold))
-            if case .deleteChat = ask {
+            if isDelete {
                 Text("This can't be undone.").font(.system(size: 15)).foregroundStyle(.secondary)
             } else {
                 GlassField(title: "Name", text: $overlays.text)
@@ -207,7 +207,12 @@ struct GlassDialog: View {
         .onExitCommand { overlays.close() }
     }
 
-    private var isDelete: Bool { if case .deleteChat = ask { true } else { false } }
+    private var isDelete: Bool {
+        switch ask {
+        case .deleteChat, .deleteMemory: true
+        default: false
+        }
+    }
 
     private var title: String {
         switch ask {
@@ -215,12 +220,15 @@ struct GlassDialog: View {
         case .renameSection: "Rename section"
         case .newSection: "New section"
         case .deleteChat: "Delete this chat?"
+        case .deleteMemory(let slug?): "Delete \u{201C}\(Brain.shared.page(slug)?.title ?? slug)\u{201D} from Bloub's memory?"
+        case .deleteMemory(nil): "Forget everything Bloub knows about you?"
         }
     }
 
     private var confirmTitle: String {
         switch ask {
-        case .deleteChat: "Delete"
+        case .deleteChat, .deleteMemory(_?): "Delete"
+        case .deleteMemory(nil): "Forget everything"
         case .newSection: "Create"
         default: "Save"
         }
@@ -238,6 +246,8 @@ struct GlassDialog: View {
                 let section = store.addSection(name)
                 if let moving { store.move(moving, to: section) }
             case .deleteChat(let id): store.delete(id)
+            case .deleteMemory(let slug?): Brain.shared.delete(slug)
+            case .deleteMemory(nil): Brain.shared.forgetAll()
             }
         }
         overlays.close()

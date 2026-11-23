@@ -177,13 +177,14 @@ struct Avatar: View {
 
 /// The pages of Settings, listed where your chats usually are.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case profile = "Profile", ai = "AI", usage = "Usage", code = "Code mode", shortcut = "Shortcut"
+    case profile = "Profile", ai = "AI", memory = "Memory", usage = "Usage", code = "Code mode", shortcut = "Shortcut"
     var id: Self { self }
 
     var icon: String {
         switch self {
         case .profile: "person.crop.circle"
         case .ai: "sparkles"
+        case .memory: "brain.head.profile"
         case .usage: "chart.bar"
         case .code: "chevron.left.forwardslash.chevron.right"
         case .shortcut: "command"
@@ -222,6 +223,7 @@ struct SettingsView: View {
     @Bindable var settings: SettingsStore
     let chats: ChatStore
     let page: SettingsPage
+    var overlays = Overlays() // for the delete question; the window passes its own
 
     var body: some View {
         ScrollView {
@@ -281,6 +283,8 @@ struct SettingsView: View {
                 .font(.system(size: 14)).foregroundStyle(.secondary)
             GlassPicker(selection: $settings.model, options: AIModel.allCases.map { ($0, $0.name) })
             Text(settings.model.about).font(.system(size: 14)).foregroundStyle(.secondary)
+        case .memory:
+            MemoryPages(brain: .shared, overlays: overlays)
         case .usage:
             let calendar = Calendar.current
             HStack(spacing: 24) {
@@ -322,5 +326,53 @@ struct KeyCap: View {
             .padding(.horizontal, 10)
             .frame(height: 26)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(0.1)))
+    }
+}
+
+/// Settings → Memory: everything Bloub has learned about you, one page per topic. Open a page to read it, delete it,
+/// or forget everything.
+private struct MemoryPages: View {
+    let brain: Brain
+    let overlays: Overlays // deleting always asks first, in our glass dialog
+    @State private var open: String?
+
+    var body: some View {
+        Text("Bloub saves what he learns about you on his own, here on this Mac. With each question only the relevant pages go to Claude.")
+            .font(.system(size: 14)).foregroundStyle(.secondary)
+        if brain.pages.isEmpty {
+            Text("Nothing yet. Tell Bloub about yourself in a chat and it shows up here.").font(.system(size: 15))
+        }
+        ForEach(brain.pages) { page in
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline) {
+                    Button { withAnimation(.spring(duration: 0.3)) { open = open == page.slug ? nil : page.slug } } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(page.title).font(.system(size: 15, weight: .semibold))
+                            Text(page.summary).font(.system(size: 13)).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(open == page.slug ? "Hides the page" : "Shows the page")
+                    Button { overlays.ask(.deleteMemory(page.slug)) } label: {
+                        Image(systemName: "trash").frame(width: 24, height: 24).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Delete this page")
+                    .accessibilityLabel("Delete \(page.title)")
+                }
+                if open == page.slug {
+                    Text(page.text).font(.system(size: 14)).textSelection(.enabled).padding(.top, 4)
+                }
+            }
+            .padding(.vertical, 6)
+            Divider()
+        }
+        if !brain.pages.isEmpty {
+            Button("Forget everything") { overlays.ask(.deleteMemory(nil)) }
+                .buttonStyle(SolidButtonStyle())
+        }
     }
 }

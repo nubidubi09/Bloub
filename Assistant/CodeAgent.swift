@@ -166,6 +166,8 @@ nonisolated struct Workspace: Sendable {
     var model: AIModel
     let terminal: Terminal
     var didChange: (() -> Void)? // the session list saves itself when a task changes
+    var brain: Brain?            // Bloub's memory of you
+    private var memory = ""      // what he remembers that matters for this request
     private(set) var entries: [Entry] = []
     private(set) var working = false
     private(set) var planWaiting = false // plan first: Bloub showed his plan and waits for your OK
@@ -234,7 +236,7 @@ nonisolated struct Workspace: Sendable {
         prefer the file tools for editing. Make the smallest change that does the job, and say in one or two sentences \
         what you changed. Every file change can be undone by the user. Before deleting a file, say why. \
         \(mode == .plan && !planApproved ? "Plan first: you may read files, but before changing anything reply with a short numbered plan and wait for the user's OK." : "")
-        """
+        """ + memory
     }
 
     func send(_ text: String) {
@@ -245,9 +247,12 @@ nonisolated struct Workspace: Sendable {
         working = true
         planWaiting = false
         Task {
+            if let brain, !brain.pages.isEmpty { memory = await brain.context(for: text) }
             await run()
             working = false
             didChange?()
+            let said = entries.last { if case .bloub = $0.kind { true } else { false } }
+            if case .bloub(let answer) = said?.kind { await brain?.learn(question: text, answer: answer) }
         }
     }
 
