@@ -10,6 +10,10 @@ let notchLog = Logger(subsystem: "com.notchassistant.Assistant", category: "notc
 final class NotchPanel: NSPanel {
     private let model: NotchModel
     private let listener = Listener()
+    private var trail = PointerTrail()
+    private let glow = ScreenGlow() // the glowing screen edge and the fading pointer trail while you talk
+    private var follow: Timer?                 // watches the pointer while you talk
+    private var shots: [Task<Data?, Never>] = [] // screenshots taken while you talk, in the order you pointed
     private let notchArea: CGRect // where hovering and clicking count while closed, in screen points
 
     private let onOpenApp: (UUID?) -> Void
@@ -61,10 +65,18 @@ final class NotchPanel: NSPanel {
             model.micLevel = 0
         }
         if !model.isOpen { open() }
+        trail = PointerTrail()
+        shots = []
+        glow.show()
+        follow = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.followPointer() }
+        }
         let model = model
         Task { [listener] in
             if let problem = await listener.start(level: { model.micLevel = $0 }) {
                 notchLog.error("listening failed: \(problem, privacy: .public)")
+                self.glow.hide()
+                self.follow?.invalidate()
                 withAnimation(.spring(duration: 0.4)) {
                     model.listening = false
                     model.hint = problem
@@ -73,9 +85,27 @@ final class NotchPanel: NSPanel {
         }
     }
 
-    /// You let go: what you said is sent like a typed question. Nothing said: the notch closes.
+    /// While you talk: circling something and moving on takes a screenshot with your pointer's path on it (at most 5).
+    private func followPointer() {
+        guard let gesture = trail.add(NSEvent.mouseLocation, at: ProcessInfo.processInfo.systemUptime) else { return }
+        shoot(gesture)
+    }
+
+    private func shoot(_ gesture: [CGPoint] = []) {
+        guard shots.count < 5, let place = Screen.underPointer() else { return }
+        shots.append(Task { await Screen.shot(of: place, trail: gesture) })
+    }
+
+    /// You let go: what you said is sent like a typed question, with the screenshots. Nothing said: the notch closes.
     func stopListening() {
         guard model.listening else { return }
+        follow?.invalidate()
+        follow = nil
+        glow.hide()
+        if let gesture = trail.finish() { shoot(gesture) } // the thing you were still pointing at
+        if shots.isEmpty { shoot() }                       // no gesture: Bloub still sees the screen once
+        let pending = shots
+        shots = []
         listener.stop { [weak self] said, heardSound in
             guard let self else { return }
             notchLog.notice("heard \(said.count) characters")
@@ -89,7 +119,11 @@ final class NotchPanel: NSPanel {
             }
             if !said.isEmpty {
                 self.model.text = said
-                self.model.send()
+                Task {
+                    var images: [Data] = []
+                    for shot in pending { if let image = await shot.value { images.append(image) } }
+                    self.model.send(images: images)
+                }
             }
         }
     }
@@ -243,16 +277,22 @@ final class NotchPanel: NSPanel {
     /// How far Bloub can wander right and still stay left of the camera, which would hide him.
     var maxTravel: CGFloat { max(0, (Self.barWidth - notch.width) / 2 - 6 - Self.mascotBox - (Self.inset - 3)) }
 
-    func send() {
+    /// Sends your question with what Bloub sees: the screenshots taken while you talked, or one of the screen now.
+    func send(images: [Data]? = nil) {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !thinking else { return } // one question at a time, or the answers get mixed up
         let id = chatID ?? store.newChat()
+        let place = Screen.underPointer()
         withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
             chatID = id
-            store.ask(question, in: id, fromNotch: true)
             text = ""
             hint = nil
             micTrouble = false
+        }
+        Task {
+            var shots = images ?? []
+            if images == nil, let place, let shot = await Screen.shot(of: place) { shots = [shot] }
+            withAnimation(.spring(duration: 0.45, bounce: 0.15)) { store.ask(question, in: id, fromNotch: true, images: shots) }
         }
     }
 }

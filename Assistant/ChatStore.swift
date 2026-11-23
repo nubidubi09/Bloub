@@ -12,6 +12,7 @@ nonisolated struct Message: Codable, Identifiable, Equatable, Sendable {
     var inputTokens: Int?   // what Claude read for this answer: the whole chat so far
     var outputTokens: Int?
     var cost: Double?       // dollars
+    var screenshots: Int?   // how many pictures of your screen came with this question (not kept: Bloub just saw them)
 }
 
 /// A chat: its messages, newest last. Its title is your own name for it, or else the first question.
@@ -71,10 +72,16 @@ private nonisolated struct Saved: Codable {
         """
         You are Bloub, a small cloud-shaped AI assistant that lives in the notch of the user's Mac and in its app. \
         Be honest and direct: if the user is wrong, say so kindly and explain why. Match your tone to the user's mood. \
-        Never claim to have done something you didn't do. You cannot yet act on the computer, send messages or see the \
-        screen; say so if asked. \
-        \(inNotch ? "You are answering in the notch: reply in one to three short sentences, no lists or headings."
-                  : "You are answering in the app window: be as long as the question needs, use short paragraphs.")
+        Never claim to have done something you didn't do. You cannot yet act on the computer or send messages; say so \
+        if asked. \
+        \(inNotch ? """
+        You are answering in the notch: reply in one to three short sentences, no lists or headings. \
+        Questions in the notch usually come with screenshots of the user's screen (your own window is left out). \
+        A blue line with a white edge drawn on a screenshot is the path of the user's pointer while they talked: it \
+        shows what "this", "that" or "here" means, and several screenshots are in the order they pointed. Use them to \
+        answer; don't describe them unless asked. If a question is about the screen and no screenshot came with it, \
+        say: turn on Screen Recording for Assistant in System Settings, Privacy & Security.
+        """ : "You are answering in the app window: be as long as the question needs, use short paragraphs. You can't see the screen here.")
         """
     }
 
@@ -129,11 +136,15 @@ private nonisolated struct Saved: Codable {
 
     /// Adds your question and asks Claude, with the whole chat so far. Bloub thinks until the first words arrive;
     /// then the answer streams in. An answer you are not looking at counts as unread.
-    func ask(_ question: String, in id: UUID, fromNotch: Bool = false) {
-        append(Message(role: .user, text: question), to: id)
+    func ask(_ question: String, in id: UUID, fromNotch: Bool = false, images: [Data] = []) {
+        append(Message(role: .user, text: question, screenshots: images.isEmpty ? nil : images.count), to: id)
         thinking.insert(id)
         let settings = SettingsStore.shared
-        let turns = (chat(id)?.messages ?? []).filter { $0.notice != true }.map { Claude.Turn(role: $0.role.rawValue, content: $0.text) }
+        var turns = (chat(id)?.messages ?? []).filter { $0.notice != true }.map { message in
+            Claude.Turn(role: message.role.rawValue, content: message.screenshots == nil ? message.text
+                        : "[My screenshots for this message are no longer attached.] " + message.text)
+        }
+        if !images.isEmpty { turns[turns.count - 1] = Claude.Turn(role: "user", content: question, images: images) } // only now
         let model = settings.model
         let events = asker(model, Self.personality(inNotch: fromNotch), turns, settings.key)
         answering[id] = Task {

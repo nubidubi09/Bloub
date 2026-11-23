@@ -209,6 +209,51 @@ struct BloubMathTests {
 }
 
 @MainActor final class Flag { var stopped = false }
+@MainActor final class Sent { var turns: [Claude.Turn] = [] }
+
+@MainActor struct ScreenTests {
+    /// Circles of radius 40 around `center` for `seconds`, 20 samples a second, starting at time `from`.
+    private func circle(_ trail: inout PointerTrail, around center: CGPoint, from: TimeInterval, seconds: Double) -> [CGPoint]? {
+        var found: [CGPoint]?
+        for i in 0..<Int(seconds * 20) {
+            let a = Double(i) / 3
+            found = found ?? trail.add(CGPoint(x: center.x + 40 * cos(a), y: center.y + 40 * sin(a)), at: from + Double(i) / 20)
+        }
+        return found
+    }
+
+    @Test func circlingThenMovingOnMakesOneGesture() {
+        var trail = PointerTrail()
+        #expect(circle(&trail, around: CGPoint(x: 300, y: 300), from: 0, seconds: 1) == nil) // still circling
+        let gesture = trail.add(CGPoint(x: 900, y: 300), at: 1.05)                           // moved on
+        #expect(gesture != nil)
+        #expect(gesture?.allSatisfy { hypot($0.x - 300, $0.y - 300) < 50 } == true)        // only the circle
+    }
+
+    @Test func restingOrPassingByIsNoGesture() {
+        var trail = PointerTrail()
+        for i in 0..<20 { #expect(trail.add(CGPoint(x: 100, y: 100), at: Double(i) / 20) == nil) } // resting a second
+        #expect(trail.add(CGPoint(x: 600, y: 100), at: 1.05) == nil)
+        #expect(circle(&trail, around: CGPoint(x: 600, y: 600), from: 2, seconds: 0.3) == nil)      // too short
+        #expect(trail.finish() == nil)
+    }
+
+    @Test func screenshotsGoOnlyWithTheirQuestion() async {
+        let sent = Sent()
+        let s = ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "i-\(UUID().uuidString).json")) { _, _, turns, _ in
+            sent.turns = turns
+            return fakeClaude(["Ok"])(.opus, "", turns, "")
+        }
+        let id = s.newChat()
+        s.ask("What's this?", in: id, fromNotch: true, images: [Data([1, 2]), Data([3])])
+        #expect(sent.turns.last?.images.count == 2)
+        await finished(s, id)
+        s.ask("And now?", in: id, fromNotch: true)
+        #expect(sent.turns.map(\.images.count) == [0, 0, 0])                     // the pictures are not sent again
+        #expect(sent.turns.first?.content.hasPrefix("[My screenshots") == true)  // but Claude knows there were some
+        #expect(s.chat(id)?.messages.first?.screenshots == 2)
+    }
+}
 
 @MainActor struct StopTests {
     @Test func deletingAChatStopsItsAnswer() async {
