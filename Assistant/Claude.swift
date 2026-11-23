@@ -32,6 +32,7 @@ nonisolated enum Claude {
     struct Turn: Encodable {
         let role: String
         let content: String
+        var images: [Data] = [] // JPEG screenshots sent with this turn
     }
 
     static func stream(model: AIModel, system: String, turns: [Turn], key: String) -> AsyncThrowingStream<Event, Error> {
@@ -48,7 +49,13 @@ nonisolated enum Claude {
                         "model": model.rawValue,
                         "max_tokens": 16000,
                         "system": system,
-                        "messages": turns.map { ["role": $0.role, "content": $0.content] },
+                        "messages": turns.map { turn -> [String: Any] in
+                            guard !turn.images.isEmpty else { return ["role": turn.role, "content": turn.content] }
+                            let pictures: [[String: Any]] = turn.images.map {
+                                ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": $0.base64EncodedString()]]
+                            }
+                            return ["role": turn.role, "content": pictures + [["type": "text", "text": turn.content]]]
+                        },
                         "stream": true,
                     ]
                     if model == .opus { body["output_config"] = ["effort": "medium"] } // Opus 5.5's default, said out loud

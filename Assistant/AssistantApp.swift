@@ -8,6 +8,10 @@
 import SwiftUI
 import os
 
+/// Tests and the debug launch switches never touch your key or ask for permissions.
+nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings"].contains($0) }
+
 @main
 struct AssistantApp: App {
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
@@ -44,9 +48,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Only one Bloub: a second copy (started twice, or another build) hands over to the older one and quits.
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+        if let older = others.first(where: { $0.processIdentifier < getpid() }) {
+            older.activate()
+            NSApp.terminate(nil)
+            return
+        }
         // macOS hides which keys are held in other apps unless the app may watch keyboard input
         // (System Settings > Privacy & Security > Input Monitoring). The first time, this shows the request.
-        let allowed = CGPreflightListenEventAccess() || CGRequestListenEventAccess()
+        let allowed = CGPreflightListenEventAccess() || (!isTestRun && CGRequestListenEventAccess()) // tests never ask
         notchLog.notice("Input Monitoring allowed: \(allowed)")
         let mainWindow = MainWindow(store: store)
         self.mainWindow = mainWindow

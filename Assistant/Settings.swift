@@ -75,10 +75,7 @@ enum ApprovalMode: String, CaseIterable, Codable {
         bloubColor = defaults.integer(forKey: "bloubColor")
         model = AIModel(rawValue: defaults.string(forKey: "model") ?? "") ?? .opus
         approval = ApprovalMode(rawValue: defaults.string(forKey: "approval") ?? "") ?? .plan
-        // Test runs never read the real key: a rebuilt app makes macOS ask for your Mac password first.
-        let testRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-            || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings"].contains($0) }
-        key = testRun ? "" : Keychain.read(account: "ai-key") ?? ""
+        key = isTestRun ? "" : Keychain.read(account: "ai-key") ?? "" // a rebuilt app makes macOS ask for your Mac password
         picture = NSImage(contentsOf: Self.pictureFile)
     }
 

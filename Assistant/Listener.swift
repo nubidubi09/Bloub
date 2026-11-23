@@ -11,6 +11,7 @@ final class Listener {
     private var task: SFSpeechRecognitionTask?
     private var text = ""
     private var active = false
+    private var starting = false // the microphone is starting on another thread; don't touch it yet
     private var finish: ((String) -> Void)?
     private let meter = Meter() // what actually reached the app, for the log
 
@@ -38,28 +39,23 @@ final class Listener {
         // The system's microphone. (Forcing the Mac's own microphone, as the earlier notch app did, broke the
         // input on macOS 27.) Apple's voice mode, as in FaceTime: the MacBook microphone delivers three quiet raw
         // channels (loudest -51 dB while talking); voice mode merges them, raises the voice and lowers the noise.
-        engine = AVAudioEngine() // a fresh one each time, so the microphone is fully let go
-        do {
-            try engine.inputNode.setVoiceProcessingEnabled(true)
-            // keep music and calls at their normal volume while you talk
-            engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
-        } catch {
-            notchLog.error("voice mode: \(error.localizedDescription, privacy: .public)")
-        }
-        let input = engine.inputNode.outputFormat(forBus: 0)
-        notchLog.notice("microphone: \(input.sampleRate, privacy: .public) Hz, \(input.channelCount, privacy: .public) channels, on device: \(request.requiresOnDeviceRecognition, privacy: .public)")
+        // Voice mode takes about a second to start, so it starts off the main thread: the screen keeps moving.
+        let mic = Mic()
+        mic.tap = Self.tap(request, meter: meter, level: level)
+        engine = mic.engine // a fresh one each time, so the microphone is fully let go
         meter.reset()
-        // shortcut: installTap is deprecated in macOS 27 but still works; move on when it stops building.
-        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil, block: Self.tap(request, meter: meter, level: level))
-        engine.prepare()
-        do {
-            try engine.start()
-            return nil
-        } catch {
-            notchLog.error("microphone start: \(error.localizedDescription, privacy: .public)")
+        starting = true
+        let result = await Task.detached { mic.start() }.value
+        starting = false
+        if let voiceMode = result.voiceModeProblem { notchLog.error("voice mode: \(voiceMode, privacy: .public)") }
+        notchLog.notice("microphone: \(result.sampleRate, privacy: .public) Hz, \(result.channels, privacy: .public) channels, on device: \(request.requiresOnDeviceRecognition, privacy: .public)")
+        if let problem = result.problem {
+            notchLog.error("microphone start: \(problem, privacy: .public)")
             cancel()
             return "The microphone couldn't start."
         }
+        if !active { cancel() } // you let go while it was starting
+        return nil
     }
 
     /// Stops listening and hands over what was said, waiting a moment at most for the last words, and whether the
@@ -69,8 +65,10 @@ final class Listener {
         let heard = meter.summary()
         notchLog.notice("microphone sent \(heard.chunks, privacy: .public) chunks, loudest \(heard.loudest, privacy: .public) dB")
         let heardSound = heard.chunks > 0 && heard.loudest > -45 // quieter than this is a silent room
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        if !starting { // still starting: it stops itself once it has started
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
         request?.endAudio()
         finish = { completion($0, heardSound) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.done() }
@@ -133,6 +131,42 @@ final class Listener {
             let loudness = Double(min(1, max(0, (decibels + 50) / 38))) // same scale as the earlier notch app
             DispatchQueue.main.async { MainActor.assumeIsolated { level(loudness) } }
         }
+    }
+}
+
+/// The microphone, handed to a background thread once while it starts, then only used on the main thread.
+nonisolated final class Mic: @unchecked Sendable {
+    let engine = AVAudioEngine()
+    var tap: AVAudioNodeTapBlock?
+
+    struct Started: Sendable {
+        var problem: String?
+        var voiceModeProblem: String?
+        var sampleRate = 0.0
+        var channels: AVAudioChannelCount = 0
+    }
+
+    /// The system's microphone. (Forcing the Mac's own microphone, as the earlier notch app did, broke the input on
+    /// macOS 27.) Apple's voice mode, as in FaceTime: the MacBook microphone delivers several quiet raw channels
+    /// (loudest -51 dB while talking); voice mode merges them, raises the voice and lowers the noise.
+    func start() -> Started {
+        var result = Started()
+        let input = engine.inputNode
+        do {
+            try input.setVoiceProcessingEnabled(true)
+            // keep music and calls at their normal volume while you talk
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        } catch {
+            result.voiceModeProblem = error.localizedDescription
+        }
+        let format = input.outputFormat(forBus: 0)
+        result.sampleRate = format.sampleRate
+        result.channels = format.channelCount
+        // shortcut: installTap is deprecated in macOS 27 but still works; move on when it stops building.
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil, block: tap!)
+        engine.prepare()
+        do { try engine.start() } catch { result.problem = error.localizedDescription }
+        return result
     }
 }
 
