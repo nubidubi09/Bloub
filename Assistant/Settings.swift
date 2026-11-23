@@ -184,7 +184,7 @@ struct SettingsSidebar: View {
         .buttonStyle(GlassMenuRow())
         .padding(.horizontal, 12)
         .padding(.top, 8)
-        .background(Backdrop())
+        .background(SidebarFill()) // solid, like the other sidebars
     }
 }
 

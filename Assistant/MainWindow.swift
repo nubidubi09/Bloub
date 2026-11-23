@@ -61,6 +61,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func windowDidMove(_ notification: Notification) {
         guard let frame = window?.frame else { return }
         place.center = CGPoint(x: frame.midX, y: frame.midY)
+        place.frame = frame
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -164,6 +165,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
 /// Where the window is on screen, for Bloub's eyes.
 @Observable final class WindowPlace {
     var center = CGPoint.zero
+    var frame = CGRect.zero // the window on screen, for floating Bloub's eyes
     var lightsEnd: CGFloat = 70     // the traffic lights' right edge and their middle from the top, measured
     var lightsMiddle: CGFloat = 26
     var band: CGFloat = 52          // the title bar's height: everything above the content
@@ -221,6 +223,7 @@ struct MainView: View {
         ZStack {
             split
                 .overlay(alignment: .topLeading) { titleRow } // an overlay takes no room, so it can't push the layout
+            if overlays.settings == nil { FloatingBloub(place: place) } // over everything but the menus
             OverlayLayer(store: store, overlays: overlays)
         }
         .onChange(of: store.selected) { history.visit(store.selected) }
@@ -354,20 +357,18 @@ struct ChatView: View {
                 ScrollViewReader { scroller in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 22) {
+                            let home = store.isThinking(chat.id) ? nil : chat.messages.last { $0.role == .assistant }?.id
                             ForEach(chat.messages) { message in
-                                MessageRow(message: message, fresh: message.id == store.freshAnswer)
+                                MessageRow(message: message, fresh: message.id == store.freshAnswer, home: message.id == home)
                                     .id(message.id)
                                     .transition(.modifier(active: Settle(progress: 0, anchor: .bottom, rise: 16),
                                                           identity: Settle(progress: 1, anchor: .bottom, rise: 16)))
                             }
                             if store.isThinking(chat.id) {
-                                HStack(spacing: 10) {
-                                    Bloub(center: place.center, caret: nil, typedAt: .distantPast, entrance: .thinking,
-                                          maxTravel: 0, maxRight: 0, hidden: 0...0, ink: .primary, eyes: Color(nsColor: .windowBackgroundColor))
-                                        .frame(width: 32, height: 32)
-                                    ThinkingDots(ink: .primary)
-                                }
-                                .id("thinking")
+                                ThinkingDots(ink: .primary) // floating Bloub sits beside the dots while he thinks
+                                    .background(WindowProbe(name: "home"))
+                                    .padding(.leading, MessageRow.gutter)
+                                    .id("thinking")
                             }
                         }
                         .frame(maxWidth: 720, alignment: .leading)
@@ -424,6 +425,9 @@ struct MessageRow: View {
 
     let message: Message
     let fresh: Bool // the answer that just arrived appears letter by letter; older ones are simply there
+    var home = false // floating Bloub sits beside this answer
+    /// Room left of Bloub's answers, where he sits.
+    static let gutter: CGFloat = 44
 
     var body: some View {
         switch message.role {
@@ -441,6 +445,8 @@ struct MessageRow: View {
             Label(message.text, systemImage: "exclamationmark.bubble")
                 .font(.system(size: 16))
                 .foregroundStyle(.secondary)
+                .background { if home { WindowProbe(name: "home") } }
+                .padding(.leading, Self.gutter)
         case .assistant:
             VStack(alignment: .leading, spacing: 6) {
                 Group {
@@ -456,6 +462,8 @@ struct MessageRow: View {
                         .help("\(message.inputTokens ?? 0) tokens read, \(message.outputTokens ?? 0) written")
                 }
             }
+            .background { if home { WindowProbe(name: "home") } }
+            .padding(.leading, Self.gutter)
         }
     }
 }
@@ -552,23 +560,29 @@ struct TitleIconStyle: ButtonStyle {
     }
 }
 
-/// An invisible marker for the self-test: AppKit itself says where it is in the window. (SwiftUI's own coordinates
-/// inside the split view's columns came back wrong: 289 pt for a field at the top.)
+/// An invisible marker: AppKit itself says where it is in the window (SwiftUI's own coordinates inside the split
+/// view's columns came back wrong: 289 pt for a field at the top). The self-test reads "search"; floating Bloub reads
+/// "home" (beside his latest answer) and "input" (the typing row).
 struct WindowProbe: NSViewRepresentable {
-    private static weak var marker: NSView?
+    var name = "search"
+    private static let markers = NSMapTable<NSString, NSView>.strongToWeakObjects()
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        Self.marker = view
+        Self.markers.setObject(view, forKey: name as NSString)
         return view
     }
 
-    func updateNSView(_ view: NSView, context: Context) {}
-
-    /// How far below the window's top edge the marker starts, in points.
-    static func top() -> CGFloat? {
-        guard let marker, let content = marker.window?.contentView else { return nil }
-        let r = marker.convert(marker.bounds, to: content)
-        return content.isFlipped ? r.minY : content.bounds.height - r.maxY
+    func updateNSView(_ view: NSView, context: Context) { // an old marker on its way out must not take the name back
+        if Self.markers.object(forKey: name as NSString) == nil { Self.markers.setObject(view, forKey: name as NSString) }
     }
+
+    /// Where the marker is, in window points from the top left; nil when it isn't on screen.
+    static func frame(_ name: String) -> CGRect? {
+        guard let marker = markers.object(forKey: name as NSString), let content = marker.window?.contentView else { return nil }
+        let r = marker.convert(marker.bounds, to: content)
+        return CGRect(x: r.minX, y: content.isFlipped ? r.minY : content.bounds.height - r.maxY, width: r.width, height: r.height)
+    }
+
+    static func top() -> CGFloat? { frame("search")?.minY }
 }

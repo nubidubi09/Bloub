@@ -5,12 +5,12 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 
 const mode = process.argv[2]
-if (!['window', 'full', 'code', 'codenew', 'codefull'].includes(mode)) { console.log('usage: check-layout.mjs window|full|code|codenew|codefull'); process.exit(2) }
+if (!['window', 'full', 'code', 'codenew', 'codefull', 'chat'].includes(mode)) { console.log('usage: check-layout.mjs window|full|code|codenew|codefull|chat'); process.exit(2) }
 // Opened like a double-click (not run from this shell), so macOS treats Bloub itself as the app recording the screen.
 const app = new URL('../.build-check/Build/Products/Debug/Assistant.app', import.meta.url).pathname
 const folder = execFileSync('getconf', ['DARWIN_USER_TEMP_DIR']).toString().trim() + 'bloub-layout/'
 fs.rmSync(folder + mode + '.json', { force: true })
-const flag = { window: '-layoutWindow', full: '-layoutFull', code: '-layoutCode', codenew: '-layoutCodeNew', codefull: '-layoutCodeFull' }[mode]
+const flag = { window: '-layoutWindow', full: '-layoutFull', code: '-layoutCode', codenew: '-layoutCodeNew', codefull: '-layoutCodeFull', chat: '-layoutChat' }[mode]
 execFileSync('open', ['-W', '-n', app, '--args', flag], { timeout: 30000, stdio: 'ignore' })
 const f = JSON.parse(fs.readFileSync(folder + mode + '.json', 'utf8'))
 const problems = []

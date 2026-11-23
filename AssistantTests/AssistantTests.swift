@@ -485,3 +485,41 @@ struct TerminalTests {
         #expect((messages[1]["content"] as? [[String: Any]])?.first?["signature"] as? String == "sig-9") // Claude's blocks unchanged
     }
 }
+
+struct CuriosityTests {
+    let home = CGPoint(x: 100, y: 200), spot = CGPoint(x: 500, y: 300)
+
+    @Test func typingKeepsHimHome() {
+        var c = Curiosity()
+        _ = c.step(now: 0, home: home, pointer: spot, typing: true) { 0 }
+        #expect(c.step(now: 1, home: home, pointer: spot, typing: true) { 0 } == home) // pointer resting, dice say go: still home
+    }
+
+    @Test func aRestingPointerSendsHimOnlyWhenTheDiceSaySo() {
+        var lucky = Curiosity(), unlucky = Curiosity()
+        _ = lucky.step(now: 0, home: home, pointer: spot, typing: false) { 0.1 }
+        _ = unlucky.step(now: 0, home: home, pointer: spot, typing: false) { 0.9 }
+        #expect(lucky.step(now: 0.3, home: home, pointer: spot, typing: false) { 0.1 } == home) // not resting long enough yet
+        #expect(lucky.step(now: 0.7, home: home, pointer: spot, typing: false) { 0.1 } == CGPoint(x: 470, y: 270))
+        #expect(unlucky.step(now: 0.7, home: home, pointer: spot, typing: false) { 0.9 } == home)
+    }
+
+    @Test func heComesBackAndDoesntRevisit() {
+        var c = Curiosity()
+        _ = c.step(now: 0, home: home, pointer: spot, typing: false) { 0.1 }
+        #expect(c.step(now: 0.7, home: home, pointer: spot, typing: false) { 0.1 } != home)   // off to look
+        #expect(c.step(now: 3.0, home: home, pointer: spot, typing: false) { 0.1 } != home)   // still looking
+        #expect(c.step(now: 3.3, home: home, pointer: spot, typing: false) { 0.1 } == home)   // back home
+        let near = CGPoint(x: spot.x + 20, y: spot.y)                                         // rests again close by
+        _ = c.step(now: 4, home: home, pointer: near, typing: false) { 0.1 }
+        #expect(c.step(now: 5, home: home, pointer: near, typing: false) { 0.1 } == home)     // same spot: no second visit
+    }
+
+    @Test func heDriftsNowAndThen() {
+        var c = Curiosity()
+        #expect(c.step(now: 0, home: home, pointer: nil, typing: false) { 0 } == home)       // first drift in 12 s
+        #expect(c.step(now: 11.9, home: home, pointer: nil, typing: false) { 0 } == home)
+        #expect(c.step(now: 12.1, home: home, pointer: nil, typing: false) { 0 } != home)     // a little drift
+        #expect(c.step(now: 13.7, home: home, pointer: nil, typing: false) { 0 } == home)     // and back
+    }
+}
