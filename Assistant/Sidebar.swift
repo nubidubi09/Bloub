@@ -67,7 +67,7 @@ struct Sidebar: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
-        .background(Backdrop()) // the same backdrop as the chat side, so the glass has something to bend
+        .background(SidebarFill()) // solid, apart from the chat side
     }
 
     private func rows(_ chats: [Chat]) -> some View {

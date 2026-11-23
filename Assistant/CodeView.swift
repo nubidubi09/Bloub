@@ -82,12 +82,18 @@ struct SessionSidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SearchField(text: $query, prompt: "Search sessions")
-                .background(WindowProbe()) // lets the self-test check that the title row doesn't cover it
             Button { withAnimation(.spring(duration: 0.35)) { sessions.newSession() } } label: {
                 Label("New session", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(SolidButtonStyle())
+            .background(WindowProbe()) // lets the self-test check that the title row doesn't cover the top of the sidebar
+            SearchField(text: $query, prompt: "Search sessions")
+            VStack(spacing: 1) { // like Claude's sidebar; nothing behind them yet
+                ForEach([("Artifacts", "square.on.square"), ("Scheduled", "clock"), ("Customize", "slider.horizontal.3")], id: \.0) { name, icon in
+                    Button {} label: { Label(name, systemImage: icon) }.help("Coming later")
+                }
+            }
+            .buttonStyle(GlassMenuRow())
             .padding(.vertical, 4)
             List {
                 Section("Sessions") {
@@ -112,7 +118,7 @@ struct SessionSidebar: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
-        .background(Backdrop())
+        .background(SidebarFill()) // solid, apart from the chat side
     }
 }
 
@@ -225,8 +231,16 @@ private struct SessionView: View {
             ScrollViewReader { scroller in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(task.entries) { entry in row(entry).id(entry.id) }
-                        if task.working { ThinkingDots(ink: .primary).id("working") }
+                        let home = task.working ? nil : task.entries.last { if case .bloub = $0.kind { true } else { false } }?.id
+                        ForEach(task.entries) { entry in
+                            row(entry)
+                                .background { if entry.id == home { WindowProbe(name: "home") } } // floating Bloub sits here
+                                .padding(.leading, { if case .you = entry.kind { 0 } else { MessageRow.gutter } }())
+                                .id(entry.id)
+                        }
+                        if task.working {
+                            ThinkingDots(ink: .primary).background(WindowProbe(name: "home")).padding(.leading, MessageRow.gutter).id("working")
+                        }
                         if task.planWaiting {
                             HStack(spacing: 10) {
                                 Text("That's Bloub's plan. Nothing changes until you say yes.")
@@ -301,6 +315,8 @@ struct TypingRow: View {
                 .padding(.vertical, 6)
             SendButton(empty: empty, action: send)
         }
+        .background(WindowProbe(name: "input")) // floating Bloub watches you type here
+        .onChange(of: text) { FloatingBloub.lastTyped = .now }
         .padding(.leading, 18)
         .padding(.trailing, 8)
         .padding(.vertical, 8)

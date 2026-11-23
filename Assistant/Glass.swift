@@ -297,9 +297,9 @@ struct SolidButtonStyle: ButtonStyle {
                 .foregroundStyle(destructive ? AnyShapeStyle(.white) : prominent ? AnyShapeStyle(.background) : AnyShapeStyle(.primary))
                 .padding(.horizontal, 14)
                 .frame(height: 38)
-                .background(Capsule().fill(destructive ? AnyShapeStyle(Color.red) : prominent ? AnyShapeStyle(.primary)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(destructive ? AnyShapeStyle(Color.red) : prominent ? AnyShapeStyle(.primary)
                                                        : AnyShapeStyle(.primary.opacity(hovering ? 0.11 : 0.07))))
-                .overlay(Capsule().strokeBorder(.primary.opacity(prominent ? 0 : 0.08), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(prominent ? 0 : 0.08), lineWidth: 1))
                 .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
                 .scaleEffect(configuration.isPressed ? 0.97 : 1)
                 .animation(.spring(duration: 0.2), value: configuration.isPressed)
@@ -318,8 +318,17 @@ extension View {
     }
 
     /// A solid field background (search, name, key).
-    func solidField() -> some View {
-        self.background(Capsule().fill(.primary.opacity(0.06)))
-            .overlay(Capsule().strokeBorder(.primary.opacity(0.08), lineWidth: 1))
+    func solidField() -> some View { // a rounded rectangle, like the solid buttons
+        self.background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.primary.opacity(0.06)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.08), lineWidth: 1))
+    }
+}
+
+/// The sidebars' own colour: solid (97 % opaque), a step apart from the chat side (Ben: "more solid, like 3 % transparency").
+struct SidebarFill: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        (scheme == .dark ? Color(white: 0.095) : Color(white: 0.94)).opacity(0.97).ignoresSafeArea()
     }
 }

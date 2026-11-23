@@ -10,7 +10,7 @@ import os
 
 /// Tests and the debug launch switches never touch your key or ask for permissions.
 nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull"].contains($0) }
+    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutChat"].contains($0) }
 
 @main
 struct AssistantApp: App {
@@ -79,6 +79,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mainWindow.demoNewSession()
             mainWindow.show()
             mainWindow.checkLayout(fullScreen: false, name: "codenew")
+        }
+        if CommandLine.arguments.contains("-layoutChat") { // a chat with a question and an answer
+            let id = store.newChat()
+            store.selected = id
+            store.ask("Hi Bloub, what can you do?", in: id)
+            mainWindow.show()
+            mainWindow.checkLayout(fullScreen: false, name: "chat")
         }
         if CommandLine.arguments.contains("-layoutCodeFull") {
             mainWindow.demoCode()
