@@ -191,11 +191,11 @@ struct GlassPicker<Value: Hashable>: View {
                     withAnimation(.spring(duration: 0.4, bounce: 0.25)) { selection = option }
                 } label: {
                     Text(title)
-                        .font(.system(size: 13, weight: selection == option ? .semibold : .medium))
+                        .font(.system(size: 15, weight: selection == option ? .semibold : .medium))
                         .foregroundStyle(selection == option ? .primary : .secondary)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 30)
+                        .frame(height: 34)
                         .background {
                             if selection == option {
                                 Capsule()
@@ -229,9 +229,9 @@ struct GlassField: View {
             if secret { SecureField(title, text: $text) } else { TextField(title, text: $text) }
         }
         .textFieldStyle(.plain)
-        .font(.system(size: 13))
+        .font(.system(size: 15))
         .padding(.horizontal, 14)
-        .frame(height: 34)
+        .frame(height: 38)
         .solidField()
     }
 }
@@ -259,11 +259,11 @@ struct GlassMenuRow: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 13))
+                .font(.system(size: 15))
                 .foregroundStyle(destructive ? AnyShapeStyle(Color.red) : enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10)
-                .frame(height: 28)
+                .frame(height: 32)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(.primary.opacity(!enabled ? 0 : configuration.isPressed ? 0.16 : hovering ? 0.09 : 0)))
                 .contentShape(Rectangle())
@@ -293,10 +293,10 @@ struct SolidButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 13, weight: prominent ? .semibold : .medium))
+                .font(.system(size: 15, weight: prominent ? .semibold : .medium))
                 .foregroundStyle(destructive ? AnyShapeStyle(.white) : prominent ? AnyShapeStyle(.background) : AnyShapeStyle(.primary))
                 .padding(.horizontal, 14)
-                .frame(height: 34)
+                .frame(height: 38)
                 .background(Capsule().fill(destructive ? AnyShapeStyle(Color.red) : prominent ? AnyShapeStyle(.primary)
                                                        : AnyShapeStyle(.primary.opacity(hovering ? 0.11 : 0.07))))
                 .overlay(Capsule().strokeBorder(.primary.opacity(prominent ? 0 : 0.08), lineWidth: 1))

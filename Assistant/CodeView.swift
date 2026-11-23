@@ -1,93 +1,238 @@
 import AppKit
 import SwiftUI
+import os
 
-/// Which folder Code mode works in, and the task running there. One task at a time for now.
-// shortcut: tasks live only while the app runs; keep them in the chat file when Code mode gets its own list
-@Observable final class CodeSession {
-    var task: CodeTask?
+/// Code mode's sessions: their own list, saved on this Mac, never mixed with Chat's chats.
+@Observable final class CodeSessions {
+    private(set) var all: [CodeTask] = [] // newest first
+    var current: CodeTask?                // nil = the new-session screen
+    var folder: URL?                      // the folder the next new session works in
+    var terminalOpen = false
+    var openCode = false                  // the self-test opens the app in Code mode
+    private let file: URL
 
-    /// Lets you pick the folder (the Mac's own folder picker) and starts a fresh task there.
+    init(file: URL = CodeSessions.defaultFile) {
+        self.file = file
+        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode([CodeTask.Saved].self, from: data) {
+            all = saved.map { CodeTask(saved: $0, key: SettingsStore.shared.key) }
+            all.forEach(watch)
+        }
+        folder = recentFolders.first
+    }
+
+    nonisolated static var defaultFile: URL { URL.applicationSupportDirectory.appending(path: "Assistant/sessions.json") }
+
+    /// Folders of earlier sessions, newest first, for the picker.
+    var recentFolders: [URL] {
+        var seen = Set<URL>()
+        return all.map(\.workspace.root).filter { seen.insert($0).inserted }.prefix(5).map { $0 }
+    }
+
+    func newSession() {
+        current = nil
+        folder = folder ?? recentFolders.first
+    }
+
+    /// The Mac's own folder picker.
     func chooseFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.prompt = "Work here"
         panel.message = "Pick the folder Bloub may work in. He can't touch anything outside it."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        start(in: url)
+        if panel.runModal() == .OK, let url = panel.url { folder = url }
     }
 
-    func start(in folder: URL, caller: CodeTask.Caller? = nil) {
+    /// Starts a session in the chosen folder with your first message.
+    func start(_ text: String) {
+        guard let folder else { return }
         let settings = SettingsStore.shared
-        task = caller.map { CodeTask(workspace: Workspace(root: folder), mode: settings.approval, model: settings.model, key: "test", caller: $0) }
-            ?? CodeTask(workspace: Workspace(root: folder), mode: settings.approval, model: settings.model, key: settings.key)
+        let task = CodeTask(workspace: Workspace(root: folder), mode: settings.approval, model: settings.model, key: SettingsStore.shared.key)
+        adopt(task)
+        task.send(text)
+    }
+
+    /// Puts a task at the top of the list, opens it and keeps it saved.
+    func adopt(_ task: CodeTask) {
+        watch(task)
+        all.insert(task, at: 0)
+        current = task
+        save()
+    }
+
+    private func watch(_ task: CodeTask) {
+        task.didChange = { [weak self] in self?.save() }
+    }
+
+    func save() {
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(all.map(\.saved)).write(to: file, options: .atomic)
+        } catch {
+            notchLog.error("saving sessions failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 }
 
-/// Code mode: first the folder, then you and Bloub working in it. Every change shows with an Undo; changes that need
-/// your OK show Allow and Don't.
-struct CodeView: View {
-    @Bindable var session: CodeSession
-    let place: WindowPlace
-    @State private var text = ""
-    @FocusState private var typing: Bool
+/// Code mode's sidebar: search, new session, your sessions; you at the bottom. No chats here.
+struct SessionSidebar: View {
+    let sessions: CodeSessions
+    let overlays: Overlays
+    @State private var query = ""
 
     var body: some View {
-        if let task = session.task {
-            working(task)
-        } else {
-            VStack(spacing: 14) {
-                Bloub(center: place.center, caret: nil, typedAt: .distantPast, entrance: .greet(big: false),
-                      maxTravel: 0, maxRight: 0, hidden: 0...0, ink: .primary, eyes: Color(nsColor: .windowBackgroundColor))
-                    .frame(width: 90, height: 90)
-                Text("Pick a folder to work in")
-                    .font(.system(size: 22, weight: .semibold))
-                Text("Bloub reads and changes files only in that folder. He keeps a copy before every change, so you can undo it, and asks before deleting anything.")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 400)
-                Button("Choose folder…") { session.chooseFolder() }
-                    .buttonStyle(SolidButtonStyle(prominent: true))
-                    .padding(.top, 6)
+        VStack(alignment: .leading, spacing: 8) {
+            SearchField(text: $query, prompt: "Search sessions")
+                .background(WindowProbe()) // lets the self-test check that the title row doesn't cover it
+            Button { withAnimation(.spring(duration: 0.35)) { sessions.newSession() } } label: {
+                Label("New session", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .buttonStyle(SolidButtonStyle())
+            .padding(.vertical, 4)
+            List {
+                Section("Sessions") {
+                    ForEach(sessions.all.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }) { task in
+                        let selected = sessions.current === task
+                        Button { sessions.current = task } label: {
+                            Text(task.title).lineLimit(1).fontWeight(selected ? .medium : .regular)
+                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(.primary.opacity(selected ? 0.1 : 0)).padding(.horizontal, 8))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .font(.system(size: 15))
+            .scrollContentBackground(.hidden)
+            .padding(.horizontal, -12)
+            ProfileRow(overlays: overlays)
         }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+        .background(Backdrop())
+    }
+}
+
+/// Code mode: the new-session screen (pick a folder, Bloub peeking behind the picker) or a session, with the
+/// environment panel and, when open, the terminal on the far right.
+struct CodeView: View {
+    @Bindable var sessions: CodeSessions
+    let place: WindowPlace
+    var top: CGFloat = 0 // room for the title row in full screen: only the middle column has the row above it
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if let task = sessions.current {
+                SessionView(task: task, sessions: sessions).padding(.top, top)
+                EnvironmentPanel(task: task, terminalOpen: $sessions.terminalOpen)
+                if sessions.terminalOpen {
+                    TerminalColumn(terminal: task.terminal, open: $sessions.terminalOpen)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            } else {
+                NewSession(sessions: sessions, place: place).padding(.top, top)
+            }
+        }
+        .animation(.spring(duration: 0.35), value: sessions.terminalOpen)
+    }
+}
+
+/// Nothing started yet: the folder picker in the middle, Bloub hiding behind it, the typing row below.
+private struct NewSession: View {
+    @Bindable var sessions: CodeSessions
+    let place: WindowPlace
+    @State private var text = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer()
+            ZStack(alignment: .topTrailing) {
+                PeekingBloub(place: place).padding(.trailing, 22)
+                picker
+            }
+            .frame(width: 320)
+            Spacer()
+            TypingRow(text: $text, prompt: sessions.folder == nil ? "Choose a folder first" : "Describe a task for Bloub",
+                      busy: sessions.folder == nil) {
+                sessions.start(text)
+                text = ""
+            }
+            CodeBar(folder: sessions.folder, model: SettingsStore.shared.model, mode: SettingsStore.shared.approval, used: 0,
+                    pickModel: { SettingsStore.shared.model = $0 }, pickMode: { SettingsStore.shared.approval = $0 })
+        }
+        .frame(maxWidth: .infinity)
     }
 
-    private func working(_ task: CodeTask) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "folder").foregroundStyle(.secondary)
-                Text(task.workspace.root.lastPathComponent).font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1).truncationMode(.middle)
-                Text(task.mode.name).font(.system(size: 12)).foregroundStyle(.secondary)
-                Spacer()
-                if task.cost > 0 {
-                    Text(MessageRow.price(task.cost)).font(.system(size: 11)).foregroundStyle(.tertiary).monospacedDigit()
+    private var picker: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            ForEach(sessions.recentFolders, id: \.self) { folder in
+                Button { sessions.folder = folder } label: {
+                    HStack {
+                        Label(folder.lastPathComponent, systemImage: "folder")
+                        Spacer()
+                        if sessions.folder == folder { Image(systemName: "checkmark") }
+                    }
                 }
-                Button("Change folder…") { session.chooseFolder() }
-                    .buttonStyle(SolidButtonStyle())
-                    .disabled(task.working)
             }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 10)
+            if let folder = sessions.folder, !sessions.recentFolders.contains(folder) {
+                HStack { Label(folder.lastPathComponent, systemImage: "folder"); Spacer(); Image(systemName: "checkmark") }
+                    .font(.system(size: 15)).padding(.horizontal, 10).frame(height: 28)
+            }
+            if !sessions.recentFolders.isEmpty || sessions.folder != nil { Divider().padding(.vertical, 3) }
+            Button { sessions.chooseFolder() } label: {
+                HStack { Text("Choose folder…"); Spacer(); Image(systemName: "chevron.down") }
+            }
+        }
+        .buttonStyle(GlassMenuRow())
+        .padding(6)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(nsColor: .windowBackgroundColor))) // not see-through: Bloub hides behind it
+        .solidCard(padding: 0)
+    }
+}
+
+/// Bloub hiding behind the folder picker: he peeks over its edge and sinks back, his eyes on you, as if to say: press it.
+private struct PeekingBloub: View {
+    let place: WindowPlace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { timeline in
+            let t = reduceMotion ? 1.0 : timeline.date.timeIntervalSinceReferenceDate
+            // 0 hidden, 1 peeking with his eyes over the edge; the self-test holds him up so its picture can check him
+            let peek = reduceMotion || isTestRun ? 1 : (sin(t * 0.9) + 1) / 2
+            Bloub(center: place.center, caret: nil, typedAt: .distantPast, entrance: .greet(big: false),
+                  maxTravel: 0, maxRight: 0, hidden: 0...0, ink: .primary, eyes: Color(nsColor: .windowBackgroundColor))
+                .frame(width: 54, height: 54)
+                .rotationEffect(.degrees(reduceMotion || isTestRun ? 0 : sin(t * 0.7) * 7))
+                .offset(x: reduceMotion || isTestRun ? 0 : sin(t * 0.45) * 8, y: 30 - 72 * peek)
+        }
+        .frame(width: 70, height: 60, alignment: .top)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A session: what you and Bloub said and did, the typing row and the bar under it.
+private struct SessionView: View {
+    let task: CodeTask
+    let sessions: CodeSessions
+    @State private var text = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
             ScrollViewReader { scroller in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(task.entries) { entry in
-                            row(entry, in: task).id(entry.id)
-                        }
-                        if task.working {
-                            ThinkingDots(ink: .primary).id("working")
-                        }
+                        ForEach(task.entries) { entry in row(entry).id(entry.id) }
+                        if task.working { ThinkingDots(ink: .primary).id("working") }
                         if task.planWaiting {
                             HStack(spacing: 10) {
                                 Text("That's Bloub's plan. Nothing changes until you say yes.")
-                                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                                    .font(.system(size: 15)).foregroundStyle(.secondary)
                                 Spacer()
-                                Button("Approve plan") { task.approvePlan() }
-                                    .buttonStyle(SolidButtonStyle(prominent: true))
+                                Button("Approve plan") { task.approvePlan() }.buttonStyle(SolidButtonStyle(prominent: true))
                             }
                             .solidCard(padding: 12)
                         }
@@ -101,26 +246,32 @@ struct CodeView: View {
                     withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(task.entries.last?.id, anchor: .bottom) }
                 }
             }
-            input(task)
+            TypingRow(text: $text, prompt: "Tell Bloub what to do in this folder", busy: task.working) {
+                task.send(text)
+                text = ""
+            }
+            CodeBar(folder: task.workspace.root, model: task.model, mode: task.mode, used: Double(task.lastRead) / 1_000_000,
+                    pickModel: { task.model = $0 }, pickMode: { task.mode = $0 })
         }
+        .frame(minWidth: 380)
     }
 
-    @ViewBuilder private func row(_ entry: CodeTask.Entry, in task: CodeTask) -> some View {
+    @ViewBuilder private func row(_ entry: CodeTask.Entry) -> some View {
         switch entry.kind {
         case .you(let said):
             HStack {
                 Spacer(minLength: 80)
                 Text(said)
-                    .font(.system(size: 15))
+                    .font(.system(size: 17))
                     .textSelection(.enabled)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 11)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
         case .bloub(let said):
-            Text(said).font(.system(size: 15)).lineSpacing(3).textSelection(.enabled)
+            Text(said).font(.system(size: 17)).lineSpacing(3).textSelection(.enabled)
         case .notice(let said):
-            Label(said, systemImage: "exclamationmark.bubble").font(.system(size: 14)).foregroundStyle(.secondary)
+            Label(said, systemImage: "exclamationmark.bubble").font(.system(size: 16)).foregroundStyle(.secondary)
         case .action(let action):
             ActionRow(action: action,
                       allow: { task.answer(entry.id, yes: true) },
@@ -128,78 +279,324 @@ struct CodeView: View {
                       undo: { task.undo(entry.id) })
         }
     }
+}
 
-    private func input(_ task: CodeTask) -> some View {
-        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || task.working
-        return HStack(alignment: .bottom, spacing: 10) {
-            TextField("Tell Bloub what to do in this folder", text: $text, axis: .vertical)
+/// The typing row, in glass, with the solid send button on top.
+struct TypingRow: View {
+    @Binding var text: String
+    let prompt: String
+    var busy = false
+    let send: () -> Void
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField(prompt, text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 15))
+                .font(.system(size: 17))
                 .lineLimit(1...8)
                 .focused($typing)
-                .onSubmit { send(task) }
+                .onSubmit { if !empty { send() } }
                 .padding(.vertical, 6)
-            Button { send(task) } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(empty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.background))
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(empty ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.primary)))
-            }
-            .buttonStyle(.plain)
-            .disabled(empty)
-            .help("Send")
-            .accessibilityLabel("Send")
+            SendButton(empty: empty, action: send)
         }
         .padding(.leading, 18)
         .padding(.trailing, 8)
         .padding(.vertical, 8)
         .haloGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), cornerRadius: 22, glow: typing)
+        .animation(.spring(duration: 0.3), value: typing)
         .frame(maxWidth: 720)
         .padding(.horizontal, 28)
-        .padding(.bottom, 20)
         .padding(.top, 8)
         .onAppear { typing = true }
     }
+}
 
-    private func send(_ task: CodeTask) {
-        guard !task.working else { return }
-        task.send(text)
-        text = ""
+/// The send arrow: a solid raised button sitting on the glass, bright when there is something to send.
+struct SendButton: View {
+    let empty: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(empty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.background))
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(empty ? AnyShapeStyle(Color(nsColor: .controlColor)) : AnyShapeStyle(.primary)))
+                .overlay(Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(empty)
+        .help("Send")
+        .accessibilityLabel("Send")
+        .animation(.spring(duration: 0.3), value: empty)
     }
 }
 
-/// One thing Bloub does to a file: waiting for your OK, done (with Undo), undone, refused or failed.
+/// Under Code mode's typing row: the folder on the left; model, effort, approval rule and how full the memory is.
+private struct CodeBar: View {
+    let folder: URL?
+    let model: AIModel
+    let mode: ApprovalMode
+    let used: Double
+    let pickModel: (AIModel) -> Void
+    let pickMode: (ApprovalMode) -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Label(folder?.lastPathComponent ?? "No folder", systemImage: "folder").lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 8)
+            Group {
+                ChipMenu(title: model.name, options: AIModel.allCases.map { ($0, $0.name) }, pick: pickModel)
+                Text("High").foregroundStyle(.tertiary) // Code mode thinks harder than chat
+                ChipMenu(title: mode.name, options: ApprovalMode.allCases.map { ($0, $0.name) }, pick: pickMode)
+                ContextRing(used: used)
+            }
+            .fixedSize() // the choices keep their size; the folder name gives way
+        }
+        .font(.system(size: 14))
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: 720)
+        .padding(.horizontal, 40)
+        .padding(.top, 6)
+        .padding(.bottom, 14)
+    }
+}
+
+/// A small choice in a bar: a click opens our glass list of options just above it.
+struct ChipMenu<Value: Hashable>: View {
+    let title: String
+    let options: [(Value, String)]
+    let pick: (Value) -> Void
+    @State private var open = false
+
+    var body: some View {
+        Button { withAnimation(.spring(duration: 0.25)) { open.toggle() } } label: {
+            HStack(spacing: 3) {
+                Text(title)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottomTrailing) {
+            if open {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(options, id: \.0) { value, name in
+                        Button(name) {
+                            pick(value)
+                            withAnimation(.spring(duration: 0.25)) { open = false }
+                        }
+                    }
+                }
+                .buttonStyle(GlassMenuRow())
+                .padding(6)
+                .frame(width: 180)
+                .glassCard()
+                .fixedSize()
+                .offset(y: -26) // just above the chip
+                .transition(.scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity))
+                .onExitCommand { open = false }
+            }
+        }
+        .zIndex(open ? 1 : 0)
+    }
+}
+
+/// The panel on the right: where Bloub works, how full his memory is, what he made and changed.
+private struct EnvironmentPanel: View {
+    let task: CodeTask
+    @Binding var terminalOpen: Bool
+    @State private var contextOpen = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 9) {
+                Text("Environment").font(.system(size: 15, weight: .semibold))
+                Label("This Mac", systemImage: "laptopcomputer")
+                Button { NSWorkspace.shared.activateFileViewerSelecting([task.workspace.root]) } label: {
+                    Label(task.workspace.root.lastPathComponent, systemImage: "folder").lineLimit(1).truncationMode(.middle)
+                }
+                .help("Show in Finder")
+                Button { terminalOpen.toggle() } label: {
+                    HStack { Label("Terminal", systemImage: "terminal"); Spacer(); Text(terminalOpen ? "open" : "closed").foregroundStyle(.tertiary) }
+                }
+                Divider()
+                Button { withAnimation(.spring(duration: 0.3)) { contextOpen.toggle() } } label: {
+                    HStack {
+                        Text("Context")
+                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                            .rotationEffect(.degrees(contextOpen ? 90 : 0))
+                        Spacer()
+                        Text(String(format: "%.0f%%", Double(task.lastRead) / 10_000)).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                if contextOpen { ContextBreakdown(task: task) }
+                Divider()
+                HStack { Text("Connectors"); Spacer(); Text("later") }.foregroundStyle(.tertiary)
+                HStack { Text("Skills and plugins"); Spacer(); Text("later") }.foregroundStyle(.tertiary)
+                Divider()
+                Text("Outputs").font(.system(size: 15, weight: .semibold))
+                let made = Array(Set(task.changes.map(\.path))).sorted()
+                if made.isEmpty { Text("Nothing yet").foregroundStyle(.tertiary) }
+                ForEach(made, id: \.self) { path in
+                    Button { if let url = try? task.workspace.resolve(path) { NSWorkspace.shared.open(url) } } label: {
+                        Label(path, systemImage: "doc").lineLimit(1).truncationMode(.middle)
+                    }
+                    .help("Open")
+                }
+                Divider()
+                Text("Changes").font(.system(size: 15, weight: .semibold))
+                let counts = task.workspace.lines(task.changes)
+                if counts.isEmpty { Text("None yet").foregroundStyle(.tertiary) }
+                ForEach(counts, id: \.path) { file in
+                    HStack {
+                        Text(file.path).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text("+\(file.added)").foregroundStyle(.green)
+                        Text("−\(file.removed)").foregroundStyle(.red)
+                    }
+                    .monospacedDigit()
+                }
+                if !counts.isEmpty {
+                    Button("Undo all") { task.undoAll() }.buttonStyle(SolidButtonStyle()).padding(.top, 2)
+                }
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 14))
+            .padding(14)
+        }
+        .frame(width: 260)
+        .background(Color.primary.opacity(0.03))
+        .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.08)).frame(width: 0.5) }
+    }
+}
+
+/// What fills Bloub's memory in this session, roughly (text counted at about 4 characters a token).
+private struct ContextBreakdown: View {
+    let task: CodeTask
+    private static let colors: [Color] = [Color(red: 0.22, green: 0.54, blue: 0.87), Color(red: 0.5, green: 0.47, blue: 0.87),
+                                          Color(red: 0.11, green: 0.62, blue: 0.46), Color(red: 0.73, green: 0.46, blue: 0.09)]
+
+    var body: some View {
+        let parts = task.contextParts
+        VStack(alignment: .leading, spacing: 5) {
+            GeometryReader { geo in
+                HStack(spacing: 1) {
+                    ForEach(parts.indices, id: \.self) { i in
+                        Rectangle().fill(Self.colors[i % 4]).frame(width: max(1, geo.size.width * CGFloat(parts[i].tokens) / 1_000_000))
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(height: 5)
+            .background(Capsule().fill(.primary.opacity(0.08)))
+            .clipShape(Capsule())
+            ForEach(parts.indices, id: \.self) { i in
+                HStack {
+                    RoundedRectangle(cornerRadius: 2).fill(Self.colors[i % 4]).frame(width: 8, height: 8)
+                    Text(parts[i].name)
+                    Spacer()
+                    Text(parts[i].tokens.formatted(.number.notation(.compactName))).monospacedDigit()
+                }
+            }
+            HStack { Text("Free space"); Spacer(); Text((1_000_000 - parts.map(\.tokens).reduce(0, +)).formatted(.number.notation(.compactName))) }
+                .foregroundStyle(.secondary)
+            Text("Compact session: later").foregroundStyle(.tertiary)
+        }
+        .font(.system(size: 13))
+    }
+}
+
+/// The terminal, on the far right: you type commands; Bloub's commands show up here after you allowed them.
+private struct TerminalColumn: View {
+    let terminal: Terminal
+    @Binding var open: Bool
+    @State private var command = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("Terminal", systemImage: "terminal").font(.system(size: 15, weight: .semibold))
+                Spacer()
+                Button { open = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Close the terminal").accessibilityLabel("Close the terminal")
+            }
+            Text(terminal.folder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                .font(.system(size: 13)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
+            ScrollViewReader { scroller in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(terminal.lines) { line in
+                            Text(line.text)
+                                .foregroundStyle(line.kind == .output ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                                .fontWeight(line.kind == .bloub ? .semibold : .regular)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id(line.id)
+                        }
+                    }
+                }
+                .onChange(of: terminal.lines.count) { scroller.scrollTo(terminal.lines.last?.id, anchor: .bottom) }
+            }
+            HStack(spacing: 6) {
+                Text("$").foregroundStyle(.secondary)
+                TextField("command", text: $command)
+                    .textFieldStyle(.plain)
+                    .disabled(terminal.running)
+                    .onSubmit {
+                        let run = command
+                        command = ""
+                        Task { await terminal.run(run) }
+                    }
+            }
+        }
+        .font(.system(size: 14, design: .monospaced))
+        .padding(12)
+        .frame(width: 330)
+        .background(Color.black.opacity(0.28))
+        .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.08)).frame(width: 0.5) }
+    }
+}
+
+/// One thing Bloub does: waiting for your OK, done (with Undo), undone, refused or failed.
 private struct ActionRow: View {
     let action: CodeTask.Action
     let allow: () -> Void
     let refuse: () -> Void
     let undo: () -> Void
 
+    private var isCommand: Bool { action.words.hasPrefix("Run ") }
+    private var isDelete: Bool { action.words.hasPrefix("Delete") }
+
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: icon).foregroundStyle(.secondary).frame(width: 18)
-            Text(action.words).font(.system(size: 13, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+            Text(action.words).font(.system(size: 15, design: .monospaced)).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 8)
             switch action.state {
             case .asking:
-                Button("Don't", action: refuse).buttonStyle(SolidButtonStyle())
-                Button(action.words.hasPrefix("Delete") ? "Delete" : "Allow", action: allow)
-                    .buttonStyle(SolidButtonStyle(prominent: true, destructive: action.words.hasPrefix("Delete")))
+                Button("Don't", action: refuse).buttonStyle(SolidButtonStyle()).fixedSize()
+                Button(isDelete ? "Delete" : isCommand ? "Run" : "Allow", action: allow)
+                    .buttonStyle(SolidButtonStyle(prominent: true, destructive: isDelete)).fixedSize()
             case .done:
-                Button("Undo", action: undo).buttonStyle(SolidButtonStyle())
+                if !isCommand { Button("Undo", action: undo).buttonStyle(SolidButtonStyle()).fixedSize() } // a command can't be undone
+                else { Text("Ran").font(.system(size: 14)).foregroundStyle(.secondary) }
             case .undone:
-                Text("Undone").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("Undone").font(.system(size: 14)).foregroundStyle(.secondary)
             case .refused(let why):
-                Text("Not done: \(why)").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("Not done: \(why)").font(.system(size: 14)).foregroundStyle(.secondary)
             case .failed(let why):
-                Text(why).font(.system(size: 12)).foregroundStyle(.red).lineLimit(2)
+                Text(why).font(.system(size: 14)).foregroundStyle(.red).lineLimit(2)
             }
         }
         .solidCard(padding: 10)
     }
 
     private var icon: String {
-        action.words.hasPrefix("Delete") ? "trash" : action.words.hasPrefix("Write") ? "doc.badge.plus" : "pencil"
+        isCommand ? "terminal" : isDelete ? "trash" : action.words.hasPrefix("Write") ? "doc.badge.plus" : "pencil"
     }
 }

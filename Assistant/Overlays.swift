@@ -121,7 +121,7 @@ struct GlassMenu: View {
             HStack {
                 Text("Move to section")
                 Spacer()
-                Image(systemName: "chevron.right").rotationEffect(.degrees(moving ? 90 : 0)).font(.system(size: 10, weight: .semibold))
+                Image(systemName: "chevron.right").rotationEffect(.degrees(moving ? 90 : 0)).font(.system(size: 11, weight: .semibold))
             }
         }
         if moving {
@@ -183,9 +183,9 @@ struct GlassDialog: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.system(size: 15, weight: .semibold))
+            Text(title).font(.system(size: 17, weight: .semibold))
             if case .deleteChat = ask {
-                Text("This can't be undone.").font(.system(size: 13)).foregroundStyle(.secondary)
+                Text("This can't be undone.").font(.system(size: 15)).foregroundStyle(.secondary)
             } else {
                 GlassField(title: "Name", text: $overlays.text)
                     .focused($typing)

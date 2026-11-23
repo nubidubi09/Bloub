@@ -58,6 +58,7 @@ struct Sidebar: View {
                 }
             }
             .listStyle(.sidebar)
+            .font(.system(size: 15))
             .scrollContentBackground(.hidden)
             .padding(.horizontal, -12)
             .animation(.spring(duration: 0.35), value: store.chats)
@@ -117,7 +118,7 @@ struct MoreButton: View {
     var body: some View {
         Button { overlays.open(target, at: CGPoint(x: frame.minX, y: frame.maxY + 4)) } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 22, height: 22)
                 .contentShape(Rectangle())
@@ -132,12 +133,13 @@ struct MoreButton: View {
 /// A glass search field: finds chats by title and by what was said in them.
 struct SearchField: View {
     @Binding var text: String
+    var prompt = "Search chats"
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("Search chats", text: $text)
+            TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
             if !text.isEmpty {
                 Button { text = "" } label: {
@@ -148,7 +150,7 @@ struct SearchField: View {
                 .accessibilityLabel("Clear search")
             }
         }
-        .font(.system(size: 13))
+        .font(.system(size: 15))
         .padding(.horizontal, 12)
         .frame(height: 32)
         .solidField()

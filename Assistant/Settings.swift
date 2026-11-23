@@ -197,7 +197,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text(page.rawValue).font(.system(size: 22, weight: .semibold))
+                Text(page.rawValue).font(.system(size: 25, weight: .semibold))
                 VStack(alignment: .leading, spacing: 10) { content }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .solidCard()
@@ -238,14 +238,14 @@ struct SettingsView: View {
                         .accessibilityAddTraits(settings.bloubColor == i ? .isSelected : [])
                     }
                 }
-                .font(.system(size: 13))
+                .font(.system(size: 15))
             }
         case .ai:
             GlassField(title: "Your Claude key", text: $settings.key, secret: true)
             Text("Kept in the Mac's Keychain, never in a file.")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .font(.system(size: 14)).foregroundStyle(.secondary)
             GlassPicker(selection: $settings.model, options: AIModel.allCases.map { ($0, $0.name) })
-            Text(settings.model.about).font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(settings.model.about).font(.system(size: 14)).foregroundStyle(.secondary)
         case .usage:
             let calendar = Calendar.current
             HStack(spacing: 24) {
@@ -253,25 +253,25 @@ struct SettingsView: View {
                 usage("This month", chats.spent(since: calendar.dateInterval(of: .month, for: .now)?.start ?? .now))
             }
             Text("What your questions cost on the Claude account behind your key, counted on this Mac.")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .font(.system(size: 14)).foregroundStyle(.secondary)
         case .code:
             GlassPicker(selection: $settings.approval, options: ApprovalMode.allCases.map { ($0, $0.name) })
             Text(settings.approval.about + " Anything permanent always needs your OK.")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .font(.system(size: 14)).foregroundStyle(.secondary)
         case .shortcut:
             HStack(spacing: 8) {
                 KeyCap("option")
                 KeyCap("command")
                 Text("Tap to open or close the notch. Hold to talk to Bloub.")
-                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                    .font(.system(size: 15)).foregroundStyle(.secondary)
             }
         }
     }
 
     private func usage(_ title: String, _ dollars: Double) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.system(size: 12)).foregroundStyle(.secondary)
-            Text(String(format: "$%.2f", dollars)).font(.system(size: 20, weight: .semibold)).monospacedDigit()
+            Text(title).font(.system(size: 14)).foregroundStyle(.secondary)
+            Text(String(format: "$%.2f", dollars)).font(.system(size: 22, weight: .semibold)).monospacedDigit()
         }
     }
 }
@@ -283,7 +283,7 @@ struct KeyCap: View {
 
     var body: some View {
         Text(label)
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: 14, weight: .semibold))
             .padding(.horizontal, 10)
             .frame(height: 26)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(0.1)))
