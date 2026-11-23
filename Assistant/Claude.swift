@@ -92,6 +92,29 @@ nonisolated enum Claude {
         }
     }
 
+    /// One whole answer at once, for Code mode: Claude's blocks (thinking included) come back complete, so they can be
+    /// sent back unchanged in the next request, as the API requires for a task that uses tools.
+    static func call(body: Data, key: String) async throws -> Data {
+        guard !key.isEmpty else { throw Failure.noKey }
+        var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 600 // a long piece of work can take minutes
+        request.setValue(key, forHTTPHeaderField: "x-api-key")
+        request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta") // for "fallbacks" in the body
+        request.httpBody = body
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw Failure.network
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw failure(status: status, body: data) }
+        return data
+    }
+
     /// One server-sent event's data. Unknown events and thinking are skipped.
     nonisolated static func parse(data: Data) throws -> [Event] {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any], let type = json["type"] as? String else { return [] }
