@@ -209,6 +209,22 @@ struct BloubMathTests {
 }
 
 @MainActor final class Flag { var stopped = false }
+
+@MainActor struct HistoryTests {
+    @Test func backAndForwardLikeABrowser() {
+        let a = UUID(), b = UUID(), c = UUID()
+        var h = History()
+        h.visit(a); h.visit(b); h.visit(b) // opening the same chat again adds nothing
+        let all: (UUID) -> Bool = { _ in true }
+        #expect(h.step(-1, exists: all) == .some(a))
+        #expect(h.step(-1, exists: all) == .some(nil))   // the new chat you started from
+        #expect(h.step(-1, exists: all) == nil)          // nowhere further back
+        #expect(h.step(1, exists: all) == .some(a))
+        h.visit(c)                                       // a new chat drops "forward to b"
+        #expect(!h.can(1, exists: all))
+        #expect(h.step(-1, exists: { $0 != a }) == .some(nil)) // a was deleted: skipped
+    }
+}
 @MainActor final class Sent { var turns: [Claude.Turn] = [] }
 
 @MainActor struct ScreenTests {
