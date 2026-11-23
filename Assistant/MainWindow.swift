@@ -6,6 +6,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     private let store: ChatStore
     private let place = WindowPlace()
     private let overlays = Overlays()
+    private let code = CodeSession()
     private var window: NSWindow?
     private var rightClicks: Any?
 
@@ -40,7 +41,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         w.titlebarAppearsTransparent = true
         w.isReleasedWhenClosed = false
         w.minSize = NSSize(width: 640, height: 420)
-        let hosting = NSHostingView(rootView: MainView(store: store, place: place, overlays: overlays))
+        let hosting = NSHostingView(rootView: MainView(store: store, place: place, overlays: overlays, code: code))
         hosting.sceneBridgingOptions = [] // SwiftUI adds nothing to the title bar; the row is ours
         w.contentView = hosting
         w.center()
@@ -76,11 +77,11 @@ final class MainWindow: NSObject, NSWindowDelegate {
     #if DEBUG
     /// Self-test: goes full screen if asked, then saves a picture of the window and its measurements in the temp
     /// folder `bloub-layout`, and quits.
-    func checkLayout(fullScreen: Bool) {
+    func checkLayout(fullScreen: Bool, name: String? = nil) {
         guard let w = window else { return }
         if fullScreen { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { w.toggleFullScreen(nil) } }
         DispatchQueue.main.asyncAfter(deadline: .now() + (fullScreen ? 4 : 1.5)) { [place] in
-            let name = fullScreen ? "full" : "window"
+            let name = name ?? (fullScreen ? "full" : "window")
             let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             if let frame = w.contentView?.superview, let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
@@ -100,6 +101,28 @@ final class MainWindow: NSObject, NSWindowDelegate {
                 }
                 NSApp.terminate(nil)
             }
+        }
+    }
+    #endif
+
+    #if DEBUG
+    /// Code mode self-test: a stand-in Claude in a temporary folder (ask first) writes a note, which the test allows,
+    /// then asks to change a file and waits: the picture shows a done change with Undo and an Allow / Don't card.
+    func demoCode() {
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-code-demo-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? Data("Helo, world!\n".utf8).write(to: folder.appending(path: "hello.txt"))
+        let script = ScriptedClaude([
+            [["type": "text", "text": "I'll leave you a note, then fix the typo in hello.txt."],
+             ["type": "tool_use", "id": "t1", "name": "write_file", "input": ["path": "notes.md", "content": "# Notes\n"]]],
+            [["type": "tool_use", "id": "t2", "name": "edit_file", "input": ["path": "hello.txt", "old_text": "Helo", "new_text": "Hello"]]],
+            [["type": "text", "text": "Done."]],
+        ])
+        let task = CodeTask(workspace: Workspace(root: folder), mode: .ask, model: .opus, key: "test", caller: script.call)
+        code.task = task
+        task.send("Fix the typo in hello.txt and leave me a note.")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { // allow the first change; leave the second asking
+            if let first = task.entries.first(where: { if case .action = $0.kind { true } else { false } }) { task.answer(first.id, yes: true) }
         }
     }
     #endif
@@ -168,6 +191,7 @@ struct MainView: View {
     @Bindable var store: ChatStore
     let place: WindowPlace
     let overlays: Overlays
+    let code: CodeSession
     @State private var mode = AppMode.chat
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var sidebarWidth: CGFloat = 250
@@ -183,6 +207,7 @@ struct MainView: View {
         }
         .onChange(of: store.selected) { history.visit(store.selected) }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { place.layoutHeight = $0 }
+        .onAppear { if code.task != nil { mode = .code } } // the Code self-test starts with a task
     }
 
     /// Like Claude's: next to the traffic lights the sidebar button, back and forward; Chat and Code at the sidebar's edge.
@@ -255,7 +280,7 @@ struct MainView: View {
                     } else {
                         switch mode {
                         case .chat: ChatView(store: store, place: place)
-                        case .code: CodeComing(place: place)
+                        case .code: CodeView(session: code, place: place)
                         }
                     }
                 }
@@ -452,27 +477,6 @@ struct EmptyChat: View {
             Spacer()
         }
         .frame(maxWidth: .infinity)
-    }
-}
-
-/// Code mode is built in A5. Until then this says plainly what it will do.
-struct CodeComing: View {
-    let place: WindowPlace
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Bloub(center: place.center, caret: nil, typedAt: .distantPast, entrance: .greet(big: false),
-                  maxTravel: 0, maxRight: 0, hidden: 0...0, ink: .primary, eyes: Color(nsColor: .windowBackgroundColor))
-                .frame(width: 90, height: 90)
-            Text("Code mode is coming")
-                .font(.system(size: 22, weight: .semibold))
-            Text("It will work in a folder you choose, plan the task with you, and ask before it changes anything for good.")
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

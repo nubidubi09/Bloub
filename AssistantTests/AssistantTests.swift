@@ -297,3 +297,123 @@ struct BloubMathTests {
         try? await Task.sleep(for: .milliseconds(20))
     }
 }
+
+// MARK: - Code mode
+
+private func tempFolder() -> URL {
+    let url = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "ws-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url.resolvingSymlinksInPath()
+}
+
+private func text(_ url: URL) -> String? { try? String(contentsOf: url, encoding: .utf8) }
+
+@MainActor private func until(_ done: () -> Bool) async {
+    for _ in 0..<150 where !done() { try? await Task.sleep(for: .milliseconds(20)) }
+}
+
+@MainActor private func actions(_ task: CodeTask) -> [(id: UUID, action: CodeTask.Action)] {
+    task.entries.compactMap { if case .action(let a) = $0.kind { ($0.id, a) } else { nil } }
+}
+
+struct WorkspaceTests {
+    @Test func staysInsideTheFolder() throws {
+        let root = tempFolder(), outside = tempFolder()
+        try Data("secret".utf8).write(to: outside.appending(path: "secret.txt"))
+        try FileManager.default.createSymbolicLink(at: root.appending(path: "link"), withDestinationURL: outside)
+        try FileManager.default.createDirectory(at: root.appending(path: ".git"), withIntermediateDirectories: true)
+        let ws = Workspace(root: root, copies: tempFolder())
+        #expect(throws: Workspace.Problem.outside("../x")) { try ws.read("../x") }
+        #expect(throws: Workspace.Problem.outside("/etc/hosts")) { try ws.read("/etc/hosts") }
+        #expect(throws: Workspace.Problem.outside("link/secret.txt")) { try ws.read("link/secret.txt") }
+        #expect(throws: Workspace.Problem.outside("link/new.txt")) { _ = try ws.write("link/new.txt", "x") }
+        #expect(throws: Workspace.Problem.protected(".git/config")) { _ = try ws.write(".git/config", "x") }
+        #expect(!FileManager.default.fileExists(atPath: outside.appending(path: "new.txt").path)) // nothing leaked out
+        _ = try ws.write("sub/a.txt", "inside")                                                  // inside still works
+        #expect(text(root.appending(path: "sub/a.txt")) == "inside")
+    }
+
+    @Test func undoPutsEverythingBack() throws {
+        let root = tempFolder()
+        try Data("old".utf8).write(to: root.appending(path: "c.txt"))
+        try Data("keep me".utf8).write(to: root.appending(path: "e.txt"))
+        let ws = Workspace(root: root, copies: tempFolder())
+        let changes = [try ws.write("c.txt", "new"), try ws.write("d.txt", "made"),
+                       try ws.edit("c.txt", old: "new", new: "newer"), try ws.delete("e.txt")]
+        #expect(changes.map(\.kind) == [.changed, .created, .changed, .deleted])
+        #expect(text(root.appending(path: "c.txt")) == "newer")
+        #expect(throws: Workspace.Problem.notOnce("c.txt", 0)) { _ = try ws.edit("c.txt", old: "missing", new: "x") }
+        for change in changes.reversed() { try ws.undo(change) }
+        #expect(text(root.appending(path: "c.txt")) == "old")
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "d.txt").path))
+        #expect(text(root.appending(path: "e.txt")) == "keep me")
+    }
+}
+
+@MainActor struct CodeTaskTests {
+    @Test func runsToolsAndKeepsClaudesBlocks() async throws {
+        let root = tempFolder()
+        let claude = ScriptedClaude([
+            [["type": "thinking", "thinking": "", "signature": "sig-123"],
+             ["type": "tool_use", "id": "t1", "name": "write_file", "input": ["path": "a.txt", "content": "hi"]]],
+            [["type": "text", "text": "Done."]],
+        ])
+        let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .auto, model: .opus, key: "k", caller: claude.call)
+        task.send("make a.txt")
+        await until { !task.working && claude.sent.count == 2 }
+        #expect(text(root.appending(path: "a.txt")) == "hi")
+        let second = try #require(claude.sent.last?["messages"] as? [[String: Any]])
+        let assistant = try #require(second[1]["content"] as? [[String: Any]])
+        #expect(assistant[0]["signature"] as? String == "sig-123") // Claude's thinking went back unchanged
+        let result = try #require((second[2]["content"] as? [[String: Any]])?.first)
+        #expect(result["tool_use_id"] as? String == "t1")
+        #expect(result["is_error"] as? Bool == false)
+        #expect(task.entries.contains { if case .bloub("Done.") = $0.kind { true } else { false } })
+        #expect(actions(task).first?.action.state == .done)
+    }
+
+    @Test func askFirstWaitsAndNoChangesNothing() async throws {
+        let root = tempFolder()
+        let claude = ScriptedClaude([[["type": "tool_use", "id": "t1", "name": "write_file", "input": ["path": "a.txt", "content": "hi"]]]])
+        let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .ask, model: .opus, key: "k", caller: claude.call)
+        task.send("make a.txt")
+        await until { actions(task).first?.action.state == .asking }
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "a.txt").path)) // nothing before your OK
+        task.answer(try #require(actions(task).first?.id), yes: false)
+        await until { !task.working && claude.sent.count == 2 }
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "a.txt").path))
+        let result = try #require(((claude.sent.last?["messages"] as? [[String: Any]])?[2]["content"] as? [[String: Any]])?.first)
+        #expect(result["is_error"] as? Bool == true)
+    }
+}
+
+@MainActor struct ApprovalTests {
+    @Test func planFirstRefusesChangesBeforeTheOK() async throws {
+        let root = tempFolder()
+        let write: [[String: Any]] = [["type": "tool_use", "id": "t1", "name": "write_file", "input": ["path": "a.txt", "content": "hi"]]]
+        let claude = ScriptedClaude([write, [["type": "text", "text": "1. Write a.txt"]], write, [["type": "text", "text": "Done."]]])
+        let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .plan, model: .opus, key: "k", caller: claude.call)
+        task.send("make a.txt")
+        await until { task.planWaiting }
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "a.txt").path)) // refused before the OK
+        task.approvePlan()
+        await until { !task.working && claude.sent.count == 4 }
+        #expect(text(root.appending(path: "a.txt")) == "hi")
+    }
+
+    @Test func deleteAsksEvenInAutomatic() async throws {
+        let root = tempFolder()
+        try Data("keep".utf8).write(to: root.appending(path: "b.txt"))
+        let claude = ScriptedClaude([[["type": "tool_use", "id": "t1", "name": "delete_file", "input": ["path": "b.txt"]]]])
+        let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .auto, model: .opus, key: "k", caller: claude.call)
+        task.send("delete b.txt")
+        await until { actions(task).first?.action.state == .asking }
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: "b.txt").path)) // still there while asking
+        let id = try #require(actions(task).first?.id)
+        task.answer(id, yes: true)
+        await until { !task.working }
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "b.txt").path))
+        task.undo(id)
+        #expect(text(root.appending(path: "b.txt")) == "keep") // and undo brings it back
+    }
+}
