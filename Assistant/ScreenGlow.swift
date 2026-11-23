@@ -59,6 +59,7 @@ final class Ink {
 
 private struct GlowView: View {
     let ink: Ink
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let blue = Color(red: 0.45, green: 0.65, blue: 1)
     private static let purple = Color(red: 0.62, green: 0.48, blue: 1)
@@ -68,7 +69,7 @@ private struct GlowView: View {
             let edge = AngularGradient(colors: [Self.blue, .white, Self.purple, Self.blue], center: .center)
             ScreenEdge(notch: ink.notch).stroke(edge, lineWidth: 14).blur(radius: 10).opacity(0.8)
             ScreenEdge(notch: ink.notch).stroke(edge, lineWidth: 3).opacity(0.7)
-            TimelineView(.animation) { timeline in
+            TimelineView(.animation(paused: reduceMotion)) { timeline in // Reduce Motion: the glow stays, no trail
                 Canvas { context, size in
                     let now = timeline.date.timeIntervalSinceReferenceDate
                     let mouse = NSEvent.mouseLocation

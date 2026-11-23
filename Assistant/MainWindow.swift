@@ -239,13 +239,16 @@ struct MainView: View {
             Button { withAnimation(.spring(duration: 0.35)) { columns = columns == .detailOnly ? .all : .detailOnly } } label: {
                 Image(systemName: "sidebar.left")
             }
-            .help(columns == .detailOnly ? "Show sidebar" : "Hide sidebar")
+            .keyboardShortcut("s", modifiers: [.control, .command])
+            .help(columns == .detailOnly ? "Show sidebar (⌃⌘S)" : "Hide sidebar (⌃⌘S)")
             .accessibilityLabel(columns == .detailOnly ? "Show sidebar" : "Hide sidebar")
             Button { go(-1) } label: { Image(systemName: "chevron.left") }
+                .keyboardShortcut("[", modifiers: .command)
                 .disabled(!history.can(-1, exists: exists))
                 .help("Back")
                 .accessibilityLabel("Back")
             Button { go(1) } label: { Image(systemName: "chevron.right") }
+                .keyboardShortcut("]", modifiers: .command)
                 .disabled(!history.can(1, exists: exists))
                 .help("Forward")
                 .accessibilityLabel("Forward")
@@ -393,7 +396,7 @@ struct ChatView: View {
             HStack(spacing: 12) { // under the typing row, like Code mode: model, effort, how full the memory is
                 Spacer()
                 ChipMenu(title: settings.model.name, options: AIModel.allCases.map { ($0, $0.name) }) { settings.model = $0 }
-                Text(settings.model == .sonnet ? "High" : "Medium").foregroundStyle(.tertiary) // the effort each model answers with
+                Text(settings.model == .sonnet ? "High" : "Medium").foregroundStyle(.secondary) // the effort each model answers with
                 ContextRing(used: store.contextUsed(store.selected))
             }
             .font(.system(size: 14))
@@ -458,7 +461,7 @@ struct MessageRow: View {
                 if let cost = message.cost {
                     Text(Self.price(cost))
                         .font(.system(size: 13))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .help("\(message.inputTokens ?? 0) tokens read, \(message.outputTokens ?? 0) written")
                 }
             }
@@ -518,7 +521,7 @@ struct ModeIcons: View {
                         .frame(width: 32, height: 26)
                         .background {
                             if mode == option {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(0.12))
+                                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(bloubTint.opacity(0.25))
                                     .matchedGeometryEffect(id: "tile", in: tile)
                             }
                         }
@@ -526,7 +529,8 @@ struct ModeIcons: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(mode == option ? .primary : .secondary)
-                .help(option.rawValue)
+                .keyboardShortcut(option == .chat ? "1" : "2", modifiers: .command)
+                .help(option == .chat ? "Chat (⌘1)" : "Code (⌘2)")
                 .accessibilityLabel(option.rawValue)
                 .accessibilityAddTraits(mode == option ? .isSelected : [])
             }

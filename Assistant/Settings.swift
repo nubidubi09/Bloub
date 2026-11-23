@@ -33,6 +33,28 @@ nonisolated enum AIModel: String, CaseIterable, Codable {
     }
 }
 
+/// Light or dark: like the Mac, or always one of them (Ben: "a light mode switch in the app, not just Apple's").
+enum Appearance: String, CaseIterable {
+    case system, light, dark
+
+    var name: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    /// What the app window uses; nil follows the Mac. The notch stays black either way.
+    var look: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 /// How Code mode handles changes. Anything permanent always needs your OK, whatever you pick.
 enum ApprovalMode: String, CaseIterable, Codable {
     case plan, ask, auto
@@ -62,6 +84,12 @@ enum ApprovalMode: String, CaseIterable, Codable {
     var bloubColor: Int { didSet { defaults.set(bloubColor, forKey: "bloubColor") } } // index into avatarColors
     var model: AIModel { didSet { defaults.set(model.rawValue, forKey: "model") } }
     var approval: ApprovalMode { didSet { defaults.set(approval.rawValue, forKey: "approval") } }
+    var appearance: Appearance {
+        didSet {
+            defaults.set(appearance.rawValue, forKey: "appearance")
+            NSApp.appearance = appearance.look
+        }
+    }
     var picture: NSImage?
     var key: String { didSet { Keychain.save(key, account: "ai-key") } }
 
@@ -75,6 +103,7 @@ enum ApprovalMode: String, CaseIterable, Codable {
         bloubColor = defaults.integer(forKey: "bloubColor")
         model = AIModel(rawValue: defaults.string(forKey: "model") ?? "") ?? .opus
         approval = ApprovalMode(rawValue: defaults.string(forKey: "approval") ?? "") ?? .plan
+        appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
         key = isTestRun ? "" : Keychain.read(account: "ai-key") ?? "" // a rebuilt app makes macOS ask for your Mac password
         picture = NSImage(contentsOf: Self.pictureFile)
     }
@@ -176,7 +205,7 @@ struct SettingsSidebar: View {
             ForEach(SettingsPage.allCases) { page in
                 let selected = overlays.settings == page
                 Button { overlays.settings = page } label: { Label(page.rawValue, systemImage: page.icon) }
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(selected ? 0.1 : 0)))
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bloubTint.opacity(selected ? 0.22 : 0)))
                     .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer()
@@ -230,8 +259,9 @@ struct SettingsView: View {
                     ForEach(SettingsStore.avatarColors.indices, id: \.self) { i in
                         Button { settings.bloubColor = i } label: {
                             Circle().fill(SettingsStore.avatarColors[i])
-                                .frame(width: 20, height: 20)
-                                .overlay(Circle().strokeBorder(glassRim, lineWidth: settings.bloubColor == i ? 2.5 : 1))
+                                .frame(width: 24, height: 24)
+                                .overlay(Circle().strokeBorder(settings.bloubColor == i ? AnyShapeStyle(bloubTint) : AnyShapeStyle(.primary.opacity(0.3)), // the white dot shows on light too
+                                                               lineWidth: settings.bloubColor == i ? 2.5 : 1))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Colour \(i + 1)")
@@ -240,6 +270,11 @@ struct SettingsView: View {
                 }
                 .font(.system(size: 15))
             }
+            HStack(spacing: 10) {
+                Text("Appearance").foregroundStyle(.secondary)
+                GlassPicker(selection: $settings.appearance, options: Appearance.allCases.map { ($0, $0.name) })
+            }
+            .font(.system(size: 15))
         case .ai:
             GlassField(title: "Your Claude key", text: $settings.key, secret: true)
             Text("Kept in the Mac's Keychain, never in a file.")

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Testing
@@ -521,5 +522,14 @@ struct CuriosityTests {
         #expect(c.step(now: 11.9, home: home, pointer: nil, typing: false) { 0 } == home)
         #expect(c.step(now: 12.1, home: home, pointer: nil, typing: false) { 0 } != home)     // a little drift
         #expect(c.step(now: 13.7, home: home, pointer: nil, typing: false) { 0 } == home)     // and back
+    }
+}
+
+@MainActor struct AppearanceTests {
+    @Test func eachChoiceMapsToTheRightLook() {
+        #expect(Appearance.system.look == nil)                                   // follows the Mac
+        #expect(Appearance.light.look?.name == .aqua)
+        #expect(Appearance.dark.look?.name == .darkAqua)
+        #expect(Appearance.allCases.map(\.name) == ["System", "Light", "Dark"])
     }
 }
