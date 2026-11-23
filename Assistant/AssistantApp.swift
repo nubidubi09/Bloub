@@ -13,7 +13,13 @@ struct AssistantApp: App {
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
 
     var body: some Scene {
-        Settings { SettingsView(settings: .shared, chats: appDelegate.store) }
+        Settings { EmptyView() } // Settings live inside the main window; Cmd+, opens them there
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { appDelegate.showSettings() }
+                        .keyboardShortcut(",")
+                }
+            }
     }
 }
 
@@ -21,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var notch: NotchPanel?
     private var mainWindow: MainWindow?
     private var shortcut: ModifierShortcut?
-    let store: ChatStore = AppDelegate.makeStore() // made before launch, so the Settings scene can show the usage
+    let store: ChatStore = AppDelegate.makeStore()
 
     private static func makeStore() -> ChatStore {
         #if DEBUG
@@ -57,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { notch.toggle() }
         }
         if CommandLine.arguments.contains("-openApp") { mainWindow.show() } // lets a test open the app window
-        if CommandLine.arguments.contains("-openSettings") { openSettings() } // lets a test open the settings
+        if CommandLine.arguments.contains("-openSettings") { showSettings() } // lets a test open the settings
         if CommandLine.arguments.contains("-sendNotch") { // open, ask, think, answer, close, open again
             notch.toggle()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { notch.debugSend("Hi") }
@@ -68,6 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
     }
+
+    func showSettings() { mainWindow?.show(settings: true) }
 
     /// A click on the Dock icon opens the app window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

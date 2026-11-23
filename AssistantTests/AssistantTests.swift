@@ -208,6 +208,27 @@ struct BloubMathTests {
     }
 }
 
+@MainActor final class Flag { var stopped = false }
+
+@MainActor struct StopTests {
+    @Test func deletingAChatStopsItsAnswer() async {
+        let flag = Flag()
+        let s = ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "s-\(UUID().uuidString).json")) { _, _, _, _ in
+            AsyncThrowingStream { go in // an answer that never ends by itself
+                go.yield(.text("Still talk"))
+                go.onTermination = { _ in Task { @MainActor in flag.stopped = true } }
+            }
+        }
+        let id = s.newChat()
+        s.ask("Hi", in: id)
+        for _ in 0..<50 where s.chat(id)?.messages.count != 2 { try? await Task.sleep(for: .milliseconds(20)) }
+        s.delete(id)
+        for _ in 0..<50 where !flag.stopped { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(flag.stopped)
+        #expect(s.chat(id) == nil)
+    }
+}
+
 /// Waits until the answer in chat `id` is completely done (its cost is set at the very end), at most 2 seconds.
 @MainActor func finished(_ store: ChatStore, _ id: UUID) async {
     for _ in 0..<100 {

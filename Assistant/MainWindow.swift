@@ -13,9 +13,16 @@ final class MainWindow: NSObject, NSWindowDelegate {
         self.store = store
     }
 
-    /// Shows the window, with `chat` open if given.
-    func show(chat: UUID? = nil) {
-        if let chat { store.selected = chat }
+    /// Shows the window, with `chat` open if given, or with Settings open.
+    func show(chat: UUID? = nil, settings: Bool = false) {
+        if let chat {
+            store.selected = chat
+            overlays.settings = nil
+        }
+        if settings {
+            overlays.close() // no menu or dialog left floating over Settings
+            if overlays.settings == nil { overlays.settings = .profile }
+        }
         if window == nil { make() }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -79,14 +86,24 @@ struct MainView: View {
 
     private var split: some View {
         NavigationSplitView {
-            Sidebar(store: store, overlays: overlays, mode: $mode)
-                .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 340)
+            Group { // Settings' pages take the place of your chats, like Claude
+                if overlays.settings != nil {
+                    SettingsSidebar(overlays: overlays)
+                } else {
+                    Sidebar(store: store, overlays: overlays, mode: $mode)
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 340)
         } detail: {
             ZStack {
                 Backdrop()
-                switch mode {
-                case .chat: ChatView(store: store, place: place)
-                case .code: CodeComing(place: place)
+                if let page = overlays.settings {
+                    SettingsView(settings: .shared, chats: store, page: page)
+                } else {
+                    switch mode {
+                    case .chat: ChatView(store: store, place: place)
+                    case .code: CodeComing(place: place)
+                    }
                 }
             }
         }
@@ -94,21 +111,22 @@ struct MainView: View {
     }
 }
 
-/// You, at the bottom of the sidebar: your picture or Bloub, and your name. A click opens the settings.
+/// You, at the bottom of the sidebar: your picture or Bloub, and your name. A click opens your menu above it.
 struct ProfileRow: View {
+    let overlays: Overlays
     private let settings = SettingsStore.shared
     @State private var hovering = false
 
     var body: some View {
-        Button(action: openSettings) {
+        Button { overlays.open(.profile, at: .zero) } label: {
             HStack(spacing: 10) {
                 Avatar(settings: settings)
                 Text(settings.name)
                     .lineLimit(1)
                 Spacer()
-                Image(systemName: "gearshape")
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .opacity(hovering ? 1 : 0)
             }
             .padding(.horizontal, 6)
             .frame(height: 38)
@@ -118,8 +136,8 @@ struct ProfileRow: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .animation(.spring(duration: 0.2), value: hovering)
-        .help("Settings")
-        .accessibilityLabel("\(settings.name), settings")
+        .help("Your menu")
+        .accessibilityLabel("\(settings.name), menu")
     }
 }
 
@@ -171,7 +189,7 @@ struct ChatView: View {
     }
 
     private var input: some View {
-        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isThinking(store.selected)
         return HStack(alignment: .bottom, spacing: 10) {
             TextField("Ask Bloub", text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
@@ -210,7 +228,7 @@ struct ChatView: View {
 
     private func send() {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty else { return }
+        guard !question.isEmpty, !store.isThinking(store.selected) else { return } // one question at a time
         let id = store.selected ?? store.newChat()
         withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
             store.selected = id

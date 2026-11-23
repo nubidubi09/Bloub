@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Chat or Code, search, new chat or section, then Pinned, your sections and Recent; you at the bottom.
-/// Right-click a chat or section for our glass menu (no Apple menus). Drag chats onto a section.
+/// Right-click a chat or section, or click a chat's "…", for our glass menu (no Apple menus).
 struct Sidebar: View {
     @Bindable var store: ChatStore
     let overlays: Overlays
@@ -48,14 +48,12 @@ struct Sidebar: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                                 .onHover { hover(.section(section.id), $0) }
-                                .dropDestination(for: String.self) { ids, _ in move(ids, to: section.id) }
                         }
                     }
                     Section {
                         rows(store.chats(in: nil))
                     } header: {
                         Text("Recent")
-                            .dropDestination(for: String.self) { ids, _ in move(ids, to: nil) }
                     }
                 }
             }
@@ -64,7 +62,7 @@ struct Sidebar: View {
             .padding(.horizontal, -12)
             .animation(.spring(duration: 0.35), value: store.chats)
             .animation(.spring(duration: 0.35), value: store.sections)
-            ProfileRow()
+            ProfileRow(overlays: overlays)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
@@ -74,24 +72,27 @@ struct Sidebar: View {
     private func rows(_ chats: [Chat]) -> some View {
         ForEach(chats) { chat in
             let selected = store.selected == chat.id
-            Button { store.selected = chat.id } label: {
-                HStack(spacing: 8) {
-                    Text(chat.title)
-                        .lineLimit(1)
-                        .fontWeight(selected ? .medium : .regular)
-                    Spacer(minLength: 4)
-                    if chat.unread { UnreadDot() }
+            let dots = overlays.hovered == .chat(chat.id) || overlays.menu?.target == .chat(chat.id)
+            HStack(spacing: 4) {
+                Button { store.selected = chat.id } label: {
+                    HStack(spacing: 8) {
+                        Text(chat.title)
+                            .lineLimit(1)
+                            .fontWeight(selected ? .medium : .regular)
+                        Spacer(minLength: 4)
+                        if chat.unread && !dots { UnreadDot() }
+                    }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                if dots { MoreButton(overlays: overlays, target: .chat(chat.id)) }
             }
-            .buttonStyle(.plain)
             .listRowBackground( // our own calm highlight instead of Apple's selection colour
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(.primary.opacity(selected ? 0.1 : 0))
                     .padding(.horizontal, 8)
             )
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .draggable(chat.id.uuidString)
             .onHover { hover(.chat(chat.id), $0) }
             .accessibilityActions { // the right-click menu, for VoiceOver
                 Button(chat.pinned ? "Unpin" : "Pin") { store.togglePin(chat.id) }
@@ -105,10 +106,26 @@ struct Sidebar: View {
     private func hover(_ target: Overlays.Target, _ inside: Bool) {
         if inside { overlays.hovered = target } else if overlays.hovered == target { overlays.hovered = nil }
     }
+}
 
-    private func move(_ ids: [String], to section: UUID?) {
-        let chats = ids.compactMap(UUID.init(uuidString:))
-        withAnimation(.spring(duration: 0.35)) { chats.forEach { store.move($0, to: section) } }
+/// The "…" on a hovered chat: opens the same menu as a right-click, just below it.
+struct MoreButton: View {
+    let overlays: Overlays
+    let target: Overlays.Target
+    @State private var frame = CGRect.zero // in window points, top left, like the right-click
+
+    var body: some View {
+        Button { overlays.open(target, at: CGPoint(x: frame.minX, y: frame.maxY + 4)) } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+        .help("More")
+        .accessibilityLabel("More")
     }
 }
 
