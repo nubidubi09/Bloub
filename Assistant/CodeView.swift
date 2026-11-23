@@ -61,6 +61,7 @@ import os
     }
 
     private func watch(_ task: CodeTask) {
+        task.brain = .shared
         task.didChange = { [weak self] in self?.save() }
     }
 

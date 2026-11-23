@@ -132,6 +132,15 @@ final class MainWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Memory self-test: two sample pages in the test brain, Settings open on Memory.
+    func demoMemory() {
+        Brain.shared.save(MemoryPage(slug: "dog", title: "Ben's dog", summary: "Ben has a dog called Max", text: "Ben's dog is called Max. He is two years old."))
+        Brain.shared.save(MemoryPage(slug: "answers", title: "How Ben likes answers", summary: "Short, plain, no jargon", text: "Ben likes short answers in plain words."))
+        show(settings: true)
+        overlays.settings = .memory
+        if CommandLine.arguments.contains("-askDelete") { overlays.ask(.deleteMemory("dog")) } // the confirmation, for its picture
+    }
+
     /// Code self-test of the new-session screen: a folder chosen, nothing started.
     func demoNewSession() {
         code.openCode = true
@@ -302,7 +311,7 @@ struct MainView: View {
                 Backdrop()
                 Group {
                     if let page = overlays.settings {
-                        SettingsView(settings: .shared, chats: store, page: page)
+                        SettingsView(settings: .shared, chats: store, page: page, overlays: overlays)
                     } else {
                         switch mode {
                         case .chat: ChatView(store: store, place: place)

@@ -533,3 +533,60 @@ struct CuriosityTests {
         #expect(Appearance.allCases.map(\.name) == ["System", "Light", "Dark"])
     }
 }
+
+@MainActor final class Said { var system = "" }
+
+@MainActor struct BrainTests {
+    @Test func savesReadsAndForgets() throws {
+        let folder = tempFolder()
+        let brain = Brain(folder: folder, caller: nil, key: "k")
+        brain.save(MemoryPage(slug: "Ben's Dog!", title: "Dog", summary: "Max", text: "The dog is called Max.\n---\nTwo years old."))
+        brain.save(MemoryPage(slug: "school", title: "School", summary: "Berlin", text: "Goes to school in Berlin."))
+        #expect(brain.pages.map(\.slug) == ["school", "ben-s-dog"])                        // safe file names, newest first
+        let file = try String(contentsOf: folder.appending(path: "ben-s-dog.md"), encoding: .utf8)
+        #expect(file.hasPrefix("---\ntitle: Dog\n"))                                        // a Markdown page
+        let again = Brain(folder: folder, caller: nil, key: "k")                              // after a restart
+        #expect(again.page("ben-s-dog")?.text == "The dog is called Max.\n---\nTwo years old.")
+        #expect(again.index.contains("- school: School — Berlin"))
+        again.delete("school")
+        #expect(Brain(folder: folder, caller: nil, key: "k").pages.map(\.slug) == ["ben-s-dog"])
+        again.forgetAll()
+        #expect(Brain(folder: folder, caller: nil, key: "k").pages.isEmpty)
+    }
+}
+
+@MainActor struct RecallTests {
+    @Test func picksPagesBeforeAndLearnsAfter() async throws {
+        let helper = ScriptedClaude([
+            [["type": "text", "text": #"{"pages":["dog"]}"#]],                                                    // pick
+            [["type": "text", "text": #"{"updates":[{"slug":"school","title":"School","summary":"Berlin","text":"Goes to school in Berlin."}]}"#]], // learn
+        ])
+        let brain = Brain(folder: tempFolder(), caller: helper.call, key: "k")
+        brain.save(MemoryPage(slug: "dog", title: "Dog", summary: "Max", text: "The dog is called Max."))
+        let said = Said()
+        let store = ChatStore(file: tempFolder().appending(path: "c.json"), asker: { model, system, turns, key in
+            said.system = system
+            return fakeClaude(["Hi"])(model, system, turns, key)
+        }, brain: brain)
+        let id = store.newChat()
+        store.ask("I go to school in Berlin. What's my dog called?", in: id)
+        await until { brain.page("school") != nil }
+        #expect(said.system.contains("- dog: Dog — Max"))           // the index went along
+        #expect(said.system.contains("The dog is called Max."))     // and the picked page
+        #expect(brain.page("school")?.text == "Goes to school in Berlin.") // and he learned something new
+        #expect((helper.sent.first?["model"] as? String) == "claude-haiku-5-5")
+    }
+
+    @Test func anEmptyBrainAsksNoPickingHelper() async {
+        let helper = ScriptedClaude([[["type": "text", "text": #"{"updates":[]}"#]]])
+        let brain = Brain(folder: tempFolder(), caller: helper.call, key: "k")
+        let store = ChatStore(file: tempFolder().appending(path: "c.json"), asker: fakeClaude(["Hi"]), brain: brain)
+        let id = store.newChat()
+        store.ask("Hello", in: id)
+        await until { helper.sent.count == 1 }
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(helper.sent.count == 1)                                                    // only the learning step
+        #expect((helper.sent.first?["system"] as? String) == Brain.learnPrompt)
+        #expect(brain.pages.isEmpty)                                                       // nothing lasting: nothing saved
+    }
+}
