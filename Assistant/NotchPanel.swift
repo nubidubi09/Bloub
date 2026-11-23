@@ -249,7 +249,7 @@ final class NotchPanel: NSPanel {
         let id = chatID ?? store.newChat()
         withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
             chatID = id
-            store.ask(question, in: id)
+            store.ask(question, in: id, fromNotch: true)
             text = ""
             hint = nil
             micTrouble = false

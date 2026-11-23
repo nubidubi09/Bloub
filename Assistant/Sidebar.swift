@@ -31,9 +31,9 @@ struct Sidebar: View {
                 .help("New section")
                 .accessibilityLabel("New section")
             }
-            .buttonStyle(HaloButtonStyle())
+            .buttonStyle(SolidButtonStyle())
             .padding(.vertical, 4)
-            List(selection: $store.selected) {
+            List {
                 if !query.isEmpty {
                     Section("Results") { rows(store.search(query)) }
                 } else {
@@ -73,14 +73,24 @@ struct Sidebar: View {
 
     private func rows(_ chats: [Chat]) -> some View {
         ForEach(chats) { chat in
-            HStack(spacing: 8) {
-                Text(chat.title)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if chat.unread { UnreadDot() }
+            let selected = store.selected == chat.id
+            Button { store.selected = chat.id } label: {
+                HStack(spacing: 8) {
+                    Text(chat.title)
+                        .lineLimit(1)
+                        .fontWeight(selected ? .medium : .regular)
+                    Spacer(minLength: 4)
+                    if chat.unread { UnreadDot() }
+                }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
-            .tag(chat.id)
+            .buttonStyle(.plain)
+            .listRowBackground( // our own calm highlight instead of Apple's selection colour
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(.primary.opacity(selected ? 0.1 : 0))
+                    .padding(.horizontal, 8)
+            )
+            .accessibilityAddTraits(selected ? .isSelected : [])
             .draggable(chat.id.uuidString)
             .onHover { hover(.chat(chat.id), $0) }
             .accessibilityActions { // the right-click menu, for VoiceOver
@@ -124,7 +134,7 @@ struct SearchField: View {
         .font(.system(size: 13))
         .padding(.horizontal, 12)
         .frame(height: 32)
-        .haloGlass(in: Capsule())
+        .solidField()
     }
 }
 

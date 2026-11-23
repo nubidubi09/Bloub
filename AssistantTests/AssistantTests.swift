@@ -42,7 +42,7 @@ struct BloubMathTests {
     }
 
     @Test func askSavesTheQuestionAndThinks() {
-        let store = ChatStore(file: tempFile())
+        let store = ChatStore(file: tempFile(), asker: fakeClaude(["Hi"]))
         let id = store.newChat()
         store.ask("What's the weather?", in: id)
         #expect(store.chat(id)?.messages.map(\.text) == ["What's the weather?"])
@@ -51,11 +51,11 @@ struct BloubMathTests {
 
     @Test func chatsSurviveARestart() {
         let file = tempFile()
-        let store = ChatStore(file: file)
+        let store = ChatStore(file: file, asker: fakeClaude(["Hi"]))
         let id = store.newChat()
         _ = store.newChat() // an empty chat is never saved
         store.ask("Remember me", in: id)
-        let reopened = ChatStore(file: file)
+        let reopened = ChatStore(file: file, asker: fakeClaude(["Hi"]))
         #expect(reopened.chats.count == 1)
         #expect(reopened.chats.first?.messages.first?.text == "Remember me")
     }
@@ -69,9 +69,9 @@ struct BloubMathTests {
 }
 
 @MainActor struct ChatToolsTests {
-    private func store(thinkSeconds: Double = 2) -> ChatStore {
+    private func store() -> ChatStore {
         ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "chats-\(UUID().uuidString).json"),
-                  thinkSeconds: thinkSeconds)
+                  asker: fakeClaude(["Hi"]))
     }
 
     @Test func pinnedChatsShowOnlyUnderPinned() {
@@ -116,11 +116,11 @@ struct BloubMathTests {
     }
 
     @Test func answersYouAreNotLookingAtAreUnread() async throws {
-        let s = store(thinkSeconds: 0.05)
+        let s = store()
         let id = s.newChat()
         s.appFocused = false // for example, you asked in the notch
         s.ask("Hello", in: id)
-        try await Task.sleep(for: .milliseconds(300))
+        await finished(s, id)
         #expect(s.chat(id)?.unread == true)
         s.selected = id // opening the chat reads it
         #expect(s.chat(id)?.unread == false)
@@ -130,7 +130,7 @@ struct BloubMathTests {
         let file = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "a1-\(UUID().uuidString).json")
         let old = #"[{"id":"\#(UUID().uuidString)","messages":[{"id":"\#(UUID().uuidString)","role":"user","text":"Old chat","date":0}],"created":0,"updated":0}]"#
         try Data(old.utf8).write(to: file)
-        let s = ChatStore(file: file)
+        let s = ChatStore(file: file, asker: fakeClaude(["Hi"]))
         #expect(s.chats.count == 1)
         #expect(s.chats.first?.title == "Old chat")
         #expect(s.chats.first?.pinned == false)
@@ -144,5 +144,74 @@ struct BloubMathTests {
         #expect(Keychain.read(account: account) == "sk-test-123")
         Keychain.save("", account: account) // empty removes it
         #expect(Keychain.read(account: account) == nil)
+    }
+}
+
+/// Stands in for Claude in tests: sends these pieces of text, then token counts. No key, no cost.
+@MainActor func fakeClaude(_ pieces: [String], declined: String? = nil) -> ChatStore.Asker {
+    { _, _, _, _ in
+        AsyncThrowingStream { go in
+            go.yield(.usage(input: 1000, output: 0))
+            for piece in pieces { go.yield(.text(piece)) }
+            if let declined { go.yield(.declined(declined)) }
+            go.yield(.usage(input: -1, output: 500))
+            go.finish()
+        }
+    }
+}
+
+@MainActor struct ClaudeTests {
+    private func store(_ asker: @escaping ChatStore.Asker) -> ChatStore {
+        ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "c-\(UUID().uuidString).json"), asker: asker)
+    }
+
+    @Test func answersStreamInAndCostIsCounted() async throws {
+        let s = store(fakeClaude(["Hello", " there"]))
+        let id = s.newChat()
+        s.ask("Hi", in: id)
+        await finished(s, id)
+        let answer = try #require(s.chat(id)?.messages.last)
+        #expect(answer.text == "Hello there")
+        #expect(!s.isThinking(id))
+        // Opus 5.5 (the default): 1000 in at $4 and 500 out at $20 per million = $0.014
+        #expect(abs((answer.cost ?? 0) - (1000 * 4 + 500 * 20) / 1_000_000) < 1e-9 || SettingsStore.shared.model != .opus)
+        #expect(s.contextUsed(id) == 1500.0 / 1_000_000)
+    }
+
+    @Test func aRefusalReplacesWhatCameBefore() async throws {
+        let s = store(fakeClaude(["Half an answ"], declined: "Claude can't help with that."))
+        let id = s.newChat()
+        s.ask("Something", in: id)
+        await finished(s, id)
+        let messages = try #require(s.chat(id)?.messages)
+        #expect(messages.map(\.text) == ["Something", "Claude can't help with that."])
+        #expect(messages.last?.notice == true)
+    }
+
+    @Test func errorsBecomeAPlainMessage() async throws {
+        let s = store { _, _, _, _ in AsyncThrowingStream { $0.finish(throwing: Claude.Failure.noKey) } }
+        let id = s.newChat()
+        s.ask("Hi", in: id)
+        await finished(s, id)
+        #expect(s.chat(id)?.messages.last?.text == Claude.Failure.noKey.message)
+    }
+
+    @Test func streamEventsAreReadRight() throws {
+        func parse(_ json: String) throws -> [Claude.Event] { try Claude.parse(data: Data(json.utf8)) }
+        #expect(try parse(#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}"#) == [.text("Hi")])
+        #expect(try parse(#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}"#) == [])
+        #expect(try parse(#"{"type":"message_start","message":{"usage":{"input_tokens":25,"output_tokens":1}}}"#) == [.usage(input: 25, output: 1)])
+        #expect(try parse(#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":15}}"#) == [.usage(input: -1, output: 15)])
+        #expect(try parse(#"{"type":"ping"}"#) == [])
+        #expect(throws: Claude.Failure.busy) { try parse(#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#) }
+        #expect(Claude.failure(status: 401, body: Data()) == .badKey)
+    }
+}
+
+/// Waits until the answer in chat `id` is completely done (its cost is set at the very end), at most 2 seconds.
+@MainActor func finished(_ store: ChatStore, _ id: UUID) async {
+    for _ in 0..<100 {
+        if store.chat(id)?.messages.last?.cost != nil { return }
+        try? await Task.sleep(for: .milliseconds(20))
     }
 }

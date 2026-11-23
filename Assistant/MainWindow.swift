@@ -180,18 +180,16 @@ struct ChatView: View {
                 .focused($typing)
                 .onSubmit(send)
                 .padding(.vertical, 6)
+            if store.contextUsed(store.selected) > 0 {
+                ContextRing(used: store.contextUsed(store.selected))
+                    .padding(.bottom, 7)
+            }
             Button(action: send) { // glows once there is something to send
-                Image(systemName: "arrow.up")
+                Image(systemName: "arrow.up") // the one bright main button, solid like VoiceOS's Update
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(empty ? Color.secondary : .white)
+                    .foregroundStyle(empty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.background))
                     .frame(width: 30, height: 30)
-                    .background {
-                        Circle().fill(empty ? AnyShapeStyle(.quaternary)
-                                            : AnyShapeStyle(LinearGradient(colors: [Color(red: 0.45, green: 0.65, blue: 1), Color(red: 0.62, green: 0.48, blue: 1)],
-                                                                           startPoint: .topLeading, endPoint: .bottomTrailing)))
-                    }
-                    .overlay(Circle().strokeBorder(.white.opacity(empty ? 0 : 0.5), lineWidth: 1))
-                    .shadow(color: Color(red: 0.5, green: 0.5, blue: 1).opacity(empty ? 0 : 0.5), radius: 8)
+                    .background(Circle().fill(empty ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.primary)))
             }
             .buttonStyle(.plain)
             .disabled(empty)
@@ -223,6 +221,11 @@ struct ChatView: View {
 }
 
 struct MessageRow: View {
+    /// "0.4 cents" below a cent, "$0.12" above.
+    static func price(_ dollars: Double) -> String {
+        dollars < 0.01 ? String(format: "%.1f cents", dollars * 100) : String(format: "$%.2f", dollars)
+    }
+
     let message: Message
     let fresh: Bool // the answer that just arrived appears letter by letter; older ones are simply there
 
@@ -238,13 +241,25 @@ struct MessageRow: View {
                     .padding(.vertical, 11)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
+        case .assistant where message.notice == true: // an error or a refusal: quieter, with what to do next
+            Label(message.text, systemImage: "exclamationmark.bubble")
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
         case .assistant:
-            Group {
-                if fresh { AnswerText(text: message.text) } else { Text(message.text) }
+            VStack(alignment: .leading, spacing: 6) {
+                Group {
+                    if fresh { AnswerText(text: message.text) } else { Text(message.text) }
+                }
+                .font(.system(size: 15))
+                .lineSpacing(3)
+                .textSelection(.enabled)
+                if let cost = message.cost {
+                    Text(Self.price(cost))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .help("\(message.inputTokens ?? 0) tokens read, \(message.outputTokens ?? 0) written")
+                }
             }
-            .font(.system(size: 15))
-            .lineSpacing(3)
-            .textSelection(.enabled)
         }
     }
 }
@@ -285,5 +300,24 @@ struct CodeComing: View {
                 .frame(maxWidth: 380)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// How full Claude's memory of this chat is, as a small ring next to the typing row.
+struct ContextRing: View {
+    let used: Double // 0 to 1
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(.quaternary, lineWidth: 2.5)
+            Circle().trim(from: 0, to: max(0.02, min(1, used)))
+                .stroke(LinearGradient(colors: [Color(red: 0.45, green: 0.65, blue: 1), Color(red: 0.62, green: 0.48, blue: 1)],
+                                       startPoint: .top, endPoint: .bottom),
+                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 16, height: 16)
+        .help(String(format: "%.1f%% of Bloub's memory for this chat is used", used * 100))
+        .accessibilityLabel(String(format: "Memory %.0f percent used", used * 100))
     }
 }

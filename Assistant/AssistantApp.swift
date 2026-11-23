@@ -13,7 +13,7 @@ struct AssistantApp: App {
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
 
     var body: some Scene {
-        Settings { SettingsView(settings: .shared) }
+        Settings { SettingsView(settings: .shared, chats: appDelegate.store) }
     }
 }
 
@@ -21,19 +21,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var notch: NotchPanel?
     private var mainWindow: MainWindow?
     private var shortcut: ModifierShortcut?
+    let store: ChatStore = AppDelegate.makeStore() // made before launch, so the Settings scene can show the usage
+
+    private static func makeStore() -> ChatStore {
+        #if DEBUG
+        let testing = CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings"].contains($0) }
+        // Test runs never touch your real chats and never call Claude (that would cost money).
+        let fake: ChatStore.Asker = { _, _, _, _ in
+            AsyncThrowingStream { $0.yield(.text("A test answer.")); $0.finish() }
+        }
+        return testing ? ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-chats.json"), asker: fake)
+                       : ChatStore()
+        #else
+        return ChatStore()
+        #endif
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // macOS hides which keys are held in other apps unless the app may watch keyboard input
         // (System Settings > Privacy & Security > Input Monitoring). The first time, this shows the request.
         let allowed = CGPreflightListenEventAccess() || CGRequestListenEventAccess()
         notchLog.notice("Input Monitoring allowed: \(allowed)")
-        #if DEBUG
-        let testing = CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings"].contains($0) }
-        let store = testing ? ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-chats.json"))
-                            : ChatStore() // test runs never touch your real chats
-        #else
-        let store = ChatStore()
-        #endif
         let mainWindow = MainWindow(store: store)
         self.mainWindow = mainWindow
         let notch = NotchPanel(store: store, onOpenApp: { mainWindow.show(chat: $0) })

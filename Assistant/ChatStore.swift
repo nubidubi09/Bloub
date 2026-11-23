@@ -8,6 +8,10 @@ nonisolated struct Message: Codable, Identifiable, Equatable, Sendable {
     var role: Role
     var text: String
     var date = Date()
+    var notice: Bool?       // an error or a refusal, shown quieter than a real answer
+    var inputTokens: Int?   // what Claude read for this answer: the whole chat so far
+    var outputTokens: Int?
+    var cost: Double?       // dollars
 }
 
 /// A chat: its messages, newest last. Its title is your own name for it, or else the first question.
@@ -62,7 +66,17 @@ private nonisolated struct Saved: Codable {
 
 /// Every chat, from the notch and the app, saved on this Mac. Both the notch and the app window use this one store.
 @Observable final class ChatStore {
-    static let answer = "Hey, not linked yet" // until the AI is connected in A4
+    /// Bloub's personality, from Ben's idea: honest, says when you are wrong, matches your mood, short in the notch.
+    static func personality(inNotch: Bool) -> String {
+        """
+        You are Bloub, a small cloud-shaped AI assistant that lives in the notch of the user's Mac and in its app. \
+        Be honest and direct: if the user is wrong, say so kindly and explain why. Match your tone to the user's mood. \
+        Never claim to have done something you didn't do. You cannot yet act on the computer, send messages or see the \
+        screen; say so if asked. \
+        \(inNotch ? "You are answering in the notch: reply in one to three short sentences, no lists or headings."
+                  : "You are answering in the app window: be as long as the question needs, use short paragraphs.")
+        """
+    }
 
     private(set) var chats: [Chat] = []
     private(set) var sections: [ChatSection] = []
@@ -74,12 +88,14 @@ private nonisolated struct Saved: Codable {
     var appFocused = false              // the app window is in front; answers that arrive otherwise count as unread
     private(set) var freshAnswer: UUID? // the answer that just arrived, so only it appears letter by letter
     private let file: URL
-    private let thinkSeconds: Double    // a pretend think until the AI is connected
+    /// How an answer is fetched; tests pass a fake one.
+    typealias Asker = (_ model: AIModel, _ system: String, _ turns: [Claude.Turn], _ key: String) -> AsyncThrowingStream<Claude.Event, Error>
+    private let asker: Asker
 
-    /// `file` is where the chats are kept and `thinkSeconds` how long the pretend think takes; tests pass their own.
-    init(file: URL = ChatStore.defaultFile, thinkSeconds: Double = 2) {
+    /// `file` is where the chats are kept and `asker` how answers are fetched; tests pass their own.
+    init(file: URL = ChatStore.defaultFile, asker: @escaping Asker = Claude.stream) {
         self.file = file
-        self.thinkSeconds = thinkSeconds
+        self.asker = asker
         guard let data = try? Data(contentsOf: file) else { return }
         if let saved = try? JSONDecoder().decode(Saved.self, from: data) {
             chats = saved.chats
@@ -110,20 +126,70 @@ private nonisolated struct Saved: Codable {
         return chat.id
     }
 
-    /// Adds your question, then the answer after a short think. An answer you are not looking at counts as unread.
-    func ask(_ question: String, in id: UUID) {
+    /// Adds your question and asks Claude, with the whole chat so far. Bloub thinks until the first words arrive;
+    /// then the answer streams in. An answer you are not looking at counts as unread.
+    func ask(_ question: String, in id: UUID, fromNotch: Bool = false) {
         append(Message(role: .user, text: question), to: id)
         thinking.insert(id)
-        DispatchQueue.main.asyncAfter(deadline: .now() + thinkSeconds) { [weak self] in
-            guard let self else { return }
-            let answer = Message(role: .assistant, text: Self.answer)
+        let settings = SettingsStore.shared
+        let turns = (chat(id)?.messages ?? []).filter { $0.notice != true }.map { Claude.Turn(role: $0.role.rawValue, content: $0.text) }
+        let model = settings.model
+        let events = asker(model, Self.personality(inNotch: fromNotch), turns, settings.key)
+        Task { await receive(events, into: id, model: model) }
+    }
+
+    private func receive(_ events: AsyncThrowingStream<Claude.Event, Error>, into id: UUID, model: AIModel) async {
+        var answer: UUID?
+        var input = 0, output = 0
+        func say(_ text: String, notice: Bool = false) {
+            let message = Message(role: .assistant, text: text, notice: notice ? true : nil)
             withAnimation(.spring(duration: 0.5, bounce: 0.2)) {
-                self.thinking.remove(id)
-                self.append(answer, to: id)
-                self.freshAnswer = answer.id
-                if !(self.appFocused && self.selected == id) { self.setUnread(id, true) }
+                thinking.remove(id)
+                append(message, to: id)
+                freshAnswer = message.id
             }
+            answer = message.id
         }
+        do {
+            for try await event in events {
+                switch event {
+                case .text(let piece):
+                    if let answer { update(id) { chat in
+                        if let i = chat.messages.firstIndex(where: { $0.id == answer }) { chat.messages[i].text += piece }
+                    } } else { say(piece) }
+                case .usage(let i, let o):
+                    if i >= 0 { input = i }
+                    output = o
+                case .declined(let why): // throw away what came before; say why instead
+                    if let answer { update(id) { $0.messages.removeAll { $0.id == answer } } }
+                    answer = nil
+                    say(why, notice: true)
+                }
+            }
+        } catch {
+            say((error as? Claude.Failure ?? .network).message, notice: true)
+        }
+        if answer == nil { say("Claude sent an empty answer. Try again.", notice: true) }
+        let cost = Double(input) * model.price.input / 1_000_000 + Double(output) * model.price.output / 1_000_000
+        update(id) { chat in
+            guard let i = chat.messages.firstIndex(where: { $0.id == answer }) else { return }
+            chat.messages[i].inputTokens = input
+            chat.messages[i].outputTokens = output
+            chat.messages[i].cost = cost
+        }
+        withAnimation(.spring(duration: 0.4)) { _ = thinking.remove(id) }
+        if !(appFocused && selected == id) { setUnread(id, true) }
+    }
+
+    /// How full Claude's memory of this chat is: what it read for the last answer, out of 1 million tokens.
+    func contextUsed(_ id: UUID?) -> Double {
+        let last = chat(id)?.messages.last { $0.inputTokens != nil }
+        return Double((last?.inputTokens ?? 0) + (last?.outputTokens ?? 0)) / 1_000_000
+    }
+
+    /// Dollars spent since `start`, across all chats.
+    func spent(since start: Date) -> Double {
+        chats.flatMap(\.messages).filter { $0.date >= start }.compactMap(\.cost).reduce(0, +)
     }
 
     func togglePin(_ id: UUID) { update(id) { $0.pinned.toggle() } }

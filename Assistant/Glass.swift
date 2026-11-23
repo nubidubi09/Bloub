@@ -111,9 +111,10 @@ struct GlassLight: View {
     }
 }
 
-/// The window's backdrop, drawn in window points so every piece of it lines up: soft colour clouds and fine lines.
+/// The window's backdrop, drawn in window points so every piece of it lines up: soft colour clouds, and fine lines
+/// only where `lines` is on (inside the glass, so the bending shows; the window itself stays calm).
 enum BackdropPattern {
-    static func draw(_ ctx: inout GraphicsContext, region: CGRect, dark: Bool) {
+    static func draw(_ ctx: inout GraphicsContext, region: CGRect, dark: Bool, lines showLines: Bool) {
         ctx.translateBy(x: -region.minX, y: -region.minY)
         ctx.fill(Path(region), with: .color(Color(nsColor: .windowBackgroundColor)))
         let clouds: [(CGPoint, Color, CGFloat)] = [
@@ -126,6 +127,7 @@ enum BackdropPattern {
                      with: .radialGradient(Gradient(colors: [color.opacity(dark ? 0.16 : 0.22), .clear]),
                                            center: center, startRadius: 0, endRadius: radius))
         }
+        guard showLines else { return }
         // Fine diagonal lines: the glass bends them, which is what makes it read as glass.
         var lines = Path()
         let step: CGFloat = 18
@@ -146,7 +148,7 @@ struct Backdrop: View {
     var body: some View {
         GeometryReader { geo in
             let region = geo.frame(in: .global)
-            Canvas { ctx, _ in BackdropPattern.draw(&ctx, region: region, dark: scheme == .dark) }
+            Canvas { ctx, _ in BackdropPattern.draw(&ctx, region: region, dark: scheme == .dark, lines: false) }
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -163,7 +165,7 @@ struct LensedBackdrop: View {
     var body: some View {
         let size = CGSize(width: frame.width + 2 * pad, height: frame.height + 2 * pad)
         let region = CGRect(x: frame.minX - pad, y: frame.minY - pad, width: size.width, height: size.height)
-        Canvas { ctx, _ in BackdropPattern.draw(&ctx, region: region, dark: dark) }
+        Canvas { ctx, _ in BackdropPattern.draw(&ctx, region: region, dark: dark, lines: true) }
             .frame(width: size.width, height: size.height)
             .layerEffect(ShaderLibrary.haloLens(.float2(size), .float(1)), maxSampleOffset: CGSize(width: pad, height: pad))
             .blur(radius: 0.5)
@@ -171,30 +173,6 @@ struct LensedBackdrop: View {
             .brightness(0.04)
             .offset(x: -pad, y: -pad)
             .allowsHitTesting(false)
-    }
-}
-
-/// A glass capsule button. It glows under the pointer and dips a little when pressed.
-struct HaloButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HaloButton(configuration: configuration)
-    }
-
-    private struct HaloButton: View {
-        let configuration: ButtonStyleConfiguration
-        @State private var hovering = false
-
-        var body: some View {
-            configuration.label
-                .font(.system(size: 13, weight: .medium))
-                .padding(.horizontal, 14)
-                .frame(height: 34)
-                .haloGlass(in: Capsule(), glow: hovering)
-                .scaleEffect(configuration.isPressed ? 0.96 : 1)
-                .animation(.spring(duration: 0.25, bounce: 0.3), value: configuration.isPressed)
-                .animation(.spring(duration: 0.3), value: hovering)
-                .onHover { hovering = $0 }
-        }
     }
 }
 
@@ -249,7 +227,7 @@ struct GlassPicker<Value: Hashable>: View {
     }
 }
 
-/// A glass text field. `secret` hides what you type, for keys.
+/// A solid text field. `secret` hides what you type, for keys.
 struct GlassField: View {
     let title: String
     @Binding var text: String
@@ -263,7 +241,7 @@ struct GlassField: View {
         .font(.system(size: 13))
         .padding(.horizontal, 14)
         .frame(height: 34)
-        .haloGlass(in: Capsule())
+        .solidField()
     }
 }
 
@@ -300,5 +278,56 @@ struct GlassMenuRow: ButtonStyle {
                 .onHover { hovering = $0 }
                 .animation(.spring(duration: 0.2), value: hovering)
         }
+    }
+}
+
+// ---- Solid surfaces (like VoiceOS): everything that does not float above the content.
+
+/// A calm, solid button. `prominent` is the one bright main button of a view (solid white in dark, black in light).
+struct SolidButtonStyle: ButtonStyle {
+    var prominent = false
+    var destructive = false // red, for the one button that deletes
+
+    func makeBody(configuration: Configuration) -> some View {
+        SolidButton(configuration: configuration, prominent: prominent, destructive: destructive)
+    }
+
+    private struct SolidButton: View {
+        let configuration: ButtonStyleConfiguration
+        let prominent: Bool
+        let destructive: Bool
+        @State private var hovering = false
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 13, weight: prominent ? .semibold : .medium))
+                .foregroundStyle(destructive ? AnyShapeStyle(.white) : prominent ? AnyShapeStyle(.background) : AnyShapeStyle(.primary))
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .background(Capsule().fill(destructive ? AnyShapeStyle(Color.red) : prominent ? AnyShapeStyle(.primary)
+                                                       : AnyShapeStyle(.primary.opacity(hovering ? 0.11 : 0.07))))
+                .overlay(Capsule().strokeBorder(.primary.opacity(prominent ? 0 : 0.08), lineWidth: 1))
+                .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .animation(.spring(duration: 0.2), value: configuration.isPressed)
+                .animation(.spring(duration: 0.2), value: hovering)
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+extension View {
+    /// A solid card with a thin rim, like VoiceOS's mode boxes.
+    func solidCard(padding: CGFloat = 16) -> some View {
+        self.padding(padding)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.primary.opacity(0.045)))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.primary.opacity(0.08), lineWidth: 1))
+    }
+
+    /// A solid field background (search, name, key).
+    func solidField() -> some View {
+        self.background(Capsule().fill(.primary.opacity(0.06)))
+            .overlay(Capsule().strokeBorder(.primary.opacity(0.08), lineWidth: 1))
     }
 }

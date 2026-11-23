@@ -151,11 +151,11 @@ struct GlassDialog: View {
                 Spacer()
                 Button("Cancel") { overlays.close() }
                     .keyboardShortcut(.cancelAction)
+                    .buttonStyle(SolidButtonStyle())
                 Button(confirmTitle, action: confirm)
                     .keyboardShortcut(.defaultAction)
-                    .foregroundStyle(isDelete ? Color.red : .primary)
+                    .buttonStyle(SolidButtonStyle(prominent: true, destructive: isDelete))
             }
-            .buttonStyle(HaloButtonStyle())
         }
         .padding(20)
         .glassCard()

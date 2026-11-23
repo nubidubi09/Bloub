@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The models you can choose. Prices are Anthropic's, per million tokens, input / output (checked 12 Nov 2026).
-enum AIModel: String, CaseIterable, Codable {
+nonisolated enum AIModel: String, CaseIterable, Codable {
     case opus = "claude-opus-5-5", sonnet = "claude-sonnet-5-5", haiku = "claude-haiku-5-5"
 
     var name: String {
@@ -12,6 +12,15 @@ enum AIModel: String, CaseIterable, Codable {
         case .opus: "Opus 5.5"
         case .sonnet: "Sonnet 5.5"
         case .haiku: "Haiku 5.5"
+        }
+    }
+
+    /// Dollars per million tokens: (input, output).
+    var price: (input: Double, output: Double) {
+        switch self {
+        case .opus: (4, 20)
+        case .sonnet: (2, 10)
+        case .haiku: (0.10, 0.50)
         }
     }
 
@@ -140,6 +149,7 @@ struct Avatar: View {
 /// Settings, in glass. Opens with Cmd+, or from your profile at the bottom left.
 struct SettingsView: View {
     @Bindable var settings: SettingsStore
+    let chats: ChatStore
 
     var body: some View {
         ScrollView {
@@ -155,7 +165,7 @@ struct SettingsView: View {
                                     Button("Remove") { settings.removePicture() }
                                 }
                             }
-                            .buttonStyle(HaloButtonStyle())
+                            .buttonStyle(SolidButtonStyle())
                         }
                     }
                     if settings.picture == nil {
@@ -182,6 +192,15 @@ struct SettingsView: View {
                     GlassPicker(selection: $settings.model, options: AIModel.allCases.map { ($0, $0.name) })
                     Text(settings.model.about).font(.system(size: 12)).foregroundStyle(.secondary)
                 }
+                group("Usage") {
+                    let calendar = Calendar.current
+                    HStack(spacing: 24) {
+                        usage("Today", chats.spent(since: calendar.startOfDay(for: .now)))
+                        usage("This month", chats.spent(since: calendar.dateInterval(of: .month, for: .now)?.start ?? .now))
+                    }
+                    Text("What your questions cost on the Claude account behind your key, counted on this Mac.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                }
                 group("Code mode") {
                     GlassPicker(selection: $settings.approval, options: ApprovalMode.allCases.map { ($0, $0.name) })
                     Text(settings.approval.about + " Anything permanent always needs your OK.")
@@ -203,15 +222,24 @@ struct SettingsView: View {
         .background(Backdrop())
     }
 
+    private func usage(_ title: String, _ dollars: Double) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(String(format: "$%.2f", dollars)).font(.system(size: 20, weight: .semibold)).monospacedDigit()
+        }
+    }
+
     private func group<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.system(size: 15, weight: .semibold))
             content()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .solidCard()
     }
 }
 
-/// A key on the keyboard, in glass.
+/// A key on the keyboard, solid like VoiceOS's.
 struct KeyCap: View {
     let label: String
     init(_ label: String) { self.label = label }
@@ -221,7 +249,7 @@ struct KeyCap: View {
             .font(.system(size: 12, weight: .semibold))
             .padding(.horizontal, 10)
             .frame(height: 26)
-            .haloGlass(in: Capsule())
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(0.1)))
     }
 }
 
