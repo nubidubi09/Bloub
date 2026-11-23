@@ -10,7 +10,7 @@ import os
 
 /// Tests and the debug launch switches never touch your key or ask for permissions.
 nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutChat"].contains($0) }
+    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutChat", "-layoutSettings"].contains($0) }
 
 @main
 struct AssistantApp: App {
@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = SettingsStore.shared.appearance.look // light, dark, or like the Mac
         // Only one Bloub: a second copy (started twice, or another build) hands over to the older one and quits.
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
         if !isTestRun, let older = others.first(where: { $0.processIdentifier < getpid() }) { // tests run beside yours
@@ -79,6 +80,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mainWindow.demoNewSession()
             mainWindow.show()
             mainWindow.checkLayout(fullScreen: false, name: "codenew")
+        }
+        if CommandLine.arguments.contains("-light") { NSApp.appearance = NSAppearance(named: .aqua) } // self-test in light mode
+        if CommandLine.arguments.contains("-layoutSettings") {
+            showSettings()
+            mainWindow.checkLayout(fullScreen: false, name: "settings")
         }
         if CommandLine.arguments.contains("-layoutChat") { // a chat with a question and an answer
             let id = store.newChat()

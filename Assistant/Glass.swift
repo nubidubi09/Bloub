@@ -81,18 +81,19 @@ struct GlassRipple {
 }
 
 /// HALO's water light over the glass (haloLight in HaloLens.metal). The cursor's bump eases in and out over about
-/// 0.15 s, as in HALO. With Reduce Motion the gentle wave stops; the light still follows the cursor.
+/// 0.15 s, as in HALO. No idle wave: the light only moves while you point at the glass or a ripple runs.
 struct GlassLight: View {
     let cornerRadius: CGFloat?
     let hovering: Bool
     let cursor: CGPoint
     let hoverChanged: Date
     let ripples: [GlassRipple]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var still = true // nothing to animate: no pointer on it, light faded, no ripple running
 
     var body: some View {
         GeometryReader { geo in
-            TimelineView(.animation) { timeline in
+            // The light only moves while you point at the glass or a ripple runs; otherwise it rests (calmer, less battery).
+            TimelineView(.animation(paused: still)) { timeline in
                 let now = timeline.date
                 let since = now.timeIntervalSince(hoverChanged)
                 let strength = hovering ? min(1, since * 7) : max(0, 1 - since * 7)
@@ -104,10 +105,16 @@ struct GlassLight: View {
                     .float3(Float(cursor.x), Float(cursor.y), Float(strength)),
                     .float(Float(now.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000))),
                     .floatArray(waves.isEmpty ? [0, 0, 0, 0] : waves),
-                    .float(reduceMotion ? 0 : 1)))
+                    .float(0))) // the idle wave is off: the glass is calm until you point at it
             }
         }
         .allowsHitTesting(false)
+        .task(id: "\(hovering)-\(ripples.count)") {
+            still = false
+            if hovering { return }
+            try? await Task.sleep(for: .seconds(ripples.isEmpty ? 0.3 : 2.5)) // let the light fade and the ripple finish
+            if !Task.isCancelled { still = true }
+        }
     }
 }
 
@@ -294,10 +301,10 @@ struct SolidButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .font(.system(size: 15, weight: prominent ? .semibold : .medium))
-                .foregroundStyle(destructive ? AnyShapeStyle(.white) : prominent ? AnyShapeStyle(.background) : AnyShapeStyle(.primary))
+                .foregroundStyle(destructive || prominent ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
                 .padding(.horizontal, 14)
                 .frame(height: 38)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(destructive ? AnyShapeStyle(Color.red) : prominent ? AnyShapeStyle(.primary)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(destructive ? AnyShapeStyle(Color.red) : prominent ? AnyShapeStyle(bloubAccent)
                                                        : AnyShapeStyle(.primary.opacity(hovering ? 0.11 : 0.07))))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(prominent ? 0 : 0.08), lineWidth: 1))
                 .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
@@ -332,3 +339,9 @@ struct SidebarFill: View {
         (scheme == .dark ? Color(white: 0.095) : Color(white: 0.94)).opacity(0.97).ignoresSafeArea()
     }
 }
+
+/// Bloub's colours, the app's one accent: selection, the main buttons, the send arrow (focus rings follow the
+/// AccentColor asset, the same blue). Dark enough that white text on it stays readable (about 5:1).
+let bloubTint = Color(red: 0.36, green: 0.42, blue: 0.95)
+let bloubAccent = LinearGradient(colors: [Color(red: 0.27, green: 0.40, blue: 0.91), Color(red: 0.42, green: 0.29, blue: 0.88)],
+                                 startPoint: .topLeading, endPoint: .bottomTrailing)

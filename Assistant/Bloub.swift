@@ -23,7 +23,8 @@ struct Bloub: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation) { timeline in
+        // With Reduce Motion he holds still and only his eyes follow you, a few times a second.
+        TimelineView(.animation(minimumInterval: reduceMotion ? 0.2 : nil)) { timeline in
             let typingCaret = timeline.date.timeIntervalSince(typedAt) < 2.5 ? caret : nil
             let f = engine.frame(at: timeline.date, center: center, caret: typingCaret, maxTravel: maxTravel, still: reduceMotion)
             Canvas { ctx, size in

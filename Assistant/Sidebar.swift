@@ -86,11 +86,11 @@ struct Sidebar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                if dots { MoreButton(overlays: overlays, target: .chat(chat.id)) }
+                MoreButton(overlays: overlays, target: .chat(chat.id), visible: dots) // always there, so Tab reaches it
             }
             .listRowBackground( // our own calm highlight instead of Apple's selection colour
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(.primary.opacity(selected ? 0.1 : 0))
+                    .fill(bloubTint.opacity(selected ? 0.22 : 0))
                     .padding(.horizontal, 8)
             )
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -113,17 +113,21 @@ struct Sidebar: View {
 struct MoreButton: View {
     let overlays: Overlays
     let target: Overlays.Target
+    var visible = true
     @State private var frame = CGRect.zero // in window points, top left, like the right-click
+    @FocusState private var focused: Bool
 
     var body: some View {
         Button { overlays.open(target, at: CGPoint(x: frame.minX, y: frame.maxY + 4)) } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.secondary)
-                .frame(width: 22, height: 22)
+                .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focused($focused)
+        .opacity(visible || focused ? 1 : 0) // shows on hover, or when the keyboard lands on it
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         .help("More")
         .accessibilityLabel("More")
@@ -134,16 +138,20 @@ struct MoreButton: View {
 struct SearchField: View {
     @Binding var text: String
     var prompt = "Search chats"
+    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
             TextField(prompt, text: $text)
+                .focused($focused)
                 .textFieldStyle(.plain)
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill")
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
@@ -153,6 +161,9 @@ struct SearchField: View {
         .font(.system(size: 15))
         .padding(.horizontal, 12)
         .frame(height: 32)
+        .background { // ⌘F jumps here
+            Button("Search") { focused = true }.keyboardShortcut("f", modifiers: .command).opacity(0).accessibilityHidden(true)
+        }
         .solidField()
     }
 }

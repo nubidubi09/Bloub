@@ -61,7 +61,7 @@ struct FloatingBloub: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation) { timeline in
+        TimelineView(.animation(minimumInterval: reduceMotion ? 0.2 : nil)) { timeline in // Reduce Motion: he stays home
             let now = timeline.date.timeIntervalSinceReferenceDate
             if let row = WindowProbe.frame("home") {
                 let home = CGPoint(x: row.minX - 22, y: row.minY + 13)

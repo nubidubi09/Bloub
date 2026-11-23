@@ -105,7 +105,7 @@ struct SessionSidebar: View {
                         }
                         .buttonStyle(.plain)
                         .listRowBackground(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(.primary.opacity(selected ? 0.1 : 0)).padding(.horizontal, 8))
+                            .fill(bloubTint.opacity(selected ? 0.22 : 0)).padding(.horizontal, 8))
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
@@ -338,9 +338,9 @@ struct SendButton: View {
         Button(action: action) {
             Image(systemName: "arrow.up")
                 .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(empty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.background))
+                .foregroundStyle(empty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white))
                 .frame(width: 30, height: 30)
-                .background(Circle().fill(empty ? AnyShapeStyle(Color(nsColor: .controlColor)) : AnyShapeStyle(.primary)))
+                .background(Circle().fill(empty ? AnyShapeStyle(Color(nsColor: .controlColor)) : AnyShapeStyle(bloubAccent)))
                 .overlay(Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
         }
@@ -367,7 +367,7 @@ private struct CodeBar: View {
             Spacer(minLength: 8)
             Group {
                 ChipMenu(title: model.name, options: AIModel.allCases.map { ($0, $0.name) }, pick: pickModel)
-                Text("High").foregroundStyle(.tertiary) // Code mode thinks harder than chat
+                Text("High").foregroundStyle(.secondary) // Code mode thinks harder than chat
                 ChipMenu(title: mode.name, options: ApprovalMode.allCases.map { ($0, $0.name) }, pick: pickMode)
                 ContextRing(used: used)
             }
@@ -388,6 +388,7 @@ struct ChipMenu<Value: Hashable>: View {
     let options: [(Value, String)]
     let pick: (Value) -> Void
     @State private var open = false
+    @FocusState private var chosen: Int? // the option the keyboard is on
 
     var body: some View {
         Button { withAnimation(.spring(duration: 0.25)) { open.toggle() } } label: {
@@ -401,12 +402,18 @@ struct ChipMenu<Value: Hashable>: View {
         .overlay(alignment: .bottomTrailing) {
             if open {
                 VStack(alignment: .leading, spacing: 1) {
-                    ForEach(options, id: \.0) { value, name in
-                        Button(name) {
-                            pick(value)
+                    ForEach(options.indices, id: \.self) { i in
+                        Button(options[i].1) {
+                            pick(options[i].0)
                             withAnimation(.spring(duration: 0.25)) { open = false }
                         }
+                        .focused($chosen, equals: i)
                     }
+                }
+                .onAppear { chosen = 0 } // the keyboard lands in the list: arrows move, Return picks
+                .onMoveCommand { direction in
+                    let step = direction == .down ? 1 : direction == .up ? -1 : 0
+                    chosen = ((chosen ?? 0) + step + options.count) % options.count
                 }
                 .buttonStyle(GlassMenuRow())
                 .padding(6)
@@ -438,7 +445,7 @@ private struct EnvironmentPanel: View {
                 }
                 .help("Show in Finder")
                 Button { terminalOpen.toggle() } label: {
-                    HStack { Label("Terminal", systemImage: "terminal"); Spacer(); Text(terminalOpen ? "open" : "closed").foregroundStyle(.tertiary) }
+                    HStack { Label("Terminal", systemImage: "terminal"); Spacer(); Text(terminalOpen ? "open" : "closed").foregroundStyle(.secondary) }
                 }
                 Divider()
                 Button { withAnimation(.spring(duration: 0.3)) { contextOpen.toggle() } } label: {
@@ -452,12 +459,12 @@ private struct EnvironmentPanel: View {
                 }
                 if contextOpen { ContextBreakdown(task: task) }
                 Divider()
-                HStack { Text("Connectors"); Spacer(); Text("later") }.foregroundStyle(.tertiary)
-                HStack { Text("Skills and plugins"); Spacer(); Text("later") }.foregroundStyle(.tertiary)
+                HStack { Text("Connectors"); Spacer(); Text("later") }.foregroundStyle(.secondary)
+                HStack { Text("Skills and plugins"); Spacer(); Text("later") }.foregroundStyle(.secondary)
                 Divider()
                 Text("Outputs").font(.system(size: 15, weight: .semibold))
                 let made = Array(Set(task.changes.map(\.path))).sorted()
-                if made.isEmpty { Text("Nothing yet").foregroundStyle(.tertiary) }
+                if made.isEmpty { Text("Nothing yet").foregroundStyle(.secondary) }
                 ForEach(made, id: \.self) { path in
                     Button { if let url = try? task.workspace.resolve(path) { NSWorkspace.shared.open(url) } } label: {
                         Label(path, systemImage: "doc").lineLimit(1).truncationMode(.middle)
@@ -467,7 +474,7 @@ private struct EnvironmentPanel: View {
                 Divider()
                 Text("Changes").font(.system(size: 15, weight: .semibold))
                 let counts = task.workspace.lines(task.changes)
-                if counts.isEmpty { Text("None yet").foregroundStyle(.tertiary) }
+                if counts.isEmpty { Text("None yet").foregroundStyle(.secondary) }
                 ForEach(counts, id: \.path) { file in
                     HStack {
                         Text(file.path).lineLimit(1).truncationMode(.middle)
@@ -521,7 +528,7 @@ private struct ContextBreakdown: View {
             }
             HStack { Text("Free space"); Spacer(); Text((1_000_000 - parts.map(\.tokens).reduce(0, +)).formatted(.number.notation(.compactName))) }
                 .foregroundStyle(.secondary)
-            Text("Compact session: later").foregroundStyle(.tertiary)
+            Text("Compact session: later").foregroundStyle(.secondary)
         }
         .font(.system(size: 13))
     }
@@ -538,11 +545,11 @@ private struct TerminalColumn: View {
             HStack {
                 Label("Terminal", systemImage: "terminal").font(.system(size: 15, weight: .semibold))
                 Spacer()
-                Button { open = false } label: { Image(systemName: "xmark") }
+                Button { open = false } label: { Image(systemName: "xmark").frame(width: 24, height: 24).contentShape(Rectangle()) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("Close the terminal").accessibilityLabel("Close the terminal")
             }
             Text(terminal.folder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-                .font(.system(size: 13)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
+                .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
             ScrollViewReader { scroller in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
@@ -573,7 +580,8 @@ private struct TerminalColumn: View {
         .font(.system(size: 14, design: .monospaced))
         .padding(12)
         .frame(width: 330)
-        .background(Color.black.opacity(0.28))
+        .background(Color(white: 0.08)) // a terminal stays dark, also in light mode, so its text is readable
+        .environment(\.colorScheme, .dark)
         .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.08)).frame(width: 0.5) }
     }
 }
