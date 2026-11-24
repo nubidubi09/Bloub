@@ -13,6 +13,7 @@ nonisolated struct Message: Codable, Identifiable, Equatable, Sendable {
     var outputTokens: Int?
     var cost: Double?       // dollars
     var screenshots: Int?   // how many pictures of your screen came with this question (not kept: Bloub just saw them)
+    var stopped: Bool?      // you pressed Stop while Bloub wrote this answer: it ends where he was
 }
 
 /// A chat: its messages, newest last. Its title is your own name for it, or else the first question.
@@ -100,6 +101,7 @@ private nonisolated struct Saved: Codable {
     private let asker: Asker
     private let brain: Brain? // Bloub's memory of you; nil in tests that don't need it
     private var answering: [UUID: Task<Void, Never>] = [:] // so deleting a chat stops its answer (and its cost)
+    private var stopping: Set<UUID> = [] // chats whose answer you stopped: what came so far stays
 
     /// `file` is where the chats are kept and `asker` how answers are fetched; tests pass their own.
     init(file: URL = ChatStore.defaultFile, asker: @escaping Asker = Claude.stream, brain: Brain? = .shared) {
@@ -127,6 +129,8 @@ private nonisolated struct Saved: Codable {
 
     var selectedChat: Chat? { chats.first { $0.id == selected } }
     func chat(_ id: UUID?) -> Chat? { chats.first { $0.id == id } }
+    /// Bloub is thinking about or still writing an answer in this chat.
+    func isBusy(_ id: UUID?) -> Bool { id.map { thinking.contains($0) || answering[$0] != nil } ?? false }
     /// Your latest chats with something in them, newest first, for the home screen.
     func recentChats(_ count: Int) -> [Chat] { Array(saved.prefix(count)) }
     func isThinking(_ id: UUID?) -> Bool { id.map(thinking.contains) ?? false }
@@ -142,6 +146,38 @@ private nonisolated struct Saved: Codable {
     /// then the answer streams in. An answer you are not looking at counts as unread.
     func ask(_ question: String, in id: UUID, fromNotch: Bool = false, images: [Data] = []) {
         append(Message(role: .user, text: question, screenshots: images.isEmpty ? nil : images.count), to: id)
+        answer(id, question: question, fromNotch: fromNotch, images: images)
+    }
+
+    /// Stops the answer Bloub is writing in this chat. What he wrote so far stays, marked as stopped, and you pay
+    /// only for that part: cancelling ends the stream, which cancels the request to Claude.
+    func stop(_ id: UUID) {
+        guard thinking.contains(id) || answering[id] != nil else { return }
+        stopping.insert(id)
+        answering[id]?.cancel()
+    }
+
+    /// Asks your last question again: Bloub's answer to it is replaced by a new one.
+    func regenerate(_ id: UUID) {
+        guard !thinking.contains(id), answering[id] == nil, let chat = chat(id),
+              let last = chat.messages.lastIndex(where: { $0.role == .user }) else { return }
+        let question = chat.messages[last].text
+        update(id) { $0.messages.removeSubrange((last + 1)...) }
+        answer(id, question: question)
+    }
+
+    /// Takes back your last question and Bloub's answer to it, so you can change the question and ask again.
+    /// Returns the question, for the typing box.
+    func takeBack(_ id: UUID) -> String? {
+        guard !thinking.contains(id), answering[id] == nil, let chat = chat(id),
+              let last = chat.messages.lastIndex(where: { $0.role == .user }) else { return nil }
+        let question = chat.messages[last].text
+        update(id) { $0.messages.removeSubrange(last...) }
+        return question
+    }
+
+    /// Gets Bloub's answer to the chat as it is now, the last message being your question.
+    private func answer(_ id: UUID, question: String, fromNotch: Bool = false, images: [Data] = []) {
         thinking.insert(id)
         let settings = SettingsStore.shared
         var turns = (chat(id)?.messages ?? []).filter { $0.notice != true }.map { message in
@@ -151,11 +187,12 @@ private nonisolated struct Saved: Codable {
         if !images.isEmpty { turns[turns.count - 1] = Claude.Turn(role: "user", content: question, images: images) } // only now
         let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch)
         func start(_ memory: String) { // then he learns from the answer, quietly, after it arrived
+            if stopping.remove(id) != nil { thinking.remove(id); return } // stopped while his memory was being read
             let events = asker(model, system + memory, turns, key)
             answering[id] = Task {
                 await receive(events, into: id, model: model)
                 answering[id] = nil
-                if let reply = chat(id)?.messages.last, reply.role == .assistant, reply.notice != true {
+                if let reply = chat(id)?.messages.last, reply.role == .assistant, reply.notice != true, reply.stopped != true {
                     await brain?.learn(question: question, answer: reply.text)
                 }
             }
@@ -196,15 +233,20 @@ private nonisolated struct Saved: Codable {
                 }
             }
         } catch {
-            say((error as? Claude.Failure ?? .network).message, notice: true)
+            if !stopping.contains(id) { say((error as? Claude.Failure ?? .network).message, notice: true) }
         }
-        if answer == nil { say("Claude sent an empty answer. Try again.", notice: true) }
+        let stopped = stopping.remove(id) != nil
+        if answer == nil && !stopped { say("Claude sent an empty answer. Try again.", notice: true) }
+        if stopped, let answer, output == 0 { // stopped before Claude said how much he wrote: about 4 letters a token
+            output = (chat(id)?.messages.first { $0.id == answer }?.text.count ?? 0) / 4
+        }
         let cost = Double(input) * model.price.input / 1_000_000 + Double(output) * model.price.output / 1_000_000
         update(id) { chat in
             guard let i = chat.messages.firstIndex(where: { $0.id == answer }) else { return }
             chat.messages[i].inputTokens = input
             chat.messages[i].outputTokens = output
             chat.messages[i].cost = cost
+            if stopped { chat.messages[i].stopped = true }
         }
         withAnimation(.spring(duration: 0.4)) { _ = thinking.remove(id) }
         if !(appFocused && selected == id) { setUnread(id, true) }

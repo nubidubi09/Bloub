@@ -303,7 +303,7 @@ private struct SessionView: View {
             }
         case .bloub(let said):
             Group { // a new answer types itself out, like in Chat
-                if let seen, !seen.contains(entry.id) { TypingText(text: said) } else { Text(said) }
+                AnswerView(text: said, typing: seen.map { !$0.contains(entry.id) } ?? false)
             }
             .font(.system(size: 17)).lineSpacing(3).textSelection(.enabled)
         case .notice(let said):
@@ -323,6 +323,7 @@ struct TypingRow: View {
     let prompt: String
     var busy = false
     let send: () -> Void
+    var stop: (() -> Void)? = nil // while busy, Stop takes the send button's place
     @FocusState private var typing: Bool
 
     var body: some View {
@@ -335,7 +336,7 @@ struct TypingRow: View {
                 .focused($typing)
                 .onSubmit { if !empty { send() } }
                 .padding(.vertical, 6)
-            SendButton(empty: empty, action: send)
+            if busy, let stop { StopButton(action: stop) } else { SendButton(empty: empty, action: send) }
         }
         .background(WindowProbe(name: "input")) // floating Bloub watches you type here
         .onChange(of: text) { FloatingBloub.lastTyped = .now }

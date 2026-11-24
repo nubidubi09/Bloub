@@ -90,7 +90,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func checkLayout(fullScreen: Bool, name: String? = nil) {
         guard let w = window else { return }
         if fullScreen { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { w.toggleFullScreen(nil) } }
-        let wait = name == "codenew" ? 3.2 : fullScreen ? 4 : 1.5 // codenew: Bloub has peeked up by then
+        let wait = name == "codenew" ? 3.2 : fullScreen ? 4 : CommandLine.arguments.contains("-richAnswer") ? 6 : 1.5 // codenew: Bloub has peeked up; rich: typed out
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [place] in
             let name = name ?? (fullScreen ? "full" : "window")
             let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
@@ -479,7 +479,13 @@ struct ChatView: View {
                         LazyVStack(alignment: .leading, spacing: 22) {
                             let home = store.isThinking(chat.id) ? nil : chat.messages.last { $0.role == .assistant }?.id
                             ForEach(chat.messages) { message in
-                                MessageRow(message: message, fresh: message.id == store.freshAnswer, home: message.id == home)
+                                let busy = store.isBusy(chat.id)
+                                let last = message.id == chat.messages.last?.id
+                                let lastQuestion = message.id == chat.messages.last { $0.role == .user }?.id
+                                MessageRow(message: message, fresh: message.id == store.freshAnswer, home: message.id == home,
+                                           latest: (last || lastQuestion) && !busy,
+                                           regenerate: last && message.role == .assistant && !busy ? { store.regenerate(chat.id) } : nil,
+                                           edit: lastQuestion && !busy ? { if let question = store.takeBack(chat.id) { text = question } } : nil)
                                     .id(message.id)
                                     .transition(.modifier(active: Settle(progress: 0, anchor: .bottom, rise: 16),
                                                           identity: Settle(progress: 1, anchor: .bottom, rise: 16)))
@@ -507,7 +513,8 @@ struct ChatView: View {
 
     private var input: some View {
         VStack(spacing: 0) {
-            TypingRow(text: $text, prompt: "Ask Bloub", busy: store.isThinking(store.selected), send: send)
+            TypingRow(text: $text, prompt: "Ask Bloub", busy: store.isBusy(store.selected), send: send,
+                      stop: { if let id = store.selected { store.stop(id) } })
             HStack(spacing: 12) { // under the typing row, like Code mode: model, effort, how full the memory is
                 Spacer()
                 ChipMenu(title: settings.model.name, options: AIModel.allCases.map { ($0, $0.name) }) { settings.model = $0 }
@@ -525,7 +532,7 @@ struct ChatView: View {
 
     private func send() {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty, !store.isThinking(store.selected) else { return } // one question at a time
+        guard !question.isEmpty, !store.isBusy(store.selected) else { return } // one question at a time
         let id = store.selected ?? store.newChat()
         withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
             store.selected = id
@@ -544,42 +551,81 @@ struct MessageRow: View {
     let message: Message
     let fresh: Bool // the answer that just arrived types itself out; older ones are simply there
     var home = false // floating Bloub sits beside this answer
+    var latest = false // your last question or Bloub's last answer: its buttons always show, older ones when pointed at
+    var regenerate: (() -> Void)? = nil // only on the last answer, when Bloub isn't busy
+    var edit: (() -> Void)? = nil       // only on your last question, when Bloub isn't busy
+    @State private var hovering = false
     /// Room left of Bloub's answers, where he sits.
     static let gutter: CGFloat = 44
 
     var body: some View {
         switch message.role {
         case .user:
-            HStack {
-                Spacer(minLength: 80)
-                Text(message.text)
-                    .font(.system(size: 17))
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack {
+                    Spacer(minLength: 80)
+                    Text(message.text)
+                        .font(.system(size: 17))
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                }
+                HStack(spacing: 2) {
+                    if let edit {
+                        Button(action: edit) { Label("Edit", ink: "edit", size: 14) }
+                            .buttonStyle(MessageActionStyle())
+                            .help("Change this question and ask again")
+                    }
+                    CopyButton(text: message.text, iconOnly: true)
+                }
+                .opacity(latest || hovering ? 1 : 0)
             }
+            .onHover { hovering = $0 }
         case .assistant where message.notice == true: // an error or a refusal: quieter, with what to do next
-            Label(message.text, ink: "warning", size: 19)
-                .font(.system(size: 16))
-                .foregroundStyle(.secondary)
-                .background { if home { WindowProbe(name: "home") } }
-                .padding(.leading, Self.gutter)
+            VStack(alignment: .leading, spacing: 6) {
+                Label(message.text, ink: "warning", size: 19)
+                    .font(.system(size: 16))
+                    .foregroundStyle(.secondary)
+                if let regenerate {
+                    Button(action: regenerate) { Label("Try again", ink: "regenerate", size: 14) }
+                        .buttonStyle(MessageActionStyle())
+                        .padding(.leading, -8)
+                }
+            }
+            .background { if home { WindowProbe(name: "home") } }
+            .padding(.leading, Self.gutter)
         case .assistant:
             VStack(alignment: .leading, spacing: 6) {
-                Group {
-                    if fresh { TypingText(text: message.text) } else { Text(message.text) }
+                AnswerView(text: message.text, typing: fresh)
+                    .font(.system(size: 17))
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                HStack(spacing: 2) {
+                    if message.stopped == true {
+                        Text("Stopped").font(.system(size: 13)).foregroundStyle(.secondary).padding(.horizontal, 8)
+                    }
+                    Group {
+                        CopyButton(text: message.text)
+                        if let regenerate {
+                            Button(action: regenerate) { Label("Regenerate", ink: "regenerate", size: 14) }
+                                .buttonStyle(MessageActionStyle())
+                                .help("Ask again for a new answer")
+                        }
+                        if let cost = message.cost {
+                            Text(Self.price(cost))
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 8)
+                                .help("\(message.inputTokens ?? 0) tokens read, \(message.outputTokens ?? 0) written")
+                        }
+                    }
+                    .opacity(latest || hovering ? 1 : 0)
                 }
-                .font(.system(size: 17))
-                .lineSpacing(3)
-                .textSelection(.enabled)
-                if let cost = message.cost {
-                    Text(Self.price(cost))
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        .help("\(message.inputTokens ?? 0) tokens read, \(message.outputTokens ?? 0) written")
-                }
+                .padding(.leading, -8) // the buttons' words line up with the answer
             }
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
             .background { if home { WindowProbe(name: "home") } }
             .padding(.leading, Self.gutter)
         }

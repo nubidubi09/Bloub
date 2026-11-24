@@ -38,9 +38,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let testing = isTestRun
         // Test runs never touch your real chats and never call Claude (that would cost money).
         let answer = CommandLine.arguments.contains("-longAnswer") // long enough to catch it typing in a picture
-            ? String(repeating: "Bloub types this answer out a few letters at a time. ", count: 14) : "A test answer."
+            ? String(repeating: "Bloub types this answer out a few letters at a time. ", count: 14)
+            : CommandLine.arguments.contains("-richAnswer") // every kind of formatting, for its picture
+            ? "## Disable it while he answers\nGive the button a **busy** flag and pass it in. SwiftUI greys it out while `disabled` is true.\n\n1. Keep `isThinking` in your store.\n2. Read it where you draw the button.\n3. Turn it off when the answer ends.\n\n```swift\nButton(\"Send\", action: send)\n    .disabled(store.isThinking(chatID))\n```\n\n> Stop ends it early.\n\nSee [Apple's article](https://developer.apple.com) for the details."
+            : "A test answer."
+        let endless = CommandLine.arguments.contains("-endlessAnswer") // never finishes: the picture shows Stop
         let fake: ChatStore.Asker = { _, _, _, _ in
-            AsyncThrowingStream { $0.yield(.text(answer)); $0.finish() }
+            AsyncThrowingStream { go in
+                go.yield(.text(answer))
+                if !endless { go.finish() }
+            }
         }
         return testing ? ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-chats.json"), asker: fake)
                        : ChatStore()

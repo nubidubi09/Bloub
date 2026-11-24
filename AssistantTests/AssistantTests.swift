@@ -301,6 +301,99 @@ struct BloubMathTests {
         #expect(flag.stopped)
         #expect(s.chat(id) == nil)
     }
+    @Test func stopKeepsWhatCameAndEndsTheRequest() async {
+        let flag = Flag()
+        let s = ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "s-\(UUID().uuidString).json")) { _, _, _, _ in
+            AsyncThrowingStream { go in // half an answer, then nothing more until stopped
+                go.yield(.usage(input: 1000, output: 0))
+                go.yield(.text("Half an answer"))
+                go.onTermination = { _ in Task { @MainActor in flag.stopped = true } }
+            }
+        }
+        let id = s.newChat()
+        s.ask("Hi", in: id)
+        for _ in 0..<50 where s.chat(id)?.messages.count != 2 { try? await Task.sleep(for: .milliseconds(20)) }
+        s.stop(id)
+        for _ in 0..<50 where s.isBusy(id) || !flag.stopped { try? await Task.sleep(for: .milliseconds(20)) }
+        let answer = s.chat(id)?.messages.last
+        #expect(flag.stopped) // the request to Claude ended too, so it costs nothing more
+        #expect(answer?.text == "Half an answer")
+        #expect(answer?.stopped == true)
+        #expect((answer?.outputTokens ?? 0) > 0) // what he wrote is counted, estimated from its length
+        #expect(!s.isBusy(id))
+    }
+
+    @Test func regenerateReplacesTheLastAnswer() async {
+        var asked = 0
+        let s = ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "r-\(UUID().uuidString).json")) { _, _, _, _ in
+            asked += 1
+            let n = asked
+            return AsyncThrowingStream { go in
+                go.yield(.text("Answer \(n)"))
+                go.yield(.usage(input: 10, output: 5))
+                go.finish()
+            }
+        }
+        let id = s.newChat()
+        s.ask("Question", in: id)
+        await finished(s, id)
+        s.regenerate(id)
+        await finished(s, id)
+        #expect(s.chat(id)?.messages.map(\.text) == ["Question", "Answer 2"])
+    }
+
+    @Test func editTakesBackTheLastQuestionAndItsAnswer() async {
+        let s = ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "e-\(UUID().uuidString).json"),
+                          asker: fakeClaude(["An answer"]))
+        let id = s.newChat()
+        s.ask("First", in: id)
+        await finished(s, id)
+        s.ask("Second", in: id)
+        await finished(s, id)
+        #expect(s.takeBack(id) == "Second")
+        #expect(s.chat(id)?.messages.map(\.text) == ["First", "An answer"])
+    }
+}
+
+struct MarkdownTests {
+    @Test func readsTheBlocksBloubWrites() {
+        let blocks = Markdown.blocks("""
+        # Title
+        Some **bold** text
+        on two lines.
+
+        - one
+        - two
+          goes on
+        1. first
+        2) second
+        > a quote
+        ---
+        ```swift
+        let x = 1
+        ```
+        **Not a list** line
+        """)
+        #expect(blocks == [
+            .heading(level: 1, text: "Title"),
+            .paragraph("Some **bold** text\non two lines."),
+            .list(ordered: false, start: 1, items: ["one", "two goes on"]),
+            .list(ordered: true, start: 1, items: ["first", "second"]),
+            .quote("a quote"),
+            .rule,
+            .code(language: "swift", text: "let x = 1"),
+            .paragraph("**Not a list** line"),
+        ])
+    }
+
+    @Test func aCodeBlockStillStreamingInShowsAsCode() {
+        #expect(Markdown.blocks("Look:\n```python\nprint(1)") == [.paragraph("Look:"), .code(language: "python", text: "print(1)")])
+    }
+
+    @Test func numbersAndHashesNeedTheirSpace() {
+        #expect(Markdown.blocks("#hashtag") == [.paragraph("#hashtag")])
+        #expect(Markdown.blocks("2024. was a year") == [.paragraph("2024. was a year")]) // a year, not item 2024
+    }
 }
 
 /// Waits until the answer in chat `id` is completely done (its cost is set at the very end), at most 2 seconds.
