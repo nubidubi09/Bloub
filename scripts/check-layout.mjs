@@ -5,13 +5,13 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 
 const mode = process.argv[2]
-if (!['window', 'full', 'code', 'codenew', 'codefull', 'chat', 'settings', 'memory'].includes(mode)) { console.log('usage: check-layout.mjs window|full|code|codenew|codefull|chat|settings [light]'); process.exit(2) }
+if (!['window', 'full', 'code', 'codenew', 'codefull', 'chat', 'settings', 'memory', 'sidebar'].includes(mode)) { console.log('usage: check-layout.mjs window|full|code|codenew|codefull|chat|settings|memory|sidebar [light]'); process.exit(2) }
 const light = process.argv[3] === 'light'
 // Opened like a double-click (not run from this shell), so macOS treats Bloub itself as the app recording the screen.
 const app = new URL('../.build-check/Build/Products/Debug/Assistant.app', import.meta.url).pathname
 const folder = execFileSync('getconf', ['DARWIN_USER_TEMP_DIR']).toString().trim() + 'bloub-layout/'
 fs.rmSync(folder + mode + '.json', { force: true })
-const flag = { window: '-layoutWindow', full: '-layoutFull', code: '-layoutCode', codenew: '-layoutCodeNew', codefull: '-layoutCodeFull', chat: '-layoutChat', settings: '-layoutSettings', memory: '-layoutMemory' }[mode]
+const flag = { window: '-layoutWindow', full: '-layoutFull', code: '-layoutCode', codenew: '-layoutCodeNew', codefull: '-layoutCodeFull', chat: '-layoutChat', settings: '-layoutSettings', memory: '-layoutMemory', sidebar: '-layoutSidebar' }[mode]
 execFileSync('open', ['-W', '-n', app, '--args', flag, ...(light ? ['-light'] : [])], { timeout: 30000, stdio: 'ignore' })
 const f = JSON.parse(fs.readFileSync(folder + mode + '.json', 'utf8'))
 const problems = []

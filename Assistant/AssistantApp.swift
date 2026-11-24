@@ -10,7 +10,7 @@ import os
 
 /// Tests and the debug launch switches never touch your key or ask for permissions.
 nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutChat", "-layoutSettings", "-layoutMemory", "-askDelete"].contains($0) }
+    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete"].contains($0) }
 
 @main
 struct AssistantApp: App {
@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if CommandLine.arguments.contains("-openApp") { mainWindow.show() } // lets a test open the app window
         if CommandLine.arguments.contains("-openSettings") { showSettings() } // lets a test open the settings
+        if CommandLine.arguments.contains("-openSidebarSettings") { mainWindow.demoSidebarSettings() }
         if CommandLine.arguments.contains("-layoutCodeNew") {
             mainWindow.demoNewSession()
             mainWindow.show()
@@ -89,6 +90,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("-layoutSettings") {
             showSettings()
             mainWindow.checkLayout(fullScreen: false, name: "settings")
+        }
+        if CommandLine.arguments.contains("-layoutSidebar") {
+            mainWindow.demoSidebar()
+            mainWindow.show()
+            mainWindow.checkLayout(fullScreen: false, name: "sidebar")
         }
         if CommandLine.arguments.contains("-layoutChat") { // a chat with a question and an answer
             let id = store.newChat()

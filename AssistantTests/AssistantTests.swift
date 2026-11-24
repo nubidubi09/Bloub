@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import XCTest
 import Testing
 @testable import Assistant
 
@@ -461,6 +462,59 @@ struct TerminalTests {
         let (code, _) = await Shell.run("sleep 30", in: tempFolder(), timeout: 0.5)
         #expect(code != 0)
         #expect(Date().timeIntervalSince(start) < 10)
+    }
+}
+
+@MainActor final class SidebarCustomizationTests: XCTestCase {
+    func testSavedOrdersSurviveRestartAndNewItemsKeepTheirDefaultPosition() {
+        let suite = "SidebarPreferencesTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let preferences = SidebarPreferences(defaults: defaults)
+        preferences.position = .right
+        preferences.setOrder(["new-chat", "search"], for: "chat.controls")
+        preferences.setOrder(["pinned", "recent"], for: "chat.groups")
+        preferences.setOrder(["chat-b", "chat-a"], for: "chat.rows.school")
+
+        let reopened = SidebarPreferences(defaults: defaults)
+        XCTAssertEqual(reopened.position, .right)
+        XCTAssertEqual(reopened.ordered(["search", "new-chat", "new-section"], for: "chat.controls"),
+                       ["new-chat", "search", "new-section"])
+        XCTAssertEqual(reopened.ordered(["pinned", "school", "recent"], for: "chat.groups"),
+                       ["pinned", "school", "recent"])
+        XCTAssertEqual(reopened.ordered(["chat-a", "chat-b"], for: "chat.rows.school"), ["chat-b", "chat-a"])
+    }
+
+    func testArrowAndDropMovesReorderAndPersistItems() {
+        let suite = "SidebarMoveTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = SidebarPreferences(defaults: defaults)
+        let candidates = ["search", "new", "settings"]
+
+        XCTAssertTrue(preferences.move("new", in: "controls", by: -1, candidates: candidates))
+        XCTAssertTrue(preferences.move("settings", in: "controls", relativeTo: "new", after: false, candidates: candidates))
+        XCTAssertFalse(preferences.move("missing", in: "controls", by: 1, candidates: candidates))
+
+        let reopened = SidebarPreferences(defaults: defaults)
+        XCTAssertEqual(reopened.ordered(candidates, for: "controls"), ["settings", "new", "search"])
+    }
+
+    func testManuallyReorderedSessionsStayInOrderAfterRestart() {
+        let file = tempFolder().appending(path: "sessions.json")
+        let sessions = CodeSessions(file: file)
+        let first = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()),
+                             mode: .ask, model: .sonnet, key: "k")
+        let second = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()),
+                              mode: .ask, model: .sonnet, key: "k")
+        sessions.adopt(first)
+        sessions.adopt(second)
+
+        sessions.reorder(second.id, to: 1)
+
+        let reopened = CodeSessions(file: file)
+        XCTAssertEqual(reopened.all.map(\.id), [first.id, second.id])
     }
 }
 

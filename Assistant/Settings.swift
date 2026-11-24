@@ -1,4 +1,5 @@
 import AppKit
+import os
 import Security
 import SwiftUI
 import UniformTypeIdentifiers
@@ -127,6 +128,117 @@ enum ApprovalMode: String, CaseIterable, Codable {
     }
 }
 
+enum SidebarPosition: String, CaseIterable, Codable, Identifiable {
+    case left, right
+    var id: Self { self }
+}
+
+enum SidebarOrderKey {
+    static let chatControls = "chat.controls"
+    static let chatGroups = "chat.groups"
+    static let codeControls = "code.controls"
+    static func chatRows(_ group: String) -> String { "chat.rows.\(group)" }
+}
+
+enum SidebarItemID {
+    static let chatSearch = "search"
+    static let chatNew = "new-chat"
+    static let codeNewSession = "new-session"
+    static let codeSearch = "search-sessions"
+    static let codeArtifacts = "artifacts"
+    static let codeScheduled = "scheduled"
+    static let codeCustomize = "customize"
+    static let pinned = "pinned"
+    static let recent = "recent"
+    static func section(_ id: UUID) -> String { "section:\(id.uuidString)" }
+}
+
+@Observable final class SidebarPreferences {
+    private static let defaultsKey = "sidebarPreferences"
+
+    private struct Persisted: Codable {
+        var position: SidebarPosition
+        var orders: [String: [String]]
+    }
+
+    @ObservationIgnored private let defaults: UserDefaults
+    var position: SidebarPosition { didSet { save() } }
+    private(set) var orders: [String: [String]] { didSet { save() } }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let persisted: Persisted?
+        if let data = defaults.data(forKey: Self.defaultsKey) {
+            do {
+                persisted = try JSONDecoder().decode(Persisted.self, from: data)
+            } catch {
+                notchLog.error("loading sidebar preferences failed: \(error.localizedDescription, privacy: .public)")
+                persisted = nil
+            }
+        } else {
+            persisted = nil
+        }
+        position = persisted?.position ?? .left
+        orders = persisted?.orders ?? [:]
+    }
+
+    func ordered(_ candidates: [String], for key: String) -> [String] {
+        var uniqueCandidates: [String] = []
+        var candidateSet = Set<String>()
+        for id in candidates where candidateSet.insert(id).inserted { uniqueCandidates.append(id) }
+
+        let valid = Set(uniqueCandidates)
+        var seen = Set<String>()
+        var result = (orders[key] ?? []).filter { valid.contains($0) && seen.insert($0).inserted }
+        for (index, id) in uniqueCandidates.enumerated() where seen.insert(id).inserted {
+            if let next = uniqueCandidates.dropFirst(index + 1).first(where: seen.contains),
+               let insertion = result.firstIndex(of: next) {
+                result.insert(id, at: insertion)
+            } else {
+                result.append(id)
+            }
+        }
+        return result
+    }
+
+    func setOrder(_ ids: [String], for key: String) {
+        var seen = Set<String>()
+        orders[key] = ids.filter { seen.insert($0).inserted }
+    }
+
+    @discardableResult
+    func move(_ id: String, in key: String, by offset: Int, candidates: [String]) -> Bool {
+        var result = ordered(candidates, for: key)
+        guard let source = result.firstIndex(of: id) else { return false }
+        let destination = min(max(source + offset, 0), result.count - 1)
+        guard destination != source else { return false }
+        let item = result.remove(at: source)
+        result.insert(item, at: destination)
+        setOrder(result, for: key)
+        return true
+    }
+
+    @discardableResult
+    func move(_ id: String, in key: String, relativeTo target: String, after: Bool, candidates: [String]) -> Bool {
+        var result = ordered(candidates, for: key)
+        guard id != target, let source = result.firstIndex(of: id) else { return false }
+        let item = result.remove(at: source)
+        guard let targetIndex = result.firstIndex(of: target) else { return false }
+        result.insert(item, at: targetIndex + (after ? 1 : 0))
+        setOrder(result, for: key)
+        return true
+    }
+
+    private func save() {
+        do {
+            let data = try JSONEncoder().encode(Persisted(position: position, orders: orders))
+            defaults.set(data, forKey: Self.defaultsKey)
+        } catch {
+            notchLog.error("saving sidebar preferences failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+}
+
 /// The Mac's Keychain, for the AI key.
 enum Keychain {
     private static let service = "com.notchassistant.Assistant"
@@ -177,7 +289,7 @@ struct Avatar: View {
 
 /// The pages of Settings, listed where your chats usually are.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case profile = "Profile", ai = "AI", usage = "Usage", code = "Code mode", shortcut = "Shortcut"
+    case profile = "Profile", ai = "AI", usage = "Usage", code = "Code mode", shortcut = "Shortcut", sidebar = "Sidebar"
     var id: Self { self }
 
     var icon: String {
@@ -187,6 +299,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .usage: "chart.bar"
         case .code: "chevron.left.forwardslash.chevron.right"
         case .shortcut: "command"
+        case .sidebar: "sidebar.left"
         }
     }
 }
@@ -221,6 +334,8 @@ struct SettingsSidebar: View {
 struct SettingsView: View {
     @Bindable var settings: SettingsStore
     let chats: ChatStore
+    let code: CodeSessions
+    let sidebarPreferences: SidebarPreferences
     let page: SettingsPage
     var overlays = Overlays() // for the delete question; the window passes its own
 
@@ -301,6 +416,8 @@ struct SettingsView: View {
                 Text("Tap to open or close the notch. Hold to talk to Bloub.")
                     .font(.system(size: 15)).foregroundStyle(.secondary)
             }
+        case .sidebar:
+            SidebarSettingsView(preferences: sidebarPreferences, chats: chats, code: code)
         }
     }
 
@@ -308,6 +425,270 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.system(size: 14)).foregroundStyle(.secondary)
             Text(String(format: "$%.2f", dollars)).font(.system(size: 22, weight: .semibold)).monospacedDigit()
+        }
+    }
+}
+
+private enum SidebarCustomizationMode: String, CaseIterable, Identifiable {
+    case chat = "Chat", code = "Code"
+    var id: Self { self }
+}
+
+private struct SidebarOrderItem: Identifiable {
+    let id: String
+    let title: String
+    let icon: String
+    var detail: String? = nil
+}
+
+private struct ChatSidebarGroup: Identifiable {
+    enum Kind { case pinned, section(ChatSection), recent }
+    let kind: Kind
+
+    var id: String {
+        switch kind {
+        case .pinned: SidebarItemID.pinned
+        case .section(let section): SidebarItemID.section(section.id)
+        case .recent: SidebarItemID.recent
+        }
+    }
+
+    var title: String {
+        switch kind {
+        case .pinned: "Pinned"
+        case .section(let section): section.name
+        case .recent: "Recent"
+        }
+    }
+
+    var icon: String {
+        switch kind {
+        case .pinned: "pin"
+        case .section: "folder"
+        case .recent: "clock"
+        }
+    }
+}
+
+struct SidebarSettingsView: View {
+    @Bindable var preferences: SidebarPreferences
+    let chats: ChatStore
+    let code: CodeSessions
+    @State private var mode = SidebarCustomizationMode.chat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            positionPicker
+            Picker("Mode", selection: $mode) {
+                ForEach(SidebarCustomizationMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 240)
+            Text("Use the arrows or drag a row by its grip.")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+            if mode == .chat {
+                chatOrder
+            } else {
+                codeOrder
+            }
+            Text("Changes save on this Mac.")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+        }
+        .font(.system(size: 15))
+    }
+
+    private var positionPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Sidebar position").font(.system(size: 15, weight: .medium))
+            Picker("Sidebar position", selection: $preferences.position) {
+                Label("Left", systemImage: "sidebar.left").tag(SidebarPosition.left)
+                Label("Right", systemImage: "sidebar.right").tag(SidebarPosition.right)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            Text("Shared by Chat and Code")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.primary.opacity(0.045)))
+        .accessibilityElement(children: .contain)
+    }
+
+    private var chatOrder: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            orderSection(
+                "Top controls",
+                items: ordered([
+                    SidebarOrderItem(id: SidebarItemID.chatSearch, title: "Search chats", icon: "magnifyingglass"),
+                    SidebarOrderItem(id: SidebarItemID.chatNew, title: "New chat / New section", icon: "plus")
+                ], key: SidebarOrderKey.chatControls),
+                key: SidebarOrderKey.chatControls
+            )
+            orderSection("Chat groups", items: orderedChatGroups.map {
+                SidebarOrderItem(id: $0.id, title: $0.title, icon: $0.icon)
+            }, key: SidebarOrderKey.chatGroups)
+            ForEach(orderedChatGroups) { group in
+                let items = orderedChatRows(in: group)
+                orderSection("\(group.title) chats", items: items,
+                             key: SidebarOrderKey.chatRows(group.id),
+                             emptyMessage: "No chats in this group yet.")
+            }
+        }
+    }
+
+    private var codeOrder: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            orderSection(
+                "Top controls",
+                items: ordered([
+                    SidebarOrderItem(id: SidebarItemID.codeNewSession, title: "New session", icon: "plus"),
+                    SidebarOrderItem(id: SidebarItemID.codeSearch, title: "Search sessions", icon: "magnifyingglass"),
+                    SidebarOrderItem(id: SidebarItemID.codeArtifacts, title: "Artifacts", icon: "square.on.square"),
+                    SidebarOrderItem(id: SidebarItemID.codeScheduled, title: "Scheduled", icon: "clock"),
+                    SidebarOrderItem(id: SidebarItemID.codeCustomize, title: "Customize", icon: "slider.horizontal.3")
+                ], key: SidebarOrderKey.codeControls),
+                key: SidebarOrderKey.codeControls
+            )
+            orderSection("Sessions", items: code.all.map {
+                SidebarOrderItem(id: $0.id.uuidString, title: $0.title, icon: "terminal")
+            }, move: { id, offset in
+                guard let source = code.all.firstIndex(where: { $0.id.uuidString == id }) else { return }
+                code.reorder(code.all[source].id, to: source + offset)
+            }, drop: { id, target, after in
+                let rows = code.all.map { $0.id.uuidString }
+                guard let source = rows.firstIndex(of: id), let targetIndex = rows.firstIndex(of: target), source != targetIndex else {
+                    return false
+                }
+                var destination = targetIndex + (after ? 1 : 0)
+                if source < destination { destination -= 1 }
+                code.reorder(code.all[source].id, to: destination)
+                return true
+            }, emptyMessage: "Sessions you create will appear here.")
+        }
+    }
+
+    private var orderedChatGroups: [ChatSidebarGroup] {
+        let groups = [ChatSidebarGroup(kind: .pinned)]
+            + chats.sections.map { ChatSidebarGroup(kind: .section($0)) }
+            + [ChatSidebarGroup(kind: .recent)]
+        let byID = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
+        return preferences.ordered(groups.map(\.id), for: SidebarOrderKey.chatGroups).compactMap { byID[$0] }
+    }
+
+    private func orderedChatRows(in group: ChatSidebarGroup) -> [SidebarOrderItem] {
+        let rows: [Chat]
+        switch group.kind {
+        case .pinned: rows = chats.pinned
+        case .section(let section): rows = chats.chats(in: section.id)
+        case .recent: rows = chats.chats(in: nil)
+        }
+        return ordered(rows.map { SidebarOrderItem(id: $0.id.uuidString, title: $0.title, icon: "bubble.left") },
+                       key: SidebarOrderKey.chatRows(group.id))
+    }
+
+    private func ordered(_ items: [SidebarOrderItem], key: String) -> [SidebarOrderItem] {
+        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        return preferences.ordered(items.map(\.id), for: key).compactMap { byID[$0] }
+    }
+
+    private func orderSection(
+        _ title: String,
+        items: [SidebarOrderItem],
+        key: String,
+        emptyMessage: String? = nil
+    ) -> some View {
+        let ids = items.map(\.id)
+        return SidebarOrderSection(title: title, items: items, emptyMessage: emptyMessage) { id, offset in
+            preferences.move(id, in: key, by: offset, candidates: ids)
+        } drop: { id, target, after in
+            preferences.move(id, in: key, relativeTo: target, after: after, candidates: ids)
+        }
+    }
+
+    private func orderSection(
+        _ title: String,
+        items: [SidebarOrderItem],
+        move: @escaping (String, Int) -> Void,
+        drop: @escaping (String, String, Bool) -> Bool,
+        emptyMessage: String? = nil
+    ) -> some View {
+        SidebarOrderSection(title: title, items: items, emptyMessage: emptyMessage, move: move, drop: drop)
+    }
+}
+
+private struct SidebarOrderSection: View {
+    let title: String
+    let items: [SidebarOrderItem]
+    var emptyMessage: String? = nil
+    let move: (String, Int) -> Void
+    let drop: (String, String, Bool) -> Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.system(size: 14, weight: .medium))
+            if items.isEmpty {
+                if let emptyMessage {
+                    Text(emptyMessage).font(.system(size: 13)).foregroundStyle(.tertiary).padding(.vertical, 7)
+                }
+            } else {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    SidebarOrderRow(item: item, first: index == 0, last: index == items.count - 1,
+                                    move: move, drop: drop)
+                }
+            }
+        }
+    }
+}
+
+private struct SidebarOrderRow: View {
+    let item: SidebarOrderItem
+    let first: Bool
+    let last: Bool
+    let move: (String, Int) -> Void
+    let drop: (String, String, Bool) -> Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label(item.title, systemImage: item.icon)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let detail = item.detail {
+                Text(detail).font(.system(size: 12)).foregroundStyle(.tertiary)
+            }
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 26, height: 26)
+                .contentShape(Rectangle())
+                .draggable(item.id) {
+                    Label(item.title, systemImage: item.icon)
+                        .font(.system(size: 14))
+                        .padding(10)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
+                }
+                .help("Drag to reorder")
+            Button { move(item.id, -1) } label: { Image(systemName: "chevron.up") }
+                .disabled(first)
+                .help("Move \(item.title) up")
+                .accessibilityLabel("Move \(item.title) up")
+            Button { move(item.id, 1) } label: { Image(systemName: "chevron.down") }
+                .disabled(last)
+                .help("Move \(item.title) down")
+                .accessibilityLabel("Move \(item.title) down")
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 14))
+        .padding(.horizontal, 9)
+        .frame(minHeight: 38)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(0.04)))
+        .dropDestination(for: String.self) { ids, location in
+            guard let source = ids.first else { return false }
+            return drop(source, item.id, location.y > 20)
         }
     }
 }

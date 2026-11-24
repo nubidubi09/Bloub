@@ -8,11 +8,16 @@ final class MainWindow: NSObject, NSWindowDelegate {
     private let overlays = Overlays()
     private let code = CodeSessions(file: isTestRun ? URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-sessions-\(UUID().uuidString).json")
                                                     : CodeSessions.defaultFile) // test runs never touch your sessions
+    private let sidebarPreferences: SidebarPreferences
     private var window: NSWindow?
     private var rightClicks: Any?
 
     init(store: ChatStore) {
         self.store = store
+        let defaults = isTestRun
+            ? UserDefaults(suiteName: "com.notchassistant.sidebar-test.\(UUID().uuidString)")!
+            : .standard
+        sidebarPreferences = SidebarPreferences(defaults: defaults)
     }
 
     /// Shows the window, with `chat` open if given, or with Settings open.
@@ -44,7 +49,8 @@ final class MainWindow: NSObject, NSWindowDelegate {
         w.titlebarAppearsTransparent = true
         w.isReleasedWhenClosed = false
         w.minSize = NSSize(width: 640, height: 420)
-        let hosting = NSHostingView(rootView: MainView(store: store, place: place, overlays: overlays, code: code))
+        let hosting = NSHostingView(rootView: MainView(store: store, place: place, overlays: overlays,
+                                                       code: code, sidebarPreferences: sidebarPreferences))
         hosting.sceneBridgingOptions = [] // SwiftUI adds nothing to the title bar; the row is ours
         w.contentView = hosting
         w.center()
@@ -145,6 +151,16 @@ final class MainWindow: NSObject, NSWindowDelegate {
         if CommandLine.arguments.contains("-askDelete") { overlays.ask(.deleteMemory("dog")) } // the confirmation, for its picture
     }
 
+    /// Sidebar self-test: show Chat with its sidebar moved to the right, using isolated test preferences.
+    func demoSidebar() {
+        sidebarPreferences.position = .right
+    }
+
+    func demoSidebarSettings() {
+        overlays.settings = .sidebar
+        show()
+    }
+
     /// Code self-test of the new-session screen: a folder chosen, nothing started.
     func demoNewSession() {
         code.openCode = true
@@ -225,6 +241,7 @@ struct MainView: View {
     let place: WindowPlace
     let overlays: Overlays
     let code: CodeSessions
+    @Bindable var sidebarPreferences: SidebarPreferences
     @State private var mode = AppMode.chat
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var sidebarWidth: CGFloat = 250
@@ -236,6 +253,9 @@ struct MainView: View {
         ZStack {
             split
                 .overlay(alignment: .topLeading) { titleRow } // an overlay takes no room, so it can't push the layout
+                .overlay(alignment: .topTrailing) {
+                    if sidebarPreferences.position == .right { rightModePicker }
+                }
                 .blur(radius: overlays.memory ? 12 : 0)
                 .allowsHitTesting(!overlays.memory)
             if overlays.settings == nil && !overlays.memory { FloatingBloub(place: place) } // over everything but the menus
@@ -268,20 +288,38 @@ struct MainView: View {
                 .disabled(!history.can(1, exists: exists))
                 .help("Forward")
                 .accessibilityLabel("Forward")
-            Spacer(minLength: 12)
-            ModeIcons(mode: Binding(get: { mode }, set: { new in
-                withAnimation(.spring(duration: 0.35)) {
-                    overlays.settings = nil
-                    mode = new
-                }
-            }))
+            if sidebarPreferences.position == .left {
+                Spacer(minLength: 12)
+                ModeIcons(mode: modeBinding)
+            }
         }
         .buttonStyle(TitleIconStyle())
-        .frame(width: max(170, (columns == .detailOnly ? Self.sidebarMin : sidebarWidth) - leading - 10),
+        .frame(width: sidebarPreferences.position == .left
+               ? max(170, (columns == .detailOnly ? Self.sidebarMin : sidebarWidth) - leading - 10)
+               : 120,
                height: place.rowHeight)
         .padding(.leading, leading)
         .animation(.spring(duration: 0.35), value: place.fullScreen)
         .ignoresSafeArea()
+    }
+
+    private var modeBinding: Binding<AppMode> {
+        Binding(get: { mode }, set: { new in
+            withAnimation(.spring(duration: 0.35)) {
+                overlays.settings = nil
+                mode = new
+            }
+        })
+    }
+
+    private var rightModePicker: some View {
+        ModeIcons(mode: modeBinding)
+            .environment(\.layoutDirection, .leftToRight)
+            .buttonStyle(TitleIconStyle())
+            .frame(width: max(170, (columns == .detailOnly ? Self.sidebarMin : sidebarWidth) - 12),
+                   height: place.rowHeight, alignment: .trailing)
+            .padding(.trailing, 12)
+            .ignoresSafeArea()
     }
 
     /// In full screen the toolbar hides and each column starts at the very top, so each one leaves room for the row
@@ -303,11 +341,12 @@ struct MainView: View {
                 if overlays.settings != nil {
                     SettingsSidebar(overlays: overlays)
                 } else if mode == .code { // Code has sessions, Chat has chats: never both
-                    SessionSidebar(sessions: code, overlays: overlays)
+                    SessionSidebar(sessions: code, overlays: overlays, preferences: sidebarPreferences)
                 } else {
-                    Sidebar(store: store, overlays: overlays, mode: $mode)
+                    Sidebar(store: store, overlays: overlays, mode: $mode, preferences: sidebarPreferences)
                 }
             }
+            .environment(\.layoutDirection, .leftToRight)
             .padding(.top, rowRoom)
             .frame(minWidth: Self.sidebarMin) // the column's own minimum alone didn't stop dragging it narrower
             .navigationSplitViewColumnWidth(min: Self.sidebarMin, ideal: 300, max: 400)
@@ -318,7 +357,8 @@ struct MainView: View {
                 Backdrop()
                 Group {
                     if let page = overlays.settings {
-                        SettingsView(settings: .shared, chats: store, page: page, overlays: overlays)
+                        SettingsView(settings: .shared, chats: store, code: code,
+                                     sidebarPreferences: sidebarPreferences, page: page, overlays: overlays)
                     } else {
                         switch mode {
                         case .chat: ChatView(store: store, place: place)
@@ -327,8 +367,10 @@ struct MainView: View {
                     }
                 }
                 .padding(.top, mode == .code && overlays.settings == nil ? 0 : rowRoom)
+                .environment(\.layoutDirection, .leftToRight)
             }
         }
+        .environment(\.layoutDirection, sidebarPreferences.position == .right ? .rightToLeft : .leftToRight)
         .onChange(of: store.selected) { if store.selected != nil { mode = .chat } }
     }
 }

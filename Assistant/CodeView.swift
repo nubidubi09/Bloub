@@ -60,6 +60,15 @@ import os
         save()
     }
 
+    func reorder(_ id: UUID, to destination: Int) {
+        guard let source = all.firstIndex(where: { $0.id == id }) else { return }
+        let destination = min(max(destination, 0), all.count - 1)
+        guard source != destination else { return }
+        let task = all.remove(at: source)
+        all.insert(task, at: destination)
+        save()
+    }
+
     private func watch(_ task: CodeTask) {
         task.brain = .shared
         task.didChange = { [weak self] in self?.save() }
@@ -79,22 +88,37 @@ import os
 struct SessionSidebar: View {
     let sessions: CodeSessions
     let overlays: Overlays
+    @Bindable var preferences: SidebarPreferences
     @State private var query = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button { withAnimation(.spring(duration: 0.35)) { sessions.newSession() } } label: {
-                Label("New session", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(SolidButtonStyle())
-            .background(WindowProbe()) // lets the self-test check that the title row doesn't cover the top of the sidebar
-            SearchField(text: $query, prompt: "Search sessions")
-            VStack(spacing: 1) { // like Claude's sidebar; nothing behind them yet
-                ForEach([("Artifacts", "square.on.square"), ("Scheduled", "clock"), ("Customize", "slider.horizontal.3")], id: \.0) { name, icon in
-                    Button {} label: { Label(name, systemImage: icon) }.help("Coming later")
+            ForEach(preferences.ordered([
+                SidebarItemID.codeNewSession, SidebarItemID.codeSearch, SidebarItemID.codeArtifacts,
+                SidebarItemID.codeScheduled, SidebarItemID.codeCustomize
+            ], for: SidebarOrderKey.codeControls), id: \.self) { control in
+                if control == SidebarItemID.codeNewSession {
+                    Button { withAnimation(.spring(duration: 0.35)) { sessions.newSession() } } label: {
+                        Label("New session", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(SolidButtonStyle())
+                    .background(WindowProbe()) // lets the self-test check that the title row doesn't cover the top of the sidebar
+                } else if control == SidebarItemID.codeSearch {
+                    SearchField(text: $query, prompt: "Search sessions")
+                } else if control == SidebarItemID.codeArtifacts {
+                    Button {} label: { Label("Artifacts", systemImage: "square.on.square") }.help("Coming later")
+                        .buttonStyle(GlassMenuRow())
+                } else if control == SidebarItemID.codeScheduled {
+                    Button {} label: { Label("Scheduled", systemImage: "clock") }.help("Coming later")
+                        .buttonStyle(GlassMenuRow())
+                } else {
+                    Button { overlays.settings = .sidebar } label: {
+                        Label("Customize", systemImage: "slider.horizontal.3")
+                    }
+                    .help("Customize sidebars")
+                    .buttonStyle(GlassMenuRow())
                 }
             }
-            .buttonStyle(GlassMenuRow())
             .padding(.vertical, 4)
             List {
                 Section("Sessions") {

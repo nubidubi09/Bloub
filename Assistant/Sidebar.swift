@@ -6,55 +6,45 @@ struct Sidebar: View {
     @Bindable var store: ChatStore
     let overlays: Overlays
     @Binding var mode: AppMode
+    @Bindable var preferences: SidebarPreferences
     @State private var query = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SearchField(text: $query)
-                .background(WindowProbe()) // lets the self-test check that the title row doesn't cover it
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(.spring(duration: 0.4)) {
-                        mode = .chat
-                        store.selected = nil
+            ForEach(preferences.ordered([SidebarItemID.chatSearch, SidebarItemID.chatNew],
+                                        for: SidebarOrderKey.chatControls), id: \.self) { control in
+                if control == SidebarItemID.chatSearch {
+                    SearchField(text: $query)
+                        .background(WindowProbe()) // lets the self-test check that the title row doesn't cover it
+                } else {
+                    HStack(spacing: 8) {
+                        Button {
+                            withAnimation(.spring(duration: 0.4)) {
+                                mode = .chat
+                                store.selected = nil
+                            }
+                        } label: {
+                            Label("New chat", systemImage: "square.and.pencil")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .keyboardShortcut("n")
+                        Button {
+                            overlays.ask(.newSection(moving: nil))
+                        } label: {
+                            Image(systemName: "folder.badge.plus")
+                        }
+                        .help("New section")
+                        .accessibilityLabel("New section")
                     }
-                } label: {
-                    Label("New chat", systemImage: "square.and.pencil")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    .buttonStyle(SolidButtonStyle())
+                    .padding(.vertical, 4)
                 }
-                .keyboardShortcut("n")
-                Button {
-                    overlays.ask(.newSection(moving: nil))
-                } label: {
-                    Image(systemName: "folder.badge.plus")
-                }
-                .help("New section")
-                .accessibilityLabel("New section")
             }
-            .buttonStyle(SolidButtonStyle())
-            .padding(.vertical, 4)
             List {
                 if !query.isEmpty {
-                    Section("Results") { rows(store.search(query)) }
+                    Section("Results") { rows(store.search(query), groupKey: nil) }
                 } else {
-                    if !store.pinned.isEmpty {
-                        Section("Pinned") { rows(store.pinned) }
-                    }
-                    ForEach(store.sections) { section in
-                        Section(isExpanded: Binding(get: { !section.folded }, set: { store.setFolded(section.id, !$0) })) {
-                            rows(store.chats(in: section.id))
-                        } header: {
-                            Text(section.name)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                                .onHover { hover(.section(section.id), $0) }
-                        }
-                    }
-                    Section {
-                        rows(store.chats(in: nil))
-                    } header: {
-                        Text("Recent")
-                    }
+                    ForEach(orderedGroups) { group in groupContent(group) }
                 }
             }
             .listStyle(.sidebar)
@@ -70,8 +60,47 @@ struct Sidebar: View {
         .background(SidebarFill()) // solid, apart from the chat side
     }
 
-    private func rows(_ chats: [Chat]) -> some View {
-        ForEach(chats) { chat in
+    private var orderedGroups: [SidebarChatGroup] {
+        var groups: [SidebarChatGroup] = []
+        if !store.pinned.isEmpty { groups.append(.pinned) }
+        groups += store.sections.map(SidebarChatGroup.section)
+        groups.append(.recent)
+        let byID = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
+        return preferences.ordered(groups.map(\.id), for: SidebarOrderKey.chatGroups).compactMap { byID[$0] }
+    }
+
+    @ViewBuilder private func groupContent(_ group: SidebarChatGroup) -> some View {
+        switch group {
+        case .pinned:
+            Section("Pinned") { rows(store.pinned, groupKey: group.id) }
+        case .section(let section):
+            Section(isExpanded: Binding(get: { !section.folded }, set: { store.setFolded(section.id, !$0) })) {
+                rows(store.chats(in: section.id), groupKey: group.id)
+            } header: {
+                Text(section.name)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onHover { hover(.section(section.id), $0) }
+            }
+        case .recent:
+            Section {
+                rows(store.chats(in: nil), groupKey: group.id)
+            } header: {
+                Text("Recent")
+            }
+        }
+    }
+
+    private func rows(_ chats: [Chat], groupKey: String?) -> some View {
+        let orderedChats: [Chat]
+        if let groupKey {
+            let byID = Dictionary(uniqueKeysWithValues: chats.map { ($0.id.uuidString, $0) })
+            orderedChats = preferences.ordered(chats.map { $0.id.uuidString },
+                                               for: SidebarOrderKey.chatRows(groupKey)).compactMap { byID[$0] }
+        } else {
+            orderedChats = chats
+        }
+        return ForEach(orderedChats) { chat in
             let selected = store.selected == chat.id
             let dots = overlays.hovered == .chat(chat.id) || overlays.menu?.target == .chat(chat.id)
             HStack(spacing: 4) {
@@ -106,6 +135,20 @@ struct Sidebar: View {
 
     private func hover(_ target: Overlays.Target, _ inside: Bool) {
         if inside { overlays.hovered = target } else if overlays.hovered == target { overlays.hovered = nil }
+    }
+}
+
+private enum SidebarChatGroup: Identifiable {
+    case pinned
+    case section(ChatSection)
+    case recent
+
+    var id: String {
+        switch self {
+        case .pinned: SidebarItemID.pinned
+        case .section(let section): SidebarItemID.section(section.id)
+        case .recent: SidebarItemID.recent
+        }
     }
 }
 
