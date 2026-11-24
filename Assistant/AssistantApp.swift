@@ -11,7 +11,7 @@ import os
 
 /// Tests and the debug launch switches never touch your key or ask for permissions.
 nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar", "-attachDemo"].contains($0) }
+    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutBrowser", "-browserDemo", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar", "-attachDemo"].contains($0) }
 
 @main
 struct AssistantApp: App {
@@ -48,10 +48,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fake: ChatStore.Asker = { _, _, _, _ in
             AsyncThrowingStream { go in
                 if search || live { // a web search answer (P4a), finished or caught halfway, for its pictures
+                    go.yield(.thinking("The question is about today's height, which changed when new antennas were added. "))
+                    go.yield(.thinking("I should check the official site rather than trust my memory."))
                     go.yield(.step(.searching("Eiffel Tower height antennas")))
                     go.yield(.step(.found(6)))
                     go.yield(.step(.reading("https://www.toureiffel.paris/en/the-monument")))
                     if live { go.yield(.step(.reading("https://en.wikipedia.org/wiki/Eiffel_Tower"))); return }
+                    if CommandLine.arguments.contains("-thinkingLive") { // caught thinking after his search
+                        go.yield(.thinking("Both pages agree on 330 metres; the antenna added in 2022 explains the older figure."))
+                        return
+                    }
                     go.yield(.text("The Eiffel Tower is about **330 metres** tall with its antennas.¹"))
                     go.yield(.source(title: "The monument", url: "https://www.toureiffel.paris/en/the-monument"))
                     go.yield(.text(" Without them, the top platform sits at 276 metres.²"))
@@ -156,6 +162,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mainWindow.demoCode()
             mainWindow.show()
             mainWindow.checkLayout(fullScreen: true, name: "codefull")
+        }
+        if CommandLine.arguments.contains("-browserDemo") { // the same, left open for Ben to try (test mode: no real Claude)
+            mainWindow.demoBrowser()
+            mainWindow.show()
+        }
+        if CommandLine.arguments.contains("-layoutBrowser") {
+            mainWindow.demoBrowser()
+            mainWindow.show()
+            mainWindow.checkLayout(fullScreen: false, name: "browser")
         }
         if CommandLine.arguments.contains("-layoutCode") {
             mainWindow.demoCode()

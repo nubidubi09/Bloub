@@ -48,7 +48,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         w.toolbarStyle = .unified
         w.titlebarAppearsTransparent = true
         w.isReleasedWhenClosed = false
-        w.minSize = NSSize(width: 640, height: 420)
+        w.minSize = WindowPlace.smallest
         let hosting = NSHostingView(rootView: MainView(store: store, place: place, overlays: overlays,
                                                        code: code, sidebarPreferences: sidebarPreferences))
         hosting.sceneBridgingOptions = [] // SwiftUI adds nothing to the title bar; the row is ours
@@ -57,6 +57,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         w.setFrameAutosaveName("MainWindow")
         w.delegate = self
         window = w
+        place.window = w
         // Right-clicks open our glass menu instead of Apple's.
         rightClicks = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] event in
             guard let self, let window = self.window, event.window === window, let content = window.contentView else { return event }
@@ -90,7 +91,12 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func checkLayout(fullScreen: Bool, name: String? = nil) {
         guard let w = window else { return }
         if fullScreen { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { w.toggleFullScreen(nil) } }
-        let wait = name == "codenew" ? 3.2 : fullScreen ? 4 : CommandLine.arguments.contains("-richAnswer") ? 6 : 1.5 // codenew: Bloub has peeked up; rich: typed out
+        var wait = name == "codenew" ? 3.2 : name == "browser" ? 3.4 : fullScreen ? 4
+            : CommandLine.arguments.contains("-richAnswer") ? 6 : 1.5 // codenew: Bloub has peeked up; rich: typed out; browser: he looks
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "-shotAt"), i + 1 < args.count, let seconds = Double(args[i + 1]) {
+            wait = seconds // a picture caught at this moment, for example halfway through typing
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [place] in
             let name = name ?? (fullScreen ? "full" : "window")
             let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
@@ -139,6 +145,69 @@ final class MainWindow: NSObject, NSWindowDelegate {
         Task { await task.terminal.run("ls") }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { // allow the first change; leave the second asking
             if let first = task.entries.first(where: { if case .action = $0.kind { true } else { false } }) { task.answer(first.id, yes: true) }
+        }
+    }
+
+    /// Browser self-test (P4b): a stand-in Claude opens the page he "built" and looks at it; the terminal is open too,
+    /// so both tabs show. He looks again just before the picture, so it shows the "looking" line; the page itself is
+    /// also saved on its own (browser-page.jpg), in case the window picture can't draw the web view.
+    func demoBrowser() {
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-browser-demo-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let page = """
+        <!doctype html><html><head><meta charset="utf-8"><title>Ben R.</title><link rel="stylesheet" href="styles.css"></head>
+        <body><nav><b>Ben R.</b><span>Work</span><span>About</span><span>Contact</span></nav>
+        <h1>I build small things<br>that feel big.</h1><p>Student, maker, notch-app builder.</p>
+        <section><div><i></i><b>Bloub</b></div><div><i></i><b>Voronda</b></div><div><i></i><b>HALO</b></div></section></body></html>
+        """
+        let styles = """
+        body{margin:0;padding:18px 22px;background:#fdfcf8;color:#1b1b1b;font-family:Georgia,serif}
+        nav{display:flex;gap:16px;font:12px -apple-system,sans-serif;margin-bottom:34px}nav b{margin-right:auto}
+        h1{font-size:30px;line-height:1.15;margin:0 0 8px}p{font:13px -apple-system,sans-serif;color:#555;margin:0 0 22px}
+        section{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;font:12px -apple-system,sans-serif}
+        section div{display:flex;flex-direction:column;gap:6px}i{display:block;height:70px;border-radius:8px;background:linear-gradient(135deg,#c9d4f5,#e9d8f2)}
+        """
+        try? Data(page.utf8).write(to: folder.appending(path: "index.html"))
+        try? Data(styles.utf8).write(to: folder.appending(path: "styles.css"))
+        let script = ScriptedClaude([
+            [["type": "thinking", "thinking": "Ben wants to see the page, so I'll open index.html in the browser rather than describe it.", "signature": "s"],
+             ["type": "text", "text": "I'll open the page so you can see it."],
+             ["type": "tool_use", "id": "t1", "name": "open_in_browser", "input": ["target": "index.html"]]],
+            [["type": "tool_use", "id": "t2", "name": "look_at_browser", "input": [:]]],
+            [["type": "thinking", "thinking": "The page loads: header, three project cards. The contact form has no e-mail address yet, so I should mention it.", "signature": "s"],
+             ["type": "text", "text": "Here it is, open on the right. The header and your three projects are done; the contact form still needs your e-mail address."]],
+        ], pause: CommandLine.arguments.contains("-thinkingLive") ? .seconds(60) : .zero)
+        let task = CodeTask(workspace: Workspace(root: folder), mode: .auto, model: .opus, key: "test", caller: script.call)
+        code.openCode = true
+        code.terminalOpen = true
+        code.adopt(task)
+        task.send("Build me a simple portfolio page and show it to me.")
+        Task { await task.terminal.run("ls") }
+        if CommandLine.arguments.contains("-typeAddress") { // types a project file into the address bar, then Return
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                func field(in view: NSView) -> NSTextField? {
+                    if let f = view as? NSTextField, f.placeholderString == "Address, project file or search"
+                        || f.placeholderAttributedString?.string == "Address, project file or search" { return f }
+                    return view.subviews.lazy.compactMap(field).first
+                }
+                guard let window = self?.window, let content = window.contentView, let address = field(in: content) else { return }
+                window.makeFirstResponder(address)
+                address.currentEditor()?.selectAll(nil)
+                if CommandLine.arguments.contains("-clearAddress") { // empties it and clicks away, without Return
+                    address.currentEditor()?.deleteBackward(nil)
+                    window.makeFirstResponder(nil)
+                    return
+                }
+                address.currentEditor()?.insertText("styles.css")
+                address.currentEditor()?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.9) {
+            Task {
+                let (_, picture) = await task.browser.look()
+                let out = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout/browser-page.jpg")
+                try? picture?.write(to: out)
+            }
         }
     }
 
@@ -242,6 +311,8 @@ final class MainWindow: NSObject, NSWindowDelegate {
     /// Centred on the traffic lights in a window; in full screen there are none, so a compact row like Claude's.
     var rowHeight: CGFloat { fullScreen ? 40 : lightsMiddle * 2 }
     var fullScreen = false
+    @ObservationIgnored weak var window: NSWindow? // Code mode widens it when a column opens
+    static let smallest = NSSize(width: 640, height: 420)
 }
 
 /// The chats you opened, like a browser's history: back and forward step through it. nil is a new, empty chat.
@@ -284,7 +355,7 @@ struct MainView: View {
     let code: CodeSessions
     @Bindable var sidebarPreferences: SidebarPreferences
     @State private var mode = AppMode.chat
-    @State private var columns = NavigationSplitViewVisibility.all
+    @State private var columns: NavigationSplitViewVisibility = CommandLine.arguments.contains("-hideSidebar") ? .detailOnly : .all // self-test: header room
     @State private var sidebarWidth: CGFloat = 250
     @State private var history = History()
     /// Narrowest sidebar: the title row (traffic lights, three buttons, Chat/Code) and "New chat" still fit.
@@ -366,6 +437,12 @@ struct MainView: View {
     /// In full screen the toolbar hides and each column starts at the very top, so each one leaves room for the row
     /// itself. (Room added around the split view from outside is ignored by its columns.)
     private var rowRoom: CGFloat { place.fullScreen ? place.rowHeight + Self.fullScreenTop : 0 }
+    /// With the sidebar hidden, the title row's buttons sit over the top of Code's session header: it leaves them room.
+    private var headerRoom: (leading: CGFloat, trailing: CGFloat) {
+        guard columns == .detailOnly else { return (0, 0) }
+        return sidebarPreferences.position == .left ? (Self.sidebarMin - 10, 0) : (0, 100) // the row's end; Chat/Code on the right
+    }
+
     /// In full screen nothing sits above the row, so it keeps a little room from the screen's top edge (Ben, 24 Nov).
     static let fullScreenTop: CGFloat = 6
 
@@ -415,7 +492,7 @@ struct MainView: View {
                     } else {
                         switch mode {
                         case .chat: ChatView(store: store)
-                        case .code: CodeView(sessions: code, place: place, top: rowRoom)
+                        case .code: CodeView(sessions: code, place: place, top: rowRoom, headerRoom: headerRoom)
                         }
                     }
                 }
@@ -605,6 +682,7 @@ struct MessageRow: View {
     var edit: (() -> Void)? = nil       // only on your last question, when Bloub isn't busy
     var folder: URL? = nil              // where attached files are kept, to show them above your question
     @State private var hovering = false
+    @State private var typed = false // the answer has finished typing itself out
     /// Room left of Bloub's answers, where he sits.
     static let gutter: CGFloat = 44
 
@@ -653,13 +731,16 @@ struct MessageRow: View {
             .background { if home { WindowProbe(name: "home") } }
             .padding(.leading, Self.gutter)
         case .assistant:
+            let settled = !fresh || (typed && message.cost != nil) // sources and buttons wait until the last letter is out
             VStack(alignment: .leading, spacing: 6) {
                 if let steps = message.steps, !steps.isEmpty { WebSteps(steps: steps).padding(.bottom, 4) }
-                AnswerView(text: message.text, typing: fresh)
+                AnswerView(text: message.text, typing: fresh, typed: $typed)
                     .font(.system(size: 17))
                     .lineSpacing(3)
                     .textSelection(.enabled)
-                if let sources = message.sources, !sources.isEmpty { SourcesLine(sources: sources).padding(.top, 2) }
+                if let sources = message.sources, !sources.isEmpty {
+                    SourcesLine(sources: sources).padding(.top, 2).opacity(settled ? 1 : 0).allowsHitTesting(settled)
+                }
                 HStack(spacing: 2) {
                     if message.stopped == true {
                         Text("Stopped").font(.system(size: 13)).foregroundStyle(.secondary).padding(.horizontal, 8)
@@ -682,7 +763,10 @@ struct MessageRow: View {
                     .opacity(latest || hovering ? 1 : 0)
                 }
                 .padding(.leading, -8) // the buttons' words line up with the answer
+                .opacity(settled ? 1 : 0)
+                .allowsHitTesting(settled)
             }
+            .animation(.easeOut(duration: 0.25), value: settled)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
             .background { if home { WindowProbe(name: "home") } }

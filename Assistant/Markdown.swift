@@ -12,11 +12,13 @@ nonisolated enum MarkdownBlock: Equatable {
     case quote(String)
     case rule
 
-    /// How many letters it shows, for typing it out.
+    /// How many letters it shows, for typing it out: the letters you see, not the ** _ ` and link addresses in the
+    /// text (counting those made a list stall for a moment after each item with bold words, Ben 24 Nov).
     var length: Int {
         switch self {
-        case .heading(_, let t), .paragraph(let t), .quote(let t), .code(_, let t): t.count
-        case .list(_, _, let items): items.reduce(0) { $0 + $1.count + 2 }
+        case .heading(_, let t), .paragraph(let t), .quote(let t): Markdown.inline(t).characters.count
+        case .code(_, let t): t.count
+        case .list(_, _, let items): items.reduce(0) { $0 + Markdown.inline($1).characters.count + 2 }
         case .rule: 1
         }
     }
@@ -109,6 +111,7 @@ nonisolated enum Markdown {
 struct AnswerView: View {
     let text: String
     var typing = false
+    var typed: Binding<Bool>? = nil // false while letters are still coming out: sources and buttons wait for it (Ben, 24 Nov)
     @State private var shown = 0.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -124,12 +127,14 @@ struct AnswerView: View {
         }
         .tint(bloubTint) // links
         .task(id: typing ? text : "") {
+            typed?.wrappedValue = !typing || reduceMotion
             guard typing else { return }
             let total = Double(starts.last ?? 0) + 4 // 4 past the end, so the last letters finish fading in
-            while !reduceMotion, shown < total, !Task.isCancelled { // about 60 letters a second, faster when far behind
-                shown = min(total, shown + max(60, (total - shown) / 3) / 60)
+            while !reduceMotion, shown < total, !Task.isCancelled { // about 100 letters a second, faster when far behind
+                shown = min(total, shown + max(100, (total - shown) / 3) / 60)
                 try? await Task.sleep(for: .milliseconds(16))
             }
+            if !Task.isCancelled { typed?.wrappedValue = true }
         }
     }
 
@@ -149,7 +154,7 @@ struct AnswerView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
         case .list(let ordered, let start, let items):
-            let starts = items.reduce(into: [0]) { $0.append($0.last! + $1.count + 2) }
+            let starts = items.reduce(into: [0]) { $0.append($0.last! + Markdown.inline($1).characters.count + 2) }
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(items.indices, id: \.self) { i in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {

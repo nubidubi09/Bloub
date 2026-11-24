@@ -1,10 +1,13 @@
 import SwiftUI
 
-/// What Bloub did on the web for an answer (P4a): live while he searches, folded to one line once he answered.
+/// What Bloub thought and did on the web for an answer (P4a; his thinking since 24 Nov). Live: a line per search and
+/// page, and "Thinking ›" for his thoughts, which change too fast to read: they open with the arrow (Ben, 24 Nov).
+/// Finished: one line on top that opens the details.
 struct WebSteps: View {
     let steps: [Claude.Step]
     var live = false
-    @State private var open = false
+    @State private var open = false              // finished: the whole list
+    @State private var openThoughts = Set<Int>() // live: the thoughts you opened
 
     /// One line per search or page; a search's result count sits at the end of its line.
     private var lines: [(icon: String, text: String, count: String?)] {
@@ -15,6 +18,7 @@ struct WebSteps: View {
                 if let last = lines.indices.last, lines[last].icon == "search" { lines[last].count = step.line }
             case .searching: lines.append(("search", step.line, nil))
             case .reading: lines.append(("web", step.line, nil))
+            case .thinking: lines.append(("sparkle", step.line, nil))
             }
         }
         return lines
@@ -23,30 +27,34 @@ struct WebSteps: View {
     var body: some View {
         let lines = lines
         VStack(alignment: .leading, spacing: 4) {
-            if live || open {
-                ForEach(lines.indices, id: \.self) { i in
-                    let now = live && i == lines.count - 1 && lines[i].icon == "web"
-                    HStack(spacing: 8) {
-                        InkIcon(lines[i].icon, size: 13)
-                        Text(now ? lines[i].text.replacingOccurrences(of: "Read ", with: "Reading ") + "…" : lines[i].text)
-                            .foregroundStyle(now ? AnyShapeStyle(bloubTint) : AnyShapeStyle(.secondary))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if let count = lines[i].count { Spacer(minLength: 8); Text(count).font(.system(size: 12)) }
-                    }
-                }
-            }
             if !live {
                 Button { withAnimation(.spring(duration: 0.3)) { open.toggle() } } label: {
                     HStack(spacing: 6) {
-                        InkIcon("web", size: 13)
+                        InkIcon(lines.contains { $0.icon != "sparkle" } ? "web" : "sparkle", size: 13)
                         Text(summary)
                         InkIcon("chevron-right", size: 10).rotationEffect(.degrees(open ? 90 : 0))
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(open ? "Hide web steps" : "Show web steps")
+                .accessibilityLabel(open ? "Hide steps" : "Show steps")
+            }
+            if live || open {
+                ForEach(lines.indices, id: \.self) { i in
+                    if lines[i].icon == "sparkle" {
+                        thought(lines[i].text, at: i, now: live && i == lines.count - 1)
+                    } else {
+                        let now = live && i == lines.count - 1 && lines[i].icon == "web"
+                        HStack(spacing: 8) {
+                            InkIcon(lines[i].icon, size: 13)
+                            Text(now ? lines[i].text.replacingOccurrences(of: "Read ", with: "Reading ") + "…" : lines[i].text)
+                                .foregroundStyle(now ? AnyShapeStyle(bloubTint) : AnyShapeStyle(.secondary))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if let count = lines[i].count { Spacer(minLength: 8); Text(count).font(.system(size: 12)) }
+                        }
+                    }
+                }
             }
         }
         .font(.system(size: 13.5))
@@ -55,11 +63,46 @@ struct WebSteps: View {
         .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.12)).frame(width: 2) }
     }
 
+    /// A stretch of thinking. Live: "Thinking ›" (or "Thought ›" once he went on), the words only when you open it.
+    /// In the opened finished list: just the words, the line above already says "Thought" (it showed twice before).
+    @ViewBuilder private func thought(_ text: String, at i: Int, now: Bool) -> some View {
+        let words = Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            .font(.system(size: 13))
+            .fixedSize(horizontal: false, vertical: true)
+        if live {
+            let shown = openThoughts.contains(i)
+            VStack(alignment: .leading, spacing: 3) {
+                Button {
+                    withAnimation(.spring(duration: 0.3)) { if shown { openThoughts.remove(i) } else { openThoughts.insert(i) } }
+                } label: {
+                    HStack(spacing: 6) {
+                        InkIcon("sparkle", size: 13)
+                        Text(now ? "Thinking" : "Thought")
+                        InkIcon("chevron-right", size: 10).rotationEffect(.degrees(shown ? 90 : 0))
+                    }
+                    .foregroundStyle(now ? AnyShapeStyle(bloubTint) : AnyShapeStyle(.secondary))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(shown ? "Hide his thoughts" : "Show his thoughts")
+                if shown { words.padding(.leading, 19) }
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                InkIcon("sparkle", size: 13)
+                words
+            }
+        }
+    }
+
     private var summary: String {
+        let thought = steps.contains { if case .thinking = $0 { true } else { false } }
         let searched = steps.filter { if case .searching = $0 { true } else { false } }.count
         let read = steps.filter { if case .reading = $0 { true } else { false } }.count
-        return [searched > 0 ? "Searched the web\(searched > 1 ? " \(searched) times" : "")" : nil,
-                read > 0 ? "read \(read) \(read == 1 ? "page" : "pages")" : nil].compactMap { $0 }.joined(separator: ", ")
+        let line = [thought ? "thought" : nil,
+                    searched > 0 ? "searched the web\(searched > 1 ? " \(searched) times" : "")" : nil,
+                    read > 0 ? "read \(read) \(read == 1 ? "page" : "pages")" : nil].compactMap { $0 }.joined(separator: ", ")
+        return line.prefix(1).uppercased() + line.dropFirst() // "Read 1 page", not "read 1 page"
     }
 }
 

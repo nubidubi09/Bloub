@@ -14,14 +14,22 @@ nonisolated enum Claude {
         case step(Step)                          // P4a: what Bloub does on the web, as it happens
         case source(title: String, url: String)  // a page a fact in the answer comes from
         case searches(Int)                       // web searches so far in this answer ($10 per 1,000)
+        case thinking(String)                    // a piece of the summary of what he thinks (Ben, 24 Nov)
     }
+
+    /// Asks for a readable summary of Claude's thinking: without it the thinking text comes back empty on Opus 5.5,
+    /// Sonnet 5.5 and Haiku 5.5, and the wait looks like a long silence (docs read 24 Nov). Thinking is billed the
+    /// same either way.
+    static let thinking: [String: Any] = ["type": "adaptive", "display": "summarized"]
 
     enum Step: Equatable, Codable, Sendable {
         case searching(String), found(Int), reading(String)
+        case thinking(String) // what he thought, as Claude summarises it
 
         /// The line shown above the answer.
         var line: String {
             switch self {
+            case .thinking(let summary): summary
             case .searching(let query): "Searched the web for “\(query)”"
             case .found(let count): "\(count) \(count == 1 ? "result" : "results")"
             case .reading(let url): "Read \(url.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "www.", with: ""))"
@@ -122,6 +130,7 @@ nonisolated enum Claude {
                         ]
                         if web { body["tools"] = webTools(model) }
                         if model == .opus { body["output_config"] = ["effort": "medium"] } // Opus 5.5's default, said out loud
+                        body["thinking"] = thinking
                         if model != .haiku { body["fallbacks"] = "default" }
                         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -175,10 +184,13 @@ nonisolated enum Claude {
         }
     }
 
-    /// One whole answer at once, for Code mode: Claude's blocks (thinking included) come back complete, so they can be
-    /// sent back unchanged in the next request, as the API requires for a task that uses tools.
-    static func call(body: Data, key: String) async throws -> Data {
+    /// One whole answer, for Code mode and memory: streamed, so his thinking can show while he works (`thinking`
+    /// gets the summary so far), then handed back as one answer. The blocks are rebuilt exactly (thinking and its
+    /// signature included), so they can go back unchanged in the next request, as the API requires with tools.
+    static func call(body: Data, key: String, thinking: (@Sendable (String) -> Void)? = nil) async throws -> Data {
         guard !key.isEmpty else { throw Failure.noKey }
+        var json = try JSONSerialization.jsonObject(with: body) as? [String: Any] ?? [:]
+        json["stream"] = true
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         request.httpMethod = "POST"
         request.timeoutInterval = 600 // a long piece of work can take minutes
@@ -186,16 +198,37 @@ nonisolated enum Claude {
         request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta") // for "fallbacks" in the body
-        request.httpBody = body
-        let (data, response): (Data, URLResponse)
+        request.httpBody = try JSONSerialization.data(withJSONObject: json)
+        let (bytes, response): (URLSession.AsyncBytes, URLResponse)
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
         } catch {
             throw Failure.network
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { throw failure(status: status, body: data) }
-        return data
+        if status != 200 {
+            var text = ""
+            for try await line in bytes.lines { text += line }
+            throw failure(status: status, body: Data(text.utf8))
+        }
+        var collector = Collector(numbering: nil) // no citation numbers: Code shows its sources as a line
+        var usage = (input: 0, output: 0)
+        do {
+            for try await line in bytes.lines {
+                guard line.hasPrefix("data:"),
+                      let event = try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any] else { continue }
+                for got in try collector.consume(event) {
+                    if case .usage(let i, let o) = got { usage = (i >= 0 ? i : usage.input, o) }
+                    if case .thinking = got { thinking?(collector.thought) }
+                }
+            }
+        } catch let failure as Failure {
+            throw failure
+        } catch {
+            throw Failure.network
+        }
+        guard collector.stop != nil else { throw Failure.network } // the stream ended before Claude finished
+        return try collector.answer(usage: usage)
     }
 
     /// One server-sent event's data on its own (tests); a whole answer goes through a `Collector`.
@@ -212,6 +245,7 @@ nonisolated enum Claude {
         private(set) var blocks: [[String: Any]] = []
         private(set) var stop: String?
         private(set) var searches = 0
+        private(set) var thought = ""             // the summaries of his thinking so far, one paragraph per block
         private var json: [Int: String] = [:]     // a tool's input, arriving in pieces
         private var cited: [Int: [Int]] = [:]     // which numbered sources each text block cites
         private var urls: [String] = []           // numbered sources, in order
@@ -231,6 +265,7 @@ nonisolated enum Claude {
             case "content_block_start":
                 guard let block = event["content_block"] as? [String: Any] else { return [] }
                 blocks.append(block)
+                if block["type"] as? String == "thinking", !thought.isEmpty { thought += "\n\n" }
                 if block["type"] as? String == "web_search_tool_result", let results = block["content"] as? [Any] {
                     return [.step(.found(results.count))]
                 }
@@ -248,7 +283,10 @@ nonisolated enum Claude {
                 case "input_json_delta":
                     json[i, default: ""] += delta["partial_json"] as? String ?? ""
                 case "thinking_delta":
-                    blocks[i]["thinking"] = (blocks[i]["thinking"] as? String ?? "") + (delta["thinking"] as? String ?? "")
+                    let piece = delta["thinking"] as? String ?? ""
+                    blocks[i]["thinking"] = (blocks[i]["thinking"] as? String ?? "") + piece
+                    thought += piece
+                    return piece.isEmpty ? [] : [.thinking(piece)]
                 case "signature_delta":
                     blocks[i]["signature"] = delta["signature"]
                 case "citations_delta":
@@ -299,6 +337,15 @@ nonisolated enum Claude {
             default:
                 return []
             }
+        }
+
+        /// The whole answer as the API gives it without streaming: blocks, why it stopped, what it used.
+        func answer(usage: (input: Int, output: Int)) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "content": blocks, "stop_reason": stop ?? "end_turn",
+                "usage": ["input_tokens": usage.input, "output_tokens": usage.output,
+                          "server_tool_use": ["web_search_requests": searches]],
+            ])
         }
 
         /// Gives a cited page its number (the first time) and remembers that block `i` cites it.

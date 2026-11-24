@@ -136,7 +136,7 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
         let body: [String: Any] = ["model": AIModel.haiku.rawValue, "max_tokens": 4000, "system": system,
                                    "messages": [["role": "user", "content": content]],
                                    "output_config": ["effort": "low", "format": ["type": "json_schema", "schema": schema]]]
-        guard let data = try? JSONSerialization.data(withJSONObject: body), let answer = try? await caller(data, key()),
+        guard let data = try? JSONSerialization.data(withJSONObject: body), let answer = try? await caller(data, key(), nil),
               let json = try? JSONSerialization.jsonObject(with: answer) as? [String: Any],
               json["stop_reason"] as? String != "refusal",
               let text = (json["content"] as? [[String: Any]])?.first(where: { $0["type"] as? String == "text" })?["text"] as? String

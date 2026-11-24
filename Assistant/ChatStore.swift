@@ -322,6 +322,11 @@ private nonisolated struct Saved: Codable {
                     web { $0.sources = sources }
                 case .searches(let n):
                     searches = n
+                case .thinking(let piece): // one growing "thought" step per stretch of thinking
+                    if case .thinking(let sofar)? = steps.last { steps[steps.count - 1] = .thinking(sofar + piece) }
+                    else { steps.append(.thinking(piece)) }
+                    if answer == nil { liveSteps[id] = steps }
+                    web { $0.steps = steps }
                 }
             }
         } catch {

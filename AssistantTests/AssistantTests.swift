@@ -942,3 +942,190 @@ import PDFKit
         #expect(tools.contains("web_search") && tools.contains("web_fetch")) // Code mode can search too
     }
 }
+
+/// P4b: Bloub's browser in Code mode. Pages load from files on this Mac only: tests never reach the internet.
+@MainActor struct BrowserTests {
+    private func wait(_ done: () -> Bool) async { // a web view starts slower than the rest: up to 15 s
+        for _ in 0..<750 where !done() { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    @Test func theAddressBarUnderstandsAddressesFilesAndSearches() throws {
+        let root = tempFolder()
+        try Data("<h1>Hi</h1>".utf8).write(to: root.appending(path: "index.html"))
+        #expect(Browser.target("https://apple.com/mac", root: root) == URL(string: "https://apple.com/mac"))
+        #expect(Browser.target("localhost:3000", root: root) == URL(string: "http://localhost:3000"))
+        #expect(Browser.target("index.html", root: root) == root.appending(path: "index.html"))
+        #expect(Browser.target(root.lastPathComponent + "/index.html", root: root) == root.appending(path: "index.html")) // as it shows
+        #expect(Browser.shown(root.appending(path: "index.html"), root: root) == root.lastPathComponent + "/index.html")
+        #expect(Browser.target("apple.com", root: root) == URL(string: "https://apple.com"))
+        #expect(Browser.target("best pizza dough", root: root)?.absoluteString == "https://duckduckgo.com/?q=best%20pizza%20dough")
+        #expect(Browser.target("missing.html", root: root)?.host() == "missing.html") // not in the project: read as a web address
+        #expect(Browser.target("   ", root: root) == nil)
+    }
+
+    @Test func bloubOpensHisPageAndLooksAtIt() async throws {
+        let root = tempFolder()
+        try Data("<html><head><title>Portfolio</title></head><body><h1>I build small things</h1></body></html>".utf8)
+            .write(to: root.appending(path: "index.html"))
+        let claude = ScriptedClaude([
+            [["type": "tool_use", "id": "t1", "name": "open_in_browser", "input": ["target": "index.html"]]],
+            [["type": "tool_use", "id": "t2", "name": "look_at_browser", "input": [:]]],
+            [["type": "tool_use", "id": "t3", "name": "look_at_browser", "input": [:]]],
+            [["type": "text", "text": "Here it is."]],
+        ])
+        let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        var shown = 0
+        task.showBrowser = { shown += 1 }
+        task.send("Show me the page")
+        await wait { !task.working && claude.sent.count == 4 }
+        #expect(claude.sent.count == 4)
+        #expect(shown == 3) // the column opens every time he uses the browser
+        #expect(task.browser.title == "Portfolio")
+        let lines = task.entries.compactMap { if case .browser(let line, let looked) = $0.kind { (line, looked) } else { nil } }
+        #expect(lines.map(\.0) == ["Opened index.html in the browser", "Looked at the page", "Looked at the page"])
+        // What he got back: a note that it's open, then the page's text, and a picture of it.
+        let results = (claude.sent[3]["messages"] as? [[String: Any]] ?? []).compactMap { ($0["content"] as? [[String: Any]])?.first }
+            .filter { $0["type"] as? String == "tool_result" }
+        #expect((results.first?["content"] as? String)?.hasPrefix("Opened index.html (“Portfolio”)") == true)
+        let first = results.count > 1 ? results[1]["content"] as? [[String: Any]] ?? [] : []
+        let last = results.last?["content"] as? [[String: Any]] ?? []
+        #expect((last.first?["text"] as? String)?.contains("I build small things") == true)
+        if last.contains(where: { $0["type"] as? String == "image" }) { // only the newest picture is sent again
+            #expect(!first.contains { $0["type"] as? String == "image" })
+        }
+        let tools = (claude.sent.first?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        #expect(tools.contains("open_in_browser") && tools.contains("look_at_browser"))
+    }
+
+    @Test func bloubCanOnlyOpenFilesOfTheProject() async throws {
+        let root = tempFolder(), outside = tempFolder()
+        try Data("secret".utf8).write(to: outside.appending(path: "notes.html"))
+        let claude = ScriptedClaude([
+            [["type": "tool_use", "id": "t1", "name": "open_in_browser", "input": ["target": outside.appending(path: "notes.html").path]]],
+            [["type": "tool_use", "id": "t2", "name": "look_at_browser", "input": [:]]],
+        ])
+        let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.send("open it")
+        await wait { !task.working && claude.sent.count == 3 }
+        let results = (claude.sent.last?["messages"] as? [[String: Any]] ?? []).compactMap { ($0["content"] as? [[String: Any]])?.first }
+            .filter { $0["type"] as? String == "tool_result" }
+        #expect(results.count == 2 && results.allSatisfy { $0["is_error"] as? Bool == true })
+        #expect(task.browser.url == nil)
+    }
+
+    @Test func browserAndTerminalShareTheColumn() {
+        let sessions = CodeSessions(file: tempFolder().appending(path: "s.json"))
+        #expect(sessions.shownTool == nil)
+        sessions.toggle(.terminal)
+        #expect(sessions.shownTool == .terminal)
+        sessions.toggle(.browser)
+        #expect(sessions.shownTool == .browser) // the one you opened last is in front
+        sessions.tool = .terminal
+        #expect(sessions.shownTool == .terminal)
+        sessions.toggle(.terminal) // closing the front tab shows the other one
+        #expect(sessions.shownTool == .browser)
+        #expect(CodeView.toolWidth(1400) == 480 && CodeView.toolWidth(990) == 320 && CodeView.toolWidth(1100) == 390)
+    }
+}
+
+/// Ben, 24 Nov: Bloub's thinking shows (as a summary) while he works, then folds into the steps above his answer.
+@MainActor struct ThinkingTests {
+    private func events(_ lines: [String]) throws -> (Claude.Collector, [Claude.Event]) {
+        var c = Claude.Collector(numbering: nil), got: [Claude.Event] = []
+        for line in lines { got += try c.consume(JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]) }
+        return (c, got)
+    }
+
+    @Test func thinkingIsShownAndItsBlockKeptExactly() throws {
+        let (c, got) = try events([
+            #"{"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":1}}}"#,
+            #"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
+            #"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Check the "}}"#,
+            #"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"site first."}}"#,
+            #"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}"#,
+            #"{"type":"content_block_stop","index":0}"#,
+            #"{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
+            #"{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Then answer."}}"#,
+            #"{"type":"content_block_stop","index":1}"#,
+            #"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20}}"#,
+        ])
+        #expect(got.filter { if case .thinking = $0 { true } else { false } } == [.thinking("Check the "), .thinking("site first."), .thinking("Then answer.")])
+        #expect(c.thought == "Check the site first.\n\nThen answer.")
+        #expect(c.blocks.first?["thinking"] as? String == "Check the site first." && c.blocks.first?["signature"] as? String == "sig")
+        // Code mode gets it as one whole answer, as without streaming.
+        let whole = try JSONSerialization.jsonObject(with: c.answer(usage: (50, 20))) as? [String: Any]
+        #expect(whole?["stop_reason"] as? String == "end_turn")
+        #expect((whole?["usage"] as? [String: Any])?["output_tokens"] as? Int == 20)
+        #expect((whole?["content"] as? [[String: Any]])?.count == 2)
+    }
+
+    @Test func chatFoldsItsThinkingIntoOneStep() async throws {
+        let s = ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "th-\(UUID().uuidString).json")) { _, _, _, _ in
+            AsyncThrowingStream { go in
+                go.yield(.thinking("Look it "))
+                go.yield(.thinking("up."))
+                go.yield(.step(.reading("https://a.example")))
+                go.yield(.thinking("Got it."))
+                go.yield(.text("330 m."))
+                go.yield(.usage(input: 10, output: 5))
+                go.finish()
+            }
+        }
+        let id = s.newChat()
+        s.ask("How tall?", in: id)
+        await finished(s, id)
+        #expect(s.chat(id)?.messages.last?.steps == [.thinking("Look it up."), .reading("https://a.example"), .thinking("Got it.")])
+    }
+
+    @Test func codeModeShowsThinkingLiveThenAsAStep() async throws {
+        let claude = ScriptedClaude([[["type": "thinking", "thinking": "Read the file first.", "signature": "s"],
+                                      ["type": "text", "text": "Done."]]], pause: .milliseconds(600))
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.send("go")
+        for _ in 0..<50 where task.thinkingNow.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(task.thinkingNow == "Read the file first.") // while he waits for the rest of the answer
+        for _ in 0..<100 where task.working { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(task.thinkingNow.isEmpty)
+        #expect(task.entries.contains { if case .web(.thinking("Read the file first.")) = $0.kind { true } else { false } })
+        #expect((claude.sent.first?["thinking"] as? [String: Any])?["display"] as? String == "summarized")
+    }
+
+    @Test func theEnvironmentPanelMakesRoomForTheBrowser() {
+        let sessions = CodeSessions(file: tempFolder().appending(path: "s.json"))
+        #expect(sessions.environmentOpen)
+        sessions.toggle(.browser)
+        #expect(!sessions.environmentOpen) // the browser opened: the panel made room
+        sessions.toggle(.browser)
+        #expect(sessions.environmentOpen) // and comes back when it closes
+        sessions.toggleEnvironment()      // hidden by hand: it stays hidden after the browser
+        sessions.toggle(.browser)
+        sessions.toggle(.browser)
+        #expect(!sessions.environmentOpen)
+        sessions.toggle(.terminal)        // the terminal doesn't move it
+        #expect(!sessions.environmentOpen)
+        #expect(CodeView.toolWidth(1400, panel: false) == 770 && CodeView.toolWidth(1000, panel: false) == 580)
+    }
+}
+
+@MainActor struct PolishTests {
+    @Test func typingCountsTheLettersYouSeeNotTheMarkdownSymbols() {
+        let text = "Use **bold** and `code` and [a link](https://example.com/very/long/address)."
+        let seen = Markdown.inline(text).characters.count
+        #expect(Markdown.blocks(text).first?.length == seen)
+        #expect(seen < text.count - 30) // the symbols and the address are not counted
+        #expect(MarkdownBlock.list(ordered: false, start: 1, items: ["**a**", "b"]).length == (1 + 2) + (1 + 2))
+    }
+
+    @Test func timeAgoIsReadable() {
+        let now = Date()
+        #expect(CodeAnswer.ago(now.addingTimeInterval(-20), now: now) == "Just now")
+        #expect(CodeAnswer.ago(Date().addingTimeInterval(-130)).contains("2 minutes ago"))
+    }
+
+    @Test func codeEntriesRememberWhenTheyHappened() throws {
+        let entry = CodeTask.Entry(kind: .bloub("hi"))
+        #expect(entry.date != nil)
+        let old = try JSONDecoder().decode(CodeTask.Entry.self, from: Data(#"{"id":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F","kind":{"bloub":{"_0":"hi"}}}"#.utf8))
+        #expect(old.date == nil) // sessions saved before have none: no time is shown
+    }
+}

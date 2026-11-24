@@ -8,6 +8,10 @@ import os
     var current: CodeTask?                // nil = the new-session screen
     var folder: URL?                      // the folder the next new session works in
     var terminalOpen = false
+    private(set) var browserOpen = false
+    var tool = Tool.browser               // which one the column shows when both are open
+    private(set) var environmentOpen = true
+    private var hidForBrowser = false     // the panel made room for the browser: it comes back when the browser closes
     var openCode = false                  // the self-test opens the app in Code mode
     private let file: URL
 
@@ -63,6 +67,38 @@ import os
     private func watch(_ task: CodeTask) {
         task.brain = .shared
         task.didChange = { [weak self] in self?.save() }
+        task.showBrowser = { [weak self, weak task] in // Bloub opened or looks at a page: you see it at once
+            guard let self, self.current === task else { return }
+            self.browser(true)
+            self.tool = .browser
+        }
+    }
+
+    enum Tool { case browser, terminal }
+
+    /// What the column on the right shows: the tab you picked, or whichever of the two is open.
+    var shownTool: Tool? {
+        if browserOpen && (tool == .browser || !terminalOpen) { return .browser }
+        return terminalOpen ? .terminal : nil
+    }
+
+    func toggle(_ which: Tool) {
+        if which == .browser { browser(!browserOpen) } else { terminalOpen.toggle() }
+        if which == .browser ? browserOpen : terminalOpen { tool = which }
+    }
+
+    /// The header's button: you hide or show the Environment panel yourself.
+    func toggleEnvironment() {
+        environmentOpen.toggle()
+        hidForBrowser = false
+    }
+
+    /// Ben, 24 Nov: the Environment panel makes room when the browser opens, and comes back when it closes.
+    private func browser(_ open: Bool) {
+        guard open != browserOpen else { return }
+        browserOpen = open
+        if open, environmentOpen { environmentOpen = false; hidForBrowser = true }
+        if !open, hidForBrowser { environmentOpen = true; hidForBrowser = false }
     }
 
     func save() {
@@ -139,26 +175,78 @@ struct SessionSidebar: View {
 }
 
 /// Code mode: the new-session screen (pick a folder, Bloub peeking behind the picker) or a session, with the
-/// environment panel and, when open, the terminal on the far right.
+/// environment panel and, when open, the browser and the terminal on the far right.
 struct CodeView: View {
     @Bindable var sessions: CodeSessions
     let place: WindowPlace
     var top: CGFloat = 0 // room for the title row in full screen: only the middle column has the row above it
+    var headerRoom: (leading: CGFloat, trailing: CGFloat) = (0, 0) // the title row's buttons, when the sidebar is hidden
+    @State private var width: CGFloat = 0
+
+    static let chatMin: CGFloat = 380, panel: CGFloat = 290, toolMin: CGFloat = 320
+
+    /// The browser or terminal gives way first: down to 320; up to 480, or 770 when the Environment panel has made
+    /// room. The chat keeps the rest, at least 420 when it can.
+    // shortcut: below 990 pt with the panel open (full screen on a screen under 1280 pt with the sidebar open) the
+    // columns overflow; the panel could fold away there if such screens matter
+    static func toolWidth(_ width: CGFloat, panel: Bool = true) -> CGFloat {
+        let beside = panel ? Self.panel : 0
+        return min(480 + Self.panel - beside, max(toolMin, width - beside - 420))
+    }
 
     var body: some View {
-        HStack(spacing: 0) {
+        Group {
             if let task = sessions.current {
-                SessionView(task: task, sessions: sessions).padding(.top, top)
-                EnvironmentPanel(task: task, terminalOpen: $sessions.terminalOpen)
-                if sessions.terminalOpen {
-                    TerminalColumn(terminal: task.terminal, open: $sessions.terminalOpen)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                // A solid header over everything, with a line under it, like Claude's (Ben, 24 Nov); the columns below.
+                VStack(spacing: 0) {
+                    SessionHeader(title: task.title, sessions: sessions, height: place.rowHeight,
+                                  top: place.fullScreen ? MainView.fullScreenTop : 0, room: headerRoom)
+                    HStack(spacing: 0) {
+                        SessionView(task: task, sessions: sessions)
+                        if sessions.environmentOpen {
+                            EnvironmentPanel(task: task, sessions: sessions)
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
+                        }
+                        if let tool = sessions.shownTool {
+                            ToolColumn(sessions: sessions, task: task, tool: tool)
+                                .frame(width: Self.toolWidth(width, panel: sessions.environmentOpen))
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
+                        }
+                    }
                 }
+                .ignoresSafeArea(.container, edges: .top) // the header sits in the title band, level with the traffic lights
             } else {
-                NewSession(sessions: sessions, place: place).padding(.top, top)
+                HStack(spacing: 0) { NewSession(sessions: sessions, place: place).padding(.top, top) }
             }
         }
-        .animation(.spring(duration: 0.35), value: sessions.terminalOpen)
+        .animation(.spring(duration: 0.35), value: sessions.shownTool)
+        .animation(.spring(duration: 0.35), value: sessions.environmentOpen)
+        // Written after the layout pass, like the sidebar's width (a write during it crashed the app, 24 Nov).
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { new in
+            DispatchQueue.main.async {
+                if abs(width - new) >= 1 { width = new }
+                fit()
+            }
+        }
+        .onChange(of: sessions.shownTool) { fit() }
+        .onChange(of: sessions.environmentOpen) { fit() }
+        .onChange(of: sessions.current == nil) { fit() }
+        .onDisappear { place.window?.minSize.width = WindowPlace.smallest.width }
+    }
+
+    /// Ben, 24 Nov: opening the browser or the terminal must never push the Environment panel out of the window.
+    /// So the window can't get narrower than the open columns need, and widens (up to the screen) when one opens.
+    private func fit() {
+        guard let window = place.window, width > 0 else { return }
+        let needed = sessions.current == nil ? 0
+            : Self.chatMin + (sessions.environmentOpen ? Self.panel : 0) + (sessions.shownTool == nil ? 0 : Self.toolMin)
+        let beside = window.frame.width - width // the sidebar
+        window.minSize.width = max(WindowPlace.smallest.width, beside + needed)
+        guard width < needed - 0.5, !window.styleMask.contains(.fullScreen), let screen = window.screen?.visibleFrame else { return }
+        var frame = window.frame
+        frame.size.width = min(screen.width, frame.width + needed - width)
+        frame.origin.x = max(screen.minX, min(frame.minX, screen.maxX - frame.width))
+        window.setFrame(frame, display: true, animate: true)
     }
 }
 
@@ -242,6 +330,7 @@ private struct SessionView: View {
     let sessions: CodeSessions
     @State private var text = ""
     @State private var seen: Set<UUID>? // what was already there when the session opened: shown, not typed again
+    @State private var typedOut = Set<UUID>() // answers whose last letter is out: the sources under them wait for it
 
     var body: some View {
         VStack(spacing: 0) {
@@ -253,7 +342,7 @@ private struct SessionView: View {
                         ForEach(items) { item in
                             switch item {
                             case .entry(let entry):
-                                row(entry, latest: entry.id == home)
+                                row(entry)
                                     .background { if entry.id == home { WindowProbe(name: "home") } } // floating Bloub sits here
                                     .padding(.leading, { if case .you = entry.kind { 0 } else { MessageRow.gutter } }())
                                     .id(entry.id)
@@ -292,7 +381,7 @@ private struct SessionView: View {
             CodeBar(folder: task.workspace.root, model: task.model, mode: task.mode, used: Double(task.lastRead) / 1_000_000,
                     pickModel: { task.model = $0 }, pickMode: { task.mode = $0 })
         }
-        .frame(minWidth: 380)
+        .frame(minWidth: CodeView.chatMin)
         .onAppear { seen = Set(task.entries.map(\.id)) }
         .onChange(of: task.id) { seen = Set(task.entries.map(\.id)) }
     }
@@ -310,10 +399,28 @@ private struct SessionView: View {
             if case .web(let id, let steps)? = items.last { items[items.count - 1] = .web(id, steps + [step]) }
             else { items.append(.web(entry.id, [step])) }
         }
+        if task.working, !task.thinkingNow.isEmpty { // what he thinks right now joins the steps, live
+            if case .web(let id, let steps)? = items.last { items[items.count - 1] = .web(id, steps + [.thinking(task.thinkingNow)]) }
+            else { items.append(.web(Self.thinkingID, [.thinking(task.thinkingNow)])) }
+        }
         return items
     }
 
-    @ViewBuilder private func row(_ entry: CodeTask.Entry, latest: Bool) -> some View {
+    private static let thinkingID = UUID()
+
+    /// Bloub's last words in each of your turns. Only they get Copy: an invisible Copy under his remarks in between
+    /// left a gap before his steps (Ben, 24 Nov).
+    private var finals: Set<UUID> {
+        var ids = Set<UUID>(), last: UUID?
+        for entry in task.entries {
+            if case .you = entry.kind { if let last { ids.insert(last) }; last = nil }
+            if case .bloub = entry.kind { last = entry.id }
+        }
+        if let last, !task.working { ids.insert(last) }
+        return ids
+    }
+
+    @ViewBuilder private func row(_ entry: CodeTask.Entry) -> some View {
         switch entry.kind {
         case .you(let said):
             HStack {
@@ -326,11 +433,21 @@ private struct SessionView: View {
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
         case .bloub(let said): // a new answer types itself out, like in Chat
-            CodeAnswer(said: said, typing: seen.map { !$0.contains(entry.id) } ?? false, latest: latest)
-        case .sources(let sources):
-            SourcesLine(sources: sources)
+            CodeAnswer(said: said, typing: seen.map { !$0.contains(entry.id) } ?? false, final: finals.contains(entry.id), date: entry.date,
+                       typed: Binding(get: { typedOut.contains(entry.id) },
+                                      set: { if $0 { typedOut.insert(entry.id) } else { typedOut.remove(entry.id) } }))
+        case .sources(let sources): // they wait until the answer above has typed its last letter
+            let before = task.entries.prefix { $0.id != entry.id }.last { if case .bloub = $0.kind { true } else { false } }
+            let settled = before.map { typedOut.contains($0.id) } ?? true
+            SourcesLine(sources: sources).opacity(settled ? 1 : 0).allowsHitTesting(settled).animation(.easeOut(duration: 0.25), value: settled)
         case .notice(let said):
             Label(said, ink: "warning", size: 19).font(.system(size: 16)).foregroundStyle(.secondary)
+        case .browser(let line, let looked):
+            Label(line, ink: looked ? "review" : "web", size: 13)
+                .font(.system(size: 13.5))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.12)).frame(width: 2) }
         case .web: // shown gathered, as a WebSteps block
             EmptyView()
         case .action(let action):
@@ -342,22 +459,39 @@ private struct SessionView: View {
     }
 }
 
-/// One of Bloub's answers in Code mode, with Copy under it: always on his latest, on the others when pointed at.
-private struct CodeAnswer: View {
+/// One of Bloub's answers in Code mode. Under his last words of a turn, only when you point at them (Ben, 24 Nov):
+/// a small copy icon and when it was said, like Claude's.
+struct CodeAnswer: View {
     let said: String
     let typing: Bool
-    let latest: Bool
-    @State private var hovering = false
+    var final = true // his last words of a turn: they get the copy icon
+    var date: Date? = nil
+    var typed: Binding<Bool>? = nil
+    @State private var hovering = CommandLine.arguments.contains("-hoverActions") // self-test: the row as it looks when pointed at
+
+    /// "Just now", then "1 minute ago", "2 hours ago"…
+    static func ago(_ date: Date, now: Date = .now) -> String {
+        now.timeIntervalSince(date) < 60 ? "Just now" : date.formatted(.relative(presentation: .numeric, unitsStyle: .wide))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            AnswerView(text: said, typing: typing)
+            AnswerView(text: said, typing: typing, typed: typed)
                 .font(.system(size: 17))
                 .lineSpacing(3)
                 .textSelection(.enabled)
-            CopyButton(text: said)
-                .opacity(latest || hovering ? 1 : 0)
+            if final {
+                HStack(spacing: 4) {
+                    CopyButton(text: said, iconOnly: true)
+                    if let date {
+                        TimelineView(.periodic(from: .now, by: 30)) { _ in
+                            Text(Self.ago(date)).font(.system(size: 13)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .opacity(hovering && typed?.wrappedValue != false ? 1 : 0)
                 .padding(.leading, -8)
+            }
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
@@ -521,7 +655,7 @@ struct ChipMenu<Value: Hashable>: View {
 /// The panel on the right: where Bloub works, how full his memory is, what he made and changed.
 private struct EnvironmentPanel: View {
     let task: CodeTask
-    @Binding var terminalOpen: Bool
+    let sessions: CodeSessions
     @State private var detailsOpen = false
 
     var body: some View {
@@ -535,8 +669,10 @@ private struct EnvironmentPanel: View {
                 EnvRow(icon: "folder", title: task.workspace.root.lastPathComponent, help: "Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([task.workspace.root])
                 }
-                EnvRow(icon: "terminal", title: "Terminal", value: terminalOpen ? "Open" : "Closed",
-                       help: terminalOpen ? "Close the terminal" : "Open the terminal") { terminalOpen.toggle() }
+                EnvRow(icon: "terminal", title: "Terminal", value: sessions.terminalOpen ? "Open" : "Closed",
+                       help: sessions.terminalOpen ? "Close the terminal" : "Open the terminal") { sessions.toggle(.terminal) }
+                EnvRow(icon: "web", title: "Browser", value: sessions.browserOpen ? "Open" : "Closed",
+                       help: sessions.browserOpen ? "Close the browser" : "Open the browser") { sessions.toggle(.browser) }
                 separator
                 heading("Context")
                 HStack {
@@ -585,7 +721,8 @@ private struct EnvironmentPanel: View {
             .padding(.vertical, 16)
         }
         .scrollIndicators(.never)
-        .frame(width: 290)
+        .contentMargins(.top, 0, for: .scrollContent)
+        .frame(width: CodeView.panel)
         .background(Color.primary.opacity(0.03))
         .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.08)).frame(width: 0.5) }
     }
@@ -689,20 +826,171 @@ private struct ContextBreakdown: View {
     }
 }
 
-/// The terminal, on the far right: you type commands; Bloub's commands show up here after you allowed them.
-private struct TerminalColumn: View {
+/// Above a session, level with the traffic lights, solid with a line under it: its name on the left and on the far
+/// right (Ben, 24 Nov) the list button that hides and shows the Environment panel. The name gets a menu later
+/// (rename, fork, share, archive, delete).
+private struct SessionHeader: View {
+    let title: String
+    let sessions: CodeSessions
+    let height: CGFloat
+    let top: CGFloat
+    let room: (leading: CGFloat, trailing: CGFloat)
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let open = sessions.environmentOpen
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 14.5, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 8)
+            Button { sessions.toggleEnvironment() } label: {
+                InkIcon("list", size: 18)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(open ? 0.1 : 0)).padding(-5))
+            }
+            .buttonStyle(TitleIconStyle())
+            .help(open ? "Hide the Environment panel" : "Show the Environment panel")
+            .accessibilityLabel(open ? "Hide the Environment panel" : "Show the Environment panel")
+        }
+        .padding(.leading, 18 + room.leading)
+        .padding(.trailing, 18 + room.trailing)
+        .frame(height: height)
+        .padding(.top, top)
+        .background(scheme == .dark ? Color(white: 0.115) : Color(white: 0.965)) // solid, not see-through
+        .overlay(alignment: .bottom) { Rectangle().fill(.primary.opacity(0.1)).frame(height: 0.5) }
+    }
+}
+
+/// The column on the far right: the browser and the terminal, two tabs when both are open (mockup approved 24 Nov).
+private struct ToolColumn: View {
+    let sessions: CodeSessions
+    let task: CodeTask
+    let tool: CodeSessions.Tool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                if sessions.browserOpen { tab(.browser, "Browser", "web") }
+                if sessions.terminalOpen { tab(.terminal, "Terminal", "terminal") }
+                Spacer()
+                let close = tool == .browser ? "Close the browser" : "Close the terminal"
+                Button { sessions.toggle(tool) } label: { InkIcon("close", size: 14).frame(width: 24, height: 24).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help(close).accessibilityLabel(close)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+            switch tool {
+            case .browser: BrowserPane(browser: task.browser, root: task.workspace.root).id(task.id) // each session has its own
+            case .terminal: TerminalPane(terminal: task.terminal)
+            }
+        }
+        .background(Color.primary.opacity(0.03))
+        .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.08)).frame(width: 0.5) }
+    }
+
+    private func tab(_ which: CodeSessions.Tool, _ title: String, _ icon: String) -> some View {
+        let on = which == tool
+        return Button { sessions.tool = which } label: {
+            Label(title, ink: icon, size: 14)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(on ? .primary : .secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(on ? 0.07 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// The browser: back, forward, reload, the address (a web address, a file of the project or words to search) and
+/// your own browser. A line says so while Bloub looks at the page.
+private struct BrowserPane: View {
+    @Bindable var browser: Browser
+    let root: URL
+    private static let prompt = "Address, project file or search"
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 2) {
+                button("chevron-left", "Back", enabled: browser.canGoBack) { browser.back() }
+                button("chevron-right", "Forward", enabled: browser.canGoForward) { browser.forward() }
+                button("regenerate", "Reload", enabled: browser.url != nil) { browser.reload() }
+                HStack(spacing: 6) {
+                    InkIcon(browser.url?.isFileURL == true ? "file" : "web", size: 12).foregroundStyle(.secondary)
+                    TextField(Self.prompt, text: $browser.address)
+                        .textFieldStyle(.plain)
+                        .onSubmit { browser.go(browser.address, root: root) }
+                        .onExitCommand { browser.showAddress() } // Esc
+                        // Left without Return (Ben, 24 Nov: a page was open, the bar empty): the page's address comes
+                        // back, as in other browsers. AppKit's own signal: SwiftUI's focus state missed it.
+                        .onReceive(NotificationCenter.default.publisher(for: NSControl.textDidEndEditingNotification)) { note in
+                            guard let field = note.object as? NSTextField,
+                                  (field.placeholderString ?? field.placeholderAttributedString?.string) == Self.prompt,
+                                  note.userInfo?["NSTextMovement"] as? Int != NSTextMovement.return.rawValue else { return }
+                            DispatchQueue.main.async { browser.showAddress() } // after the field has written its text
+                        }
+                }
+                .font(.system(size: 13))
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(0.06)))
+                .padding(.horizontal, 4)
+                button("external", "Open in your browser", enabled: browser.url != nil) {
+                    if let url = browser.url { NSWorkspace.shared.open(url) }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
+            Divider()
+            if browser.looking {
+                Label("Bloub is looking at this page", ink: "review", size: 13)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(bloubTint)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(bloubTint.opacity(0.12))
+                    .transition(.opacity)
+            }
+            if browser.url == nil && !browser.loading {
+                VStack(spacing: 8) {
+                    InkIcon(browser.failure == nil ? "web" : "warning", size: 28).foregroundStyle(.secondary)
+                    Text(browser.failure == nil ? "Nothing open yet" : "Couldn't open this page").font(.system(size: 15, weight: .medium))
+                    Text(browser.failure ?? "Type a web address, a file of this project or a search above. Bloub opens what he builds here to show you.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                WebPage(browser: browser)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: browser.looking)
+    }
+
+    private func button(_ icon: String, _ label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) { InkIcon(icon, size: 14).frame(width: 26, height: 26).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .disabled(!enabled)
+            .help(label)
+            .accessibilityLabel(label)
+    }
+}
+
+/// The terminal: you type commands; Bloub's commands show up here after you allowed them.
+private struct TerminalPane: View {
     let terminal: Terminal
-    @Binding var open: Bool
     @State private var command = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label("Terminal", ink: "terminal").font(.system(size: 15, weight: .semibold))
-                Spacer()
-                Button { open = false } label: { InkIcon("close", size: 14).frame(width: 24, height: 24).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Close the terminal").accessibilityLabel("Close the terminal")
-            }
             Text(terminal.folder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
                 .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
             ScrollViewReader { scroller in
@@ -734,10 +1022,11 @@ private struct TerminalColumn: View {
         }
         .font(.system(size: 14, design: .monospaced))
         .padding(12)
-        .frame(width: 330)
-        .background(Color(white: 0.08)) // a terminal stays dark, also in light mode, so its text is readable
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // A terminal stays dark, also in light mode, so its text is readable. Only behind itself: by default a
+        // background reaches up into the title bar, over the tabs.
+        .background(Color(white: 0.08), ignoresSafeAreaEdges: [])
         .environment(\.colorScheme, .dark)
-        .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.08)).frame(width: 0.5) }
     }
 }
 

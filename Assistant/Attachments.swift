@@ -69,20 +69,24 @@ nonisolated struct Attachment: Codable, Equatable, Identifiable, Sendable {
 
     /// A pasted or dropped picture: drawn on white (JPEG has no transparency), at most 2,576 px on the long side.
     static func make(image: NSImage, name: String, into folder: URL) throws -> Attachment {
-        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw Refusal.unreadable(name) }
-        let scale = min(1, maxLongEdge / CGFloat(max(source.width, source.height)))
+        guard let jpeg = jpeg(image, longEdge: maxLongEdge) else { throw Refusal.unreadable(name) }
+        return try save(Attachment(name: name, kind: .image, bytes: jpeg.count), jpeg, in: folder)
+    }
+
+    /// A picture as a JPEG drawn on white (JPEG has no transparency), at most `longEdge` pixels on its long side.
+    static func jpeg(_ image: NSImage, longEdge: CGFloat) -> Data? {
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let scale = min(1, longEdge / CGFloat(max(source.width, source.height)))
         let width = max(1, Int((CGFloat(source.width) * scale).rounded())), height = max(1, Int((CGFloat(source.height) * scale).rounded()))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-        else { throw Refusal.unreadable(name) }
+        else { return nil }
         context.setFillColor(.white)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         context.interpolationQuality = .high
         context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
-        guard let small = context.makeImage(),
-              let jpeg = NSBitmapImageRep(cgImage: small).representation(using: .jpeg, properties: [.compressionFactor: 0.85])
-        else { throw Refusal.unreadable(name) }
-        return try save(Attachment(name: name, kind: .image, bytes: jpeg.count), jpeg, in: folder)
+        guard let small = context.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: small).representation(using: .jpeg, properties: [.compressionFactor: 0.85])
     }
 
     private static func save(_ attachment: Attachment, _ data: Data, in folder: URL) throws -> Attachment {
