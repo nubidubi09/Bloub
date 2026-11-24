@@ -11,7 +11,36 @@ nonisolated enum Claude {
         case text(String)
         case usage(input: Int, output: Int)
         case declined(String)
+        case step(Step)                          // P4a: what Bloub does on the web, as it happens
+        case source(title: String, url: String)  // a page a fact in the answer comes from
+        case searches(Int)                       // web searches so far in this answer ($10 per 1,000)
     }
+
+    enum Step: Equatable, Codable, Sendable {
+        case searching(String), found(Int), reading(String)
+
+        /// The line shown above the answer.
+        var line: String {
+            switch self {
+            case .searching(let query): "Searched the web for “\(query)”"
+            case .found(let count): "\(count) \(count == 1 ? "result" : "results")"
+            case .reading(let url): "Read \(url.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "www.", with: ""))"
+            }
+        }
+    }
+
+    /// Claude's own web tools (docs read 24 Nov): the dynamic-filtering versions on Opus 5.5 and Sonnet 5.5, the basic
+    /// ones on Haiku 5.5. At most 5 searches and 5 pages per answer, to keep the cost small.
+    static func webTools(_ model: AIModel) -> [[String: Any]] {
+        let current = model != .haiku
+        return [["type": current ? "web_search_20260209" : "web_search_20250305", "name": "web_search", "max_uses": 5],
+                ["type": current ? "web_fetch_20260209" : "web_fetch_20250910", "name": "web_fetch", "max_uses": 5,
+                 "citations": ["enabled": true]]] // read pages cite too (off by default; Ben's real answer had no sources)
+    }
+
+    /// Set when the Claude account said no to the web tools (web search can be switched off for an organisation):
+    /// from then on Bloub asks without them instead of failing every question.
+    nonisolated(unsafe) static var webToolsRefused = false
 
     enum Failure: Error, Equatable {
         case noKey, badKey, billing, busy, network, other(String)
@@ -76,37 +105,66 @@ nonisolated enum Claude {
                     request.setValue(key, forHTTPHeaderField: "x-api-key")
                     request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
                     request.setValue("application/json", forHTTPHeaderField: "content-type")
-                    var body: [String: Any] = [
-                        "model": model.rawValue,
-                        "max_tokens": 16000,
-                        "system": system,
-                        "messages": turns.map(message),
-                        "stream": true,
-                    ]
-                    if model == .opus { body["output_config"] = ["effort": "medium"] } // Opus 5.5's default, said out loud
-                    if model != .haiku {
-                        request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
-                        body["fallbacks"] = "default"
-                    }
-                    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                    if model != .haiku { request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta") }
+                    // A long search can pause (stop_reason "pause_turn" after 10 server rounds): then everything Bloub
+                    // wrote so far goes back unchanged and Claude carries on by itself. At most three times.
+                    var sofar: [[String: Any]] = []
+                    var used = (input: 0, output: 0, searches: 0)
+                    var web = !webToolsRefused
+                    var round = 0
+                    while round < 4 {
+                        var body: [String: Any] = [
+                            "model": model.rawValue,
+                            "max_tokens": 16000,
+                            "system": system,
+                            "messages": turns.map(message) + (sofar.isEmpty ? [] : [["role": "assistant", "content": sofar]]),
+                            "stream": true,
+                        ]
+                        if web { body["tools"] = webTools(model) }
+                        if model == .opus { body["output_config"] = ["effort": "medium"] } // Opus 5.5's default, said out loud
+                        if model != .haiku { body["fallbacks"] = "default" }
+                        request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-                    let (bytes, response): (URLSession.AsyncBytes, URLResponse)
-                    do {
-                        (bytes, response) = try await URLSession.shared.bytes(for: request)
-                    } catch {
-                        throw Failure.network
-                    }
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                    if status != 200 {
-                        var text = ""
-                        for try await line in bytes.lines { text += line }
-                        throw failure(status: status, body: Data(text.utf8))
-                    }
-                    for try await line in bytes.lines {
-                        guard line.hasPrefix("data:") else { continue }
-                        for event in try parse(data: Data(line.dropFirst(5).utf8)) {
-                            continuation.yield(event)
+                        let (bytes, response): (URLSession.AsyncBytes, URLResponse)
+                        do {
+                            (bytes, response) = try await URLSession.shared.bytes(for: request)
+                        } catch {
+                            throw Failure.network
                         }
+                        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                        if status != 200 {
+                            var text = ""
+                            for try await line in bytes.lines { text += line }
+                            if status == 400, web, sofar.isEmpty, text.contains("web_search") || text.contains("web_fetch") {
+                                webToolsRefused = true // the account has the web switched off: ask again without it
+                                web = false
+                                continue
+                            }
+                            throw failure(status: status, body: Data(text.utf8))
+                        }
+                        var collector = Collector(numbering: sofar.isEmpty ? [] : nil)
+                        var now = (input: 0, output: 0)
+                        for try await line in bytes.lines {
+                            guard line.hasPrefix("data:"),
+                                  let json = try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any]
+                            else { continue }
+                            for event in try collector.consume(json) {
+                                switch event {
+                                case .usage(let i, let o): // counts of this request, added to the rounds before
+                                    if i >= 0 { now.input = i }
+                                    now.output = o
+                                    continuation.yield(.usage(input: used.input + now.input, output: used.output + now.output))
+                                case .searches(let n):
+                                    continuation.yield(.searches(used.searches + n))
+                                default:
+                                    continuation.yield(event)
+                                }
+                            }
+                        }
+                        used = (used.input + now.input, used.output + now.output, used.searches + collector.searches)
+                        guard collector.stop == "pause_turn" else { break }
+                        sofar += collector.blocks
+                        round += 1
                     }
                     continuation.finish()
                 } catch {
@@ -140,32 +198,122 @@ nonisolated enum Claude {
         return data
     }
 
-    /// One server-sent event's data. Unknown events and thinking are skipped.
+    /// One server-sent event's data on its own (tests); a whole answer goes through a `Collector`.
     nonisolated static func parse(data: Data) throws -> [Event] {
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any], let type = json["type"] as? String else { return [] }
-        switch type {
-        case "content_block_delta":
-            guard let delta = json["delta"] as? [String: Any], delta["type"] as? String == "text_delta",
-                  let text = delta["text"] as? String else { return [] }
-            return [.text(text)]
-        case "message_start":
-            let usage = (json["message"] as? [String: Any])?["usage"] as? [String: Any]
-            return [.usage(input: usage?["input_tokens"] as? Int ?? 0, output: usage?["output_tokens"] as? Int ?? 0)]
-        case "message_delta":
-            var events: [Event] = []
-            if let usage = json["usage"] as? [String: Any], let output = usage["output_tokens"] as? Int {
-                events.append(.usage(input: usage["input_tokens"] as? Int ?? -1, output: output))
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        var collector = Collector()
+        return try collector.consume(json)
+    }
+
+    /// Reads one streamed answer event by event. It hands out what the window shows (text, steps, sources, counts)
+    /// and rebuilds Claude's blocks exactly (thinking and its signature included), so a paused answer can be sent
+    /// back unchanged. Citation numbers go into the shown text only, never into the blocks.
+    struct Collector {
+        private(set) var blocks: [[String: Any]] = []
+        private(set) var stop: String?
+        private(set) var searches = 0
+        private var json: [Int: String] = [:]     // a tool's input, arriving in pieces
+        private var cited: [Int: [Int]] = [:]     // which numbered sources each text block cites
+        private var urls: [String] = []           // numbered sources, in order
+        private let numbers: Bool
+
+        /// `numbering`: nil after a pause (the earlier round already numbered its sources; numbers would restart).
+        init(numbering: [String]? = []) {
+            numbers = numbering != nil
+            urls = numbering ?? []
+        }
+
+        mutating func consume(_ event: [String: Any]) throws -> [Event] {
+            switch event["type"] as? String {
+            case "message_start":
+                let usage = (event["message"] as? [String: Any])?["usage"] as? [String: Any]
+                return [.usage(input: usage?["input_tokens"] as? Int ?? 0, output: usage?["output_tokens"] as? Int ?? 0)]
+            case "content_block_start":
+                guard let block = event["content_block"] as? [String: Any] else { return [] }
+                blocks.append(block)
+                if block["type"] as? String == "web_search_tool_result", let results = block["content"] as? [Any] {
+                    return [.step(.found(results.count))]
+                }
+                // a text block can arrive with its citations already in it, not only as citations_delta events
+                return (block["citations"] as? [[String: Any]] ?? []).flatMap { number($0, in: blocks.count - 1) }
+            case "content_block_delta":
+                guard let delta = event["delta"] as? [String: Any] else { return [] }
+                if blocks.isEmpty { blocks.append(["type": "text", "text": ""]) } // its start went missing: never lose words
+                let i = min(event["index"] as? Int ?? blocks.count - 1, blocks.count - 1)
+                switch delta["type"] as? String {
+                case "text_delta":
+                    let text = delta["text"] as? String ?? ""
+                    blocks[i]["text"] = (blocks[i]["text"] as? String ?? "") + text
+                    return [.text(text)]
+                case "input_json_delta":
+                    json[i, default: ""] += delta["partial_json"] as? String ?? ""
+                case "thinking_delta":
+                    blocks[i]["thinking"] = (blocks[i]["thinking"] as? String ?? "") + (delta["thinking"] as? String ?? "")
+                case "signature_delta":
+                    blocks[i]["signature"] = delta["signature"]
+                case "citations_delta":
+                    guard let citation = delta["citation"] as? [String: Any] else { return [] }
+                    blocks[i]["citations"] = (blocks[i]["citations"] as? [Any] ?? []) + [citation]
+                    return number(citation, in: i)
+                default:
+                    break
+                }
+                return []
+            case "content_block_stop":
+                guard !blocks.isEmpty else { return [] }
+                let i = min(event["index"] as? Int ?? blocks.count - 1, blocks.count - 1)
+                if let text = json.removeValue(forKey: i) {
+                    blocks[i]["input"] = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) ?? [:]
+                }
+                let block = blocks[i]
+                if block["type"] as? String == "server_tool_use" {
+                    let input = block["input"] as? [String: Any] ?? [:]
+                    if block["name"] as? String == "web_search", let query = input["query"] as? String { return [.step(.searching(query))] }
+                    if block["name"] as? String == "web_fetch", let url = input["url"] as? String { return [.step(.reading(url))] }
+                }
+                if numbers, let numbers = cited[i], !numbers.isEmpty { // small numbers after the cited words
+                    return [.text(numbers.map { Self.superscript($0) }.joined(separator: "˒"))]
+                }
+                return []
+            case "message_delta":
+                var events: [Event] = []
+                if let usage = event["usage"] as? [String: Any] {
+                    if let output = usage["output_tokens"] as? Int {
+                        events.append(.usage(input: usage["input_tokens"] as? Int ?? -1, output: output))
+                    }
+                    if let server = usage["server_tool_use"] as? [String: Any], let n = server["web_search_requests"] as? Int, n > 0 {
+                        searches = n
+                        events.append(.searches(n))
+                    }
+                }
+                let delta = event["delta"] as? [String: Any]
+                stop = delta?["stop_reason"] as? String ?? stop
+                if stop == "refusal" {
+                    let details = delta?["stop_details"] as? [String: Any] ?? event["stop_details"] as? [String: Any]
+                    events.append(.declined(details?["explanation"] as? String ?? "Claude declined this request."))
+                }
+                return events
+            case "error":
+                let error = event["error"] as? [String: Any]
+                throw error?["type"] as? String == "overloaded_error" ? Failure.busy : Failure.other(error?["message"] as? String ?? "unknown error")
+            default:
+                return []
             }
-            if let delta = json["delta"] as? [String: Any], delta["stop_reason"] as? String == "refusal" {
-                let details = (json["delta"] as? [String: Any])?["stop_details"] as? [String: Any] ?? json["stop_details"] as? [String: Any]
-                events.append(.declined(details?["explanation"] as? String ?? "Claude declined this request."))
-            }
-            return events
-        case "error":
-            let error = json["error"] as? [String: Any]
-            throw error?["type"] as? String == "overloaded_error" ? Failure.busy : Failure.other(error?["message"] as? String ?? "unknown error")
-        default:
-            return []
+        }
+
+        /// Gives a cited page its number (the first time) and remembers that block `i` cites it.
+        private mutating func number(_ citation: [String: Any], in i: Int) -> [Event] {
+            guard let url = citation["url"] as? String else { return [] }
+            let isNew = !urls.contains(url)
+            if isNew { urls.append(url) }
+            let n = (urls.firstIndex(of: url) ?? 0) + 1
+            if !(cited[i] ?? []).contains(n) { cited[i, default: []].append(n) }
+            return isNew ? [.source(title: citation["title"] as? String ?? url, url: url)] : []
+        }
+
+        static func superscript(_ n: Int) -> String {
+            let digits = Array("⁰¹²³⁴⁵⁶⁷⁸⁹")
+            return String(String(n).compactMap { $0.wholeNumberValue.map { digits[$0] } })
         }
     }
 

@@ -829,3 +829,116 @@ import PDFKit
         #expect(!FileManager.default.fileExists(atPath: copy.path)) // deleting the chat deletes its files
     }
 }
+
+@MainActor struct WebSearchTests {
+    private func events(_ lines: [String], into collector: inout Claude.Collector) throws -> [Claude.Event] {
+        try lines.flatMap { line in try collector.consume(JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]) }
+    }
+
+    @Test func aSearchAnswerShowsStepsSourcesAndNumbersButSendsBlocksBackUnchanged() throws {
+        var c = Claude.Collector()
+        let got = try events([
+            #"{"type":"message_start","message":{"usage":{"input_tokens":1200,"output_tokens":3}}}"#,
+            #"{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{}}}"#,
+            #"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"Eiffel "}}"#,
+            #"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"Tower height\"}"}}"#,
+            #"{"type":"content_block_stop","index":0}"#,
+            #"{"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[{"type":"web_search_result","url":"https://a.example","title":"A"},{"type":"web_search_result","url":"https://b.example","title":"B"}]}}"#,
+            #"{"type":"content_block_stop","index":1}"#,
+            #"{"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}"#,
+            #"{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"About 330 m."}}"#,
+            #"{"type":"content_block_delta","index":2,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://a.example","title":"A","cited_text":"330 m"}}}"#,
+            #"{"type":"content_block_stop","index":2}"#,
+            #"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":40,"server_tool_use":{"web_search_requests":1}}}"#,
+        ], into: &c)
+        #expect(got == [
+            .usage(input: 1200, output: 3),
+            .step(.searching("Eiffel Tower height")),
+            .step(.found(2)),
+            .text("About 330 m."),
+            .source(title: "A", url: "https://a.example"),
+            .text("¹"),
+            .usage(input: -1, output: 40),
+            .searches(1),
+        ])
+        #expect(c.stop == "end_turn" && c.searches == 1)
+        #expect((c.blocks[0]["input"] as? [String: String]) == ["query": "Eiffel Tower height"]) // rebuilt from its pieces
+        #expect(c.blocks[2]["text"] as? String == "About 330 m.") // the number is for the window only
+        #expect((c.blocks[2]["citations"] as? [Any])?.count == 1)
+    }
+
+    @Test func aPausedSearchIsNoticedSoItCanBeResumed() throws {
+        var c = Claude.Collector()
+        _ = try events([#"{"type":"message_delta","delta":{"stop_reason":"pause_turn"},"usage":{"output_tokens":5}}"#], into: &c)
+        #expect(c.stop == "pause_turn")
+    }
+
+    @Test func eachModelGetsTheWebToolsItSupports() {
+        #expect(Claude.webTools(.opus).map { $0["type"] as? String } == ["web_search_20260209", "web_fetch_20260209"])
+        #expect(Claude.webTools(.haiku).map { $0["type"] as? String } == ["web_search_20250305", "web_fetch_20250910"])
+        #expect(Claude.webTools(.sonnet).allSatisfy { $0["max_uses"] as? Int == 5 })
+    }
+
+    @Test func anAnswerKeepsItsStepsAndSourcesAndSearchesCost() async throws {
+        let s = ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "w-\(UUID().uuidString).json")) { _, _, _, _ in
+            AsyncThrowingStream { go in
+                go.yield(.step(.searching("Eiffel Tower height")))
+                go.yield(.step(.found(6)))
+                go.yield(.text("About 330 m."))
+                go.yield(.source(title: "The monument", url: "https://www.toureiffel.paris"))
+                go.yield(.searches(1))
+                go.yield(.usage(input: 0, output: 0))
+                go.finish()
+            }
+        }
+        let id = s.newChat()
+        s.ask("How tall?", in: id)
+        await finished(s, id)
+        let answer = try #require(s.chat(id)?.messages.last)
+        #expect(answer.steps == [.searching("Eiffel Tower height"), .found(6)])
+        #expect(answer.sources == [Source(title: "The monument", url: "https://www.toureiffel.paris")])
+        #expect(answer.searches == 1)
+        #expect(abs((answer.cost ?? 0) - 0.01) < 1e-9) // no tokens here, so only the search: $10 per 1,000
+        #expect(s.liveSteps[id] == nil)
+    }
+}
+
+@MainActor struct WebSourcesTests {
+    @Test func withoutCitationsThePagesHeReadAreTheSources() async throws {
+        let s = ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "ws-\(UUID().uuidString).json")) { _, _, _, _ in
+            AsyncThrowingStream { go in
+                go.yield(.step(.reading("https://www.toureiffel.paris/en/the-monument")))
+                go.yield(.text("About 330 m."))
+                go.yield(.usage(input: 10, output: 5))
+                go.finish()
+            }
+        }
+        let id = s.newChat()
+        s.ask("How tall?", in: id)
+        await finished(s, id)
+        #expect(s.chat(id)?.messages.last?.sources == [Source(title: "toureiffel.paris", url: "https://www.toureiffel.paris/en/the-monument")])
+    }
+
+    @Test func citationsAlreadyInABlocksStartAreNumberedToo() throws {
+        var c = Claude.Collector()
+        let start = #"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"","citations":[{"url":"https://a.example","title":"A"}]}}"#
+        let got = try c.consume(JSONSerialization.jsonObject(with: Data(start.utf8)) as! [String: Any])
+        #expect(got == [.source(title: "A", url: "https://a.example")])
+        let stop = try c.consume(JSONSerialization.jsonObject(with: Data(#"{"type":"content_block_stop","index":0}"#.utf8)) as! [String: Any])
+        #expect(stop == [.text("¹")])
+    }
+
+    @Test func codeModeEndsATaskWithItsSources() async throws {
+        let claude = ScriptedClaude([[
+            ["type": "server_tool_use", "id": "s1", "name": "web_fetch", "input": ["url": "https://a.example/docs"]],
+            ["type": "text", "text": "Done.", "citations": [["url": "https://a.example/docs", "title": "Docs"]]],
+        ]])
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.send("look it up")
+        await until { !task.working && claude.sent.count == 1 }
+        #expect(task.entries.contains { if case .web(.reading("https://a.example/docs")) = $0.kind { true } else { false } })
+        #expect(task.entries.contains { if case .sources([Source(title: "Docs", url: "https://a.example/docs")]) = $0.kind { true } else { false } })
+        let tools = (claude.sent.first?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        #expect(tools.contains("web_search") && tools.contains("web_fetch")) // Code mode can search too
+    }
+}

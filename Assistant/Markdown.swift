@@ -125,7 +125,7 @@ struct AnswerView: View {
         .tint(bloubTint) // links
         .task(id: typing ? text : "") {
             guard typing else { return }
-            let total = Double(starts.last ?? 0)
+            let total = Double(starts.last ?? 0) + 4 // 4 past the end, so the last letters finish fading in
             while !reduceMotion, shown < total, !Task.isCancelled { // about 60 letters a second, faster when far behind
                 shown = min(total, shown + max(60, (total - shown) / 3) / 60)
                 try? await Task.sleep(for: .milliseconds(16))

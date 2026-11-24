@@ -44,8 +44,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ? "## Disable it while he answers\nGive the button a **busy** flag and pass it in. SwiftUI greys it out while `disabled` is true.\n\n1. Keep `isThinking` in your store.\n2. Read it where you draw the button.\n3. Turn it off when the answer ends.\n\n```swift\nButton(\"Send\", action: send)\n    .disabled(store.isThinking(chatID))\n```\n\n> Stop ends it early.\n\nSee [Apple's article](https://developer.apple.com) for the details."
             : "A test answer."
         let endless = CommandLine.arguments.contains("-endlessAnswer") // never finishes: the picture shows Stop
+        let search = CommandLine.arguments.contains("-searchAnswer"), live = CommandLine.arguments.contains("-searchLive")
         let fake: ChatStore.Asker = { _, _, _, _ in
             AsyncThrowingStream { go in
+                if search || live { // a web search answer (P4a), finished or caught halfway, for its pictures
+                    go.yield(.step(.searching("Eiffel Tower height antennas")))
+                    go.yield(.step(.found(6)))
+                    go.yield(.step(.reading("https://www.toureiffel.paris/en/the-monument")))
+                    if live { go.yield(.step(.reading("https://en.wikipedia.org/wiki/Eiffel_Tower"))); return }
+                    go.yield(.text("The Eiffel Tower is about **330 metres** tall with its antennas.¹"))
+                    go.yield(.source(title: "The monument", url: "https://www.toureiffel.paris/en/the-monument"))
+                    go.yield(.text(" Without them, the top platform sits at 276 metres.²"))
+                    go.yield(.source(title: "Eiffel Tower", url: "https://en.wikipedia.org/wiki/Eiffel_Tower"))
+                    go.yield(.searches(1))
+                    go.yield(.usage(input: 1800, output: 90))
+                    go.finish()
+                    return
+                }
                 go.yield(.text(answer))
                 if !endless { go.finish() }
             }

@@ -16,7 +16,7 @@ struct TypingText: View {
     }
 
     private func type() async {
-        let total = Double(text.count)
+        let total = Double(text.count) + 4 // 4 past the end: the last letters finish fading in (they stayed faint, Ben 24 Nov)
         while !reduceMotion, shown < total, !Task.isCancelled {
             shown = min(total, shown + max(60, (total - shown) / 3) / 60) // about 60 letters a second, faster when far behind
             try? await Task.sleep(for: .milliseconds(16))

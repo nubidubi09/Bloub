@@ -249,11 +249,19 @@ private struct SessionView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         let home = task.working ? nil : task.entries.last { if case .bloub = $0.kind { true } else { false } }?.id
-                        ForEach(task.entries) { entry in
-                            row(entry)
-                                .background { if entry.id == home { WindowProbe(name: "home") } } // floating Bloub sits here
-                                .padding(.leading, { if case .you = entry.kind { 0 } else { MessageRow.gutter } }())
-                                .id(entry.id)
+                        let items = shown
+                        ForEach(items) { item in
+                            switch item {
+                            case .entry(let entry):
+                                row(entry, latest: entry.id == home)
+                                    .background { if entry.id == home { WindowProbe(name: "home") } } // floating Bloub sits here
+                                    .padding(.leading, { if case .you = entry.kind { 0 } else { MessageRow.gutter } }())
+                                    .id(entry.id)
+                            case .web(let id, let steps): // a run of searches and pages, one block like Chat's
+                                WebSteps(steps: steps, live: task.working && id == items.last?.id)
+                                    .padding(.leading, MessageRow.gutter)
+                                    .id(id)
+                            }
                         }
                         if task.working {
                             ThinkingDots(ink: .primary).background(WindowProbe(name: "home")).padding(.leading, MessageRow.gutter).id("working")
@@ -289,7 +297,23 @@ private struct SessionView: View {
         .onChange(of: task.id) { seen = Set(task.entries.map(\.id)) }
     }
 
-    @ViewBuilder private func row(_ entry: CodeTask.Entry) -> some View {
+    /// What the list shows: the entries, with each run of web steps gathered into one block.
+    private enum Shown: Identifiable {
+        case entry(CodeTask.Entry), web(UUID, [Claude.Step])
+        var id: UUID { switch self { case .entry(let entry): entry.id; case .web(let id, _): id } }
+    }
+
+    private var shown: [Shown] {
+        var items: [Shown] = []
+        for entry in task.entries {
+            guard case .web(let step) = entry.kind else { items.append(.entry(entry)); continue }
+            if case .web(let id, let steps)? = items.last { items[items.count - 1] = .web(id, steps + [step]) }
+            else { items.append(.web(entry.id, [step])) }
+        }
+        return items
+    }
+
+    @ViewBuilder private func row(_ entry: CodeTask.Entry, latest: Bool) -> some View {
         switch entry.kind {
         case .you(let said):
             HStack {
@@ -301,19 +325,42 @@ private struct SessionView: View {
                     .padding(.vertical, 11)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
-        case .bloub(let said):
-            Group { // a new answer types itself out, like in Chat
-                AnswerView(text: said, typing: seen.map { !$0.contains(entry.id) } ?? false)
-            }
-            .font(.system(size: 17)).lineSpacing(3).textSelection(.enabled)
+        case .bloub(let said): // a new answer types itself out, like in Chat
+            CodeAnswer(said: said, typing: seen.map { !$0.contains(entry.id) } ?? false, latest: latest)
+        case .sources(let sources):
+            SourcesLine(sources: sources)
         case .notice(let said):
             Label(said, ink: "warning", size: 19).font(.system(size: 16)).foregroundStyle(.secondary)
+        case .web: // shown gathered, as a WebSteps block
+            EmptyView()
         case .action(let action):
             ActionRow(action: action,
                       allow: { task.answer(entry.id, yes: true) },
                       refuse: { task.answer(entry.id, yes: false) },
                       undo: { task.undo(entry.id) })
         }
+    }
+}
+
+/// One of Bloub's answers in Code mode, with Copy under it: always on his latest, on the others when pointed at.
+private struct CodeAnswer: View {
+    let said: String
+    let typing: Bool
+    let latest: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            AnswerView(text: said, typing: typing)
+                .font(.system(size: 17))
+                .lineSpacing(3)
+                .textSelection(.enabled)
+            CopyButton(text: said)
+                .opacity(latest || hovering ? 1 : 0)
+                .padding(.leading, -8)
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
     }
 }
 

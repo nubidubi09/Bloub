@@ -124,7 +124,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? Data("Helo, world!\n".utf8).write(to: folder.appending(path: "hello.txt"))
         let script = ScriptedClaude([
-            [["type": "text", "text": "I'll leave you a note, then fix the typo in hello.txt."],
+            [["type": "server_tool_use", "id": "s1", "name": "web_search", "input": ["query": "common typos hello world"]],
+             ["type": "server_tool_use", "id": "s2", "name": "web_fetch", "input": ["url": "https://en.wikipedia.org/wiki/Hello_world"]],
+             ["type": "text", "text": "I'll leave you a note, then fix the typo in hello.txt."],
              ["type": "tool_use", "id": "t1", "name": "write_file", "input": ["path": "notes.md", "content": "# Notes\n"]]],
             [["type": "tool_use", "id": "t2", "name": "edit_file", "input": ["path": "hello.txt", "old_text": "Helo", "new_text": "Hello"]]],
             [["type": "text", "text": "Done."]],
@@ -532,6 +534,9 @@ struct ChatView: View {
                                                           identity: Settle(progress: 1, anchor: .bottom, rise: 16)))
                             }
                             if store.isThinking(chat.id) {
+                                if let steps = store.liveSteps[chat.id], !steps.isEmpty { // what he's doing on the web, as it happens
+                                    WebSteps(steps: steps, live: true).padding(.leading, MessageRow.gutter)
+                                }
                                 ThinkingDots(ink: .primary) // floating Bloub sits beside the dots while he thinks
                                     .background(WindowProbe(name: "home"))
                                     .padding(.leading, MessageRow.gutter)
@@ -649,10 +654,12 @@ struct MessageRow: View {
             .padding(.leading, Self.gutter)
         case .assistant:
             VStack(alignment: .leading, spacing: 6) {
+                if let steps = message.steps, !steps.isEmpty { WebSteps(steps: steps).padding(.bottom, 4) }
                 AnswerView(text: message.text, typing: fresh)
                     .font(.system(size: 17))
                     .lineSpacing(3)
                     .textSelection(.enabled)
+                if let sources = message.sources, !sources.isEmpty { SourcesLine(sources: sources).padding(.top, 2) }
                 HStack(spacing: 2) {
                     if message.stopped == true {
                         Text("Stopped").font(.system(size: 13)).foregroundStyle(.secondary).padding(.horizontal, 8)
@@ -665,7 +672,7 @@ struct MessageRow: View {
                                 .help("Ask again for a new answer")
                         }
                         if let cost = message.cost {
-                            Text(Self.price(cost))
+                            Text(Self.price(cost) + (message.searches.map { " · \($0) \($0 == 1 ? "search" : "searches")" } ?? ""))
                                 .font(.system(size: 13))
                                 .foregroundStyle(.secondary)
                                 .padding(.leading, 8)

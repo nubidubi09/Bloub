@@ -15,6 +15,24 @@ nonisolated struct Message: Codable, Identifiable, Equatable, Sendable {
     var screenshots: Int?   // how many pictures of your screen came with this question (not kept: Bloub just saw them)
     var stopped: Bool?      // you pressed Stop while Bloub wrote this answer: it ends where he was
     var attachments: [Attachment]? // files you attached to this question; sent again with every later question
+    var steps: [Claude.Step]?      // what Bloub did on the web for this answer (P4a)
+    var sources: [Source]?         // the pages its facts come from, numbered in order
+    var searches: Int?             // web searches it took ($10 per 1,000)
+}
+
+/// A web page a fact in an answer comes from.
+nonisolated struct Source: Codable, Equatable, Sendable {
+    var title: String
+    var url: String
+
+    /// The pages Bloub read, as sources, when Claude cited none: titled by their site.
+    static func pagesRead(_ steps: [Claude.Step]) -> [Source] {
+        var seen = Set<String>()
+        return steps.compactMap { step in
+            guard case .reading(let url) = step, seen.insert(url).inserted else { return nil }
+            return Source(title: URL(string: url)?.host()?.replacingOccurrences(of: "www.", with: "") ?? url, url: url)
+        }
+    }
 }
 
 /// A chat: its messages, newest last. Its title is your own name for it, or else the first question.
@@ -90,6 +108,7 @@ private nonisolated struct Saved: Codable {
     private(set) var chats: [Chat] = []
     private(set) var sections: [ChatSection] = []
     private(set) var thinking: Set<UUID> = []
+    private(set) var liveSteps: [UUID: [Claude.Step]] = [:] // web steps while Bloub hasn't written anything yet
     /// The chat open in the app window; nil = a new, empty chat. Opening a chat marks it read.
     var selected: UUID? {
         didSet { if let selected { setUnread(selected, false) } }
@@ -258,15 +277,27 @@ private nonisolated struct Saved: Codable {
 
     private func receive(_ events: AsyncThrowingStream<Claude.Event, Error>, into id: UUID, model: AIModel) async {
         var answer: UUID?
-        var input = 0, output = 0
+        var input = 0, output = 0, searches = 0
+        var steps: [Claude.Step] = [], sources: [Source] = []
         func say(_ text: String, notice: Bool = false) {
-            let message = Message(role: .assistant, text: text, notice: notice ? true : nil)
+            var message = Message(role: .assistant, text: text, notice: notice ? true : nil)
+            if !notice {
+                message.steps = steps.isEmpty ? nil : steps
+                message.sources = sources.isEmpty ? nil : sources
+            }
             withAnimation(.spring(duration: 0.5, bounce: 0.2)) {
                 thinking.remove(id)
+                liveSteps[id] = nil
                 append(message, to: id)
                 freshAnswer = message.id
             }
             answer = message.id
+        }
+        func web(_ change: (inout Message) -> Void) { // steps and sources go on the answer once it exists
+            guard let answer else { return }
+            update(id, save: false) { chat in
+                if let i = chat.messages.firstIndex(where: { $0.id == answer }) { change(&chat.messages[i]) }
+            }
         }
         do {
             for try await event in events {
@@ -282,6 +313,15 @@ private nonisolated struct Saved: Codable {
                     if let answer { update(id) { $0.messages.removeAll { $0.id == answer } } }
                     answer = nil
                     say(why, notice: true)
+                case .step(let step):
+                    steps.append(step)
+                    if answer == nil { withAnimation(.spring(duration: 0.3)) { liveSteps[id] = steps } }
+                    web { $0.steps = steps }
+                case .source(let title, let url):
+                    sources.append(Source(title: title, url: url))
+                    web { $0.sources = sources }
+                case .searches(let n):
+                    searches = n
                 }
             }
         } catch {
@@ -293,8 +333,13 @@ private nonisolated struct Saved: Codable {
             output = (chat(id)?.messages.first { $0.id == answer }?.text.count ?? 0) / 4
         }
         let cost = Double(input) * model.price.input / 1_000_000 + Double(output) * model.price.output / 1_000_000
+            + Double(searches) * 0.01 // web search: $10 per 1,000
+        liveSteps[id] = nil
+        if sources.isEmpty { sources = Source.pagesRead(steps) } // no citations came: the pages he read are his sources
         update(id) { chat in
             guard let i = chat.messages.firstIndex(where: { $0.id == answer }) else { return }
+            if chat.messages[i].notice != true, !sources.isEmpty { chat.messages[i].sources = sources }
+            chat.messages[i].searches = searches > 0 ? searches : nil
             chat.messages[i].inputTokens = input
             chat.messages[i].outputTokens = output
             chat.messages[i].cost = cost

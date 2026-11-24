@@ -152,7 +152,7 @@ nonisolated struct Workspace: Sendable {
     }
 
     struct Entry: Identifiable, Codable {
-        enum Kind: Codable { case you(String), bloub(String), notice(String), action(Action) }
+        enum Kind: Codable { case you(String), bloub(String), notice(String), action(Action), web(Claude.Step), sources([Source]) }
         var id = UUID()
         var kind: Kind
     }
@@ -288,19 +288,40 @@ nonisolated struct Workspace: Sendable {
     }
 
     private func run() async {
+        var cited: [Source] = [], read: [Claude.Step] = [] // the pages behind his answer, for the sources line at the end
         do {
             for _ in 0..<40 { // a safety stop, not a plan: a task rarely needs this many rounds
                 let (content, stop) = try await ask()
                 messages.append(["role": "assistant", "content": content]) // exactly as it came
-                for block in content where block["type"] as? String == "text" {
-                    if let text = block["text"] as? String, !text.isEmpty { entries.append(Entry(kind: .bloub(text))) }
+                for block in content {
+                    switch block["type"] as? String {
+                    case "text":
+                        if let text = block["text"] as? String, !text.isEmpty { entries.append(Entry(kind: .bloub(text))) }
+                        for citation in block["citations"] as? [[String: Any]] ?? [] {
+                            if let url = citation["url"] as? String, !cited.contains(where: { $0.url == url }) {
+                                cited.append(Source(title: citation["title"] as? String ?? url, url: url))
+                            }
+                        }
+                    case "server_tool_use": // a search or a page he read on the web (P4a)
+                        let input = block["input"] as? [String: Any] ?? [:]
+                        if let query = input["query"] as? String { entries.append(Entry(kind: .web(.searching(query)))) }
+                        if let url = input["url"] as? String {
+                            entries.append(Entry(kind: .web(.reading(url))))
+                            read.append(.reading(url))
+                        }
+                    default:
+                        break
+                    }
                 }
+                if stop == "pause_turn" { continue } // a long search paused: asking again with his answer so far resumes it
                 if stop == "refusal" {
                     entries.append(Entry(kind: .notice("Claude declined this task.")))
                     return
                 }
                 let uses = content.filter { $0["type"] as? String == "tool_use" }
                 if uses.isEmpty {
+                    let sources = cited.isEmpty ? Source.pagesRead(read) : cited
+                    if !sources.isEmpty { entries.append(Entry(kind: .sources(sources))) }
                     if mode == .plan && !planApproved { planWaiting = true }
                     if stop == "max_tokens" { entries.append(Entry(kind: .notice("Bloub's answer got too long and was cut off."))) }
                     return
@@ -316,16 +337,25 @@ nonisolated struct Workspace: Sendable {
     }
 
     private func ask() async throws -> (content: [[String: Any]], stop: String?) {
-        var body: [String: Any] = ["model": model.rawValue, "max_tokens": 16000, "system": system, "tools": Self.tools,
+        var body: [String: Any] = ["model": model.rawValue, "max_tokens": 16000, "system": system,
+                                   "tools": Self.tools + (Claude.webToolsRefused ? [] : Claude.webTools(model)),
                                    "messages": messages, "output_config": ["effort": "high"]] // code work gains from more thought
         if model != .haiku { body["fallbacks"] = "default" }
-        let answer = try await caller(try JSONSerialization.data(withJSONObject: body), key())
+        let answer: Data
+        do {
+            answer = try await caller(try JSONSerialization.data(withJSONObject: body), key())
+        } catch Claude.Failure.other(let why) where !Claude.webToolsRefused && (why.contains("web_search") || why.contains("web_fetch")) {
+            Claude.webToolsRefused = true // the account has the web switched off: the same request without it
+            body["tools"] = Self.tools
+            answer = try await caller(try JSONSerialization.data(withJSONObject: body), key())
+        }
         guard let json = try JSONSerialization.jsonObject(with: answer) as? [String: Any],
               let content = json["content"] as? [[String: Any]] else { throw Claude.Failure.other("Claude's answer couldn't be read.") }
         if let usage = json["usage"] as? [String: Any] {
             lastRead = usage["input_tokens"] as? Int ?? lastRead
             cost += Double(usage["input_tokens"] as? Int ?? 0) * model.price.input / 1_000_000
                 + Double(usage["output_tokens"] as? Int ?? 0) * model.price.output / 1_000_000
+                + Double((usage["server_tool_use"] as? [String: Any])?["web_search_requests"] as? Int ?? 0) * 0.01 // $10 per 1,000
         }
         return (content, json["stop_reason"] as? String)
     }
