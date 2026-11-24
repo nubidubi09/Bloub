@@ -15,6 +15,7 @@ It runs on Claude (Anthropic). You bring your own API key; nothing goes anywhere
   files, web search and reading pages with sources. He remembers things about you in a memory you can read and edit.
 - **Code.** Pick a folder; Bloub reads, writes and edits files in it, runs commands, and shows his web searches and
   thinking while he works. Every change can be undone. Deleting and running commands always wait for your OK.
+- **Terminal.** A real shell (zsh) in your project folder, next to the chat: cd, colours, Ctrl-C, even `top` and `vim`.
 - **Browser.** Bloub opens the pages and files he builds next to the chat and looks at them (a picture and the
   text). You can use it yourself too. He doesn't click or type in pages yet.
 - **Models.** Opus 5.5, Sonnet 5.5 or Haiku 5.5, with the cost of each answer shown.
@@ -58,7 +59,7 @@ chats or sessions.
 
 | Path | What |
 | --- | --- |
-| `Assistant/` | The app (SwiftUI and AppKit, no packages) |
+| `Assistant/` | The app (SwiftUI and AppKit; one package: SwiftTerm, for the terminal) |
 | `Assistant/Claude.swift`, `CodeAgent.swift` | Talking to Claude: streaming, web tools, Code mode's tool loop |
 | `Assistant/Browser.swift` | The browser column and Bloub's open/look tools |
 | `design/` | Icon set (ink, soft and more), mockups for every layout |

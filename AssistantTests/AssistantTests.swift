@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import XCTest
 import Testing
+import SwiftTerm
 @testable import Assistant
 
 struct NotchGeometryTests {
@@ -1107,6 +1108,17 @@ import PDFKit
     }
 }
 
+@MainActor struct RanCommandsTests {
+    private func action(_ words: String, _ state: CodeTask.Action.State) -> CodeTask.Action { .init(words: words, path: "", state: state) }
+
+    @Test func theSummaryCountsCommandsAndWhatWentWrong() {
+        #expect(RanCommands.summary([action("Run ls", .done)]) == "Ran 1 command")
+        #expect(RanCommands.summary([action("Run ls", .done), action("Run swift build", .failed("stopped with code 1"))]) == "Ran 2 commands (1 failed)")
+        #expect(RanCommands.summary([action("Run a", .refused("you said no")), action("Run b", .failed("x")), action("Run c", .done)])
+                == "Ran 3 commands (1 failed, 1 not allowed)")
+    }
+}
+
 @MainActor struct PolishTests {
     @Test func typingCountsTheLettersYouSeeNotTheMarkdownSymbols() {
         let text = "Use **bold** and `code` and [a link](https://example.com/very/long/address)."
@@ -1127,5 +1139,54 @@ import PDFKit
         #expect(entry.date != nil)
         let old = try JSONDecoder().decode(CodeTask.Entry.self, from: Data(#"{"id":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F","kind":{"bloub":{"_0":"hi"}}}"#.utf8))
         #expect(old.date == nil) // sessions saved before have none: no time is shown
+    }
+}
+
+/// P5: the real shell. A real zsh runs in a temporary folder; nothing here touches the network or Claude.
+@MainActor struct LiveShellTests {
+    private func screen(_ shell: LiveShell) -> String {
+        shell.view.selectAll(nil) // what is on the screen, as text
+        return shell.view.getSelection() ?? ""
+    }
+    private func wait(for text: String, in shell: LiveShell) async -> Bool {
+        for _ in 0..<250 {
+            if screen(shell).contains(text) { return true }
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        return false
+    }
+
+    @Test func itIsARealShellThatKeepsItsState() async {
+        let folder = tempFolder()
+        let shell = LiveShell(folder: folder)
+        shell.startIfNeeded()
+        shell.view.send(txt: "echo answer=$((40+2))\r")
+        #expect(await wait(for: "answer=42", in: shell))
+        shell.view.send(txt: "cd /tmp && FOO=bar\r")
+        shell.view.send(txt: "echo \"in $(basename $PWD) with $FOO\"\r")
+        #expect(await wait(for: "in tmp with bar", in: shell)) // cd and variables stay: it is one session, not one command each
+        shell.view.send(txt: "cd \(folder.path) && pwd\r")
+        #expect(await wait(for: folder.lastPathComponent, in: shell))
+        shell.view.terminate()
+    }
+
+    @Test func typingExitEndsItAndItCanStartAgain() async {
+        let shell = LiveShell(folder: tempFolder())
+        shell.startIfNeeded()
+        shell.view.send(txt: "exit 3\r")
+        for _ in 0..<250 where shell.ended == nil { try? await Task.sleep(for: .milliseconds(40)) }
+        #expect(shell.ended == .some(3))
+        let before = shell.generation
+        shell.restart()
+        #expect(shell.ended == nil && shell.generation == before + 1)
+        shell.view.send(txt: "echo again\r")
+        #expect(await wait(for: "again", in: shell))
+        shell.view.terminate()
+    }
+
+    @Test func bloubsCommandsRunApartFromYourShell() async {
+        let terminal = Terminal(folder: tempFolder())
+        let (code, output) = await terminal.run("echo from-bloub; exit 4")
+        #expect(code == 4 && output.contains("from-bloub"))
     }
 }

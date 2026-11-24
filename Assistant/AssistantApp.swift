@@ -11,7 +11,7 @@ import os
 
 /// Tests and the debug launch switches never touch your key or ask for permissions.
 nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutBrowser", "-browserDemo", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar", "-attachDemo"].contains($0) }
+    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutBrowser", "-layoutCommands", "-browserDemo", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar", "-attachDemo"].contains($0) }
 
 @main
 struct AssistantApp: App {
@@ -166,6 +166,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("-browserDemo") { // the same, left open for Ben to try (test mode: no real Claude)
             mainWindow.demoBrowser()
             mainWindow.show()
+        }
+        if CommandLine.arguments.contains("-layoutCommands") {
+            mainWindow.demoCommands()
+            mainWindow.show()
+            mainWindow.checkLayout(fullScreen: false, name: "commands")
         }
         if CommandLine.arguments.contains("-layoutBrowser") {
             mainWindow.demoBrowser()

@@ -435,7 +435,7 @@ nonisolated struct Workspace: Sendable {
                 set(entry.id, .refused("you said no"))
                 return result("The user said no to this command. Don't try it again unless they ask.", error: true)
             }
-            let (code, output) = await terminal.run(command, byBloub: true)
+            let (code, output) = await terminal.run(command)
             set(entry.id, code == 0 ? .done : .failed("stopped with code \(code)"))
             return result("exit code \(code)\n\(output)", error: code != 0)
         case "open_in_browser":
@@ -537,31 +537,17 @@ nonisolated struct Workspace: Sendable {
     }
 }
 
-/// The terminal of a session: you and Bloub run commands in its folder; it keeps what was run and what came out.
-// shortcut: plain commands with their output, not a full terminal (no interactive programs like vim or top);
-// embed a real terminal view if that is needed
+/// The terminal of a session: your own live shell (`shell`, P5), and the way Bloub runs a command apart from it: one
+/// zsh per command, its output handed back to him and shown in the chat as "Ran 2 commands".
 @Observable final class Terminal {
-    struct Line: Identifiable {
-        let id = UUID()
-        let text: String
-        let kind: Kind
-        enum Kind { case command, output, bloub }
-    }
-
     let folder: URL
-    private(set) var lines: [Line] = []
-    private(set) var running = false
+    @ObservationIgnored lazy var shell = LiveShell(folder: folder) // made when the terminal is first shown
 
     init(folder: URL) { self.folder = folder }
 
-    /// Runs `command` in the folder and returns its exit code and output (both also shown in the terminal).
-    @discardableResult func run(_ command: String, byBloub: Bool = false) async -> (code: Int32, output: String) {
-        lines.append(Line(text: (byBloub ? "Bloub $ " : "$ ") + command, kind: byBloub ? .bloub : .command))
-        running = true
-        let (code, output) = await Shell.run(command, in: folder)
-        running = false
-        if !output.isEmpty { lines.append(Line(text: output, kind: .output)) }
-        return (code, output)
+    /// Runs `command` in the folder and returns its exit code and output.
+    func run(_ command: String) async -> (code: Int32, output: String) {
+        await Shell.run(command, in: folder)
     }
 }
 

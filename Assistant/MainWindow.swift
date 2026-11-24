@@ -1,4 +1,5 @@
 import AppKit
+import SwiftTerm
 import SwiftUI
 
 /// The big app window. It opens from the Dock icon or the notch's button, never by itself.
@@ -142,9 +143,47 @@ final class MainWindow: NSObject, NSWindowDelegate {
         code.terminalOpen = true
         code.adopt(task)
         task.send("Fix the typo in hello.txt and leave me a note.")
-        Task { await task.terminal.run("ls") }
+        let args = CommandLine.arguments
+        if args.contains("-shellDemo") { // types into your shell like a keyboard: colours, then a full-screen program
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                let command = args.contains("-shellTop") ? "top\r" : "printf '\\e[31mred \\e[32mgreen \\e[34mblue\\e[0m\\n'; ls -la; cd /tmp; pwd\r"
+                task.terminal.shell.view.send(txt: command)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { // the shell's own picture and text, apart from the window's
+                let view = task.terminal.shell.view
+                let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
+                if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "shell-view.png"))
+                }
+                view.selectAll(nil)
+                try? (view.getSelection() ?? "").write(to: folder.appending(path: "shell-view.txt"), atomically: true, encoding: .utf8)
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { // allow the first change; leave the second asking
             if let first = task.entries.first(where: { if case .action = $0.kind { true } else { false } }) { task.answer(first.id, yes: true) }
+        }
+    }
+
+    /// Commands self-test (P5): Bloub runs two commands (one fails), you allow both; the chat shows "Ran 2 commands (1 failed)".
+    func demoCommands() {
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-commands-demo-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let script = ScriptedClaude([
+            [["type": "text", "text": "I'll check the folder and run the build."],
+             ["type": "tool_use", "id": "t1", "name": "run_command", "input": ["command": "ls"]],
+             ["type": "tool_use", "id": "t2", "name": "run_command", "input": ["command": "swift build"]]],
+            [["type": "text", "text": "The folder is empty and there is nothing to build yet. Want me to start with a Package.swift?"]],
+        ])
+        let task = CodeTask(workspace: Workspace(root: folder), mode: .ask, model: .opus, key: "test", caller: script.call)
+        code.openCode = true
+        code.adopt(task)
+        task.send("Build this project.")
+        Task { // allows each command as it asks, the way you would
+            for _ in 0..<100 {
+                try? await Task.sleep(for: .milliseconds(100))
+                for entry in task.entries { if case .action(let a) = entry.kind, a.state == .asking { task.answer(entry.id, yes: true) } }
+            }
         }
     }
 
@@ -182,7 +221,6 @@ final class MainWindow: NSObject, NSWindowDelegate {
         code.terminalOpen = true
         code.adopt(task)
         task.send("Build me a simple portfolio page and show it to me.")
-        Task { await task.terminal.run("ls") }
         if CommandLine.arguments.contains("-typeAddress") { // types a project file into the address bar, then Return
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 func field(in view: NSView) -> NSTextField? {

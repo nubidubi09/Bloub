@@ -350,6 +350,10 @@ private struct SessionView: View {
                                 WebSteps(steps: steps, live: task.working && id == items.last?.id)
                                     .padding(.leading, MessageRow.gutter)
                                     .id(id)
+                            case .commands(let id, let ran):
+                                RanCommands(commands: ran)
+                                    .padding(.leading, MessageRow.gutter)
+                                    .id(id)
                             }
                         }
                         if task.working {
@@ -388,13 +392,20 @@ private struct SessionView: View {
 
     /// What the list shows: the entries, with each run of web steps gathered into one block.
     private enum Shown: Identifiable {
-        case entry(CodeTask.Entry), web(UUID, [Claude.Step])
-        var id: UUID { switch self { case .entry(let entry): entry.id; case .web(let id, _): id } }
+        case entry(CodeTask.Entry), web(UUID, [Claude.Step]), commands(UUID, [CodeTask.Action])
+        var id: UUID { switch self { case .entry(let entry): entry.id; case .web(let id, _), .commands(let id, _): id } }
     }
 
     private var shown: [Shown] {
         var items: [Shown] = []
         for entry in task.entries {
+            // Commands he ran in a row become one line, "Ran 2 commands ›" (Ben's reference, 24 Nov); one that still
+            // waits for your OK stays a full card with Run / Don't.
+            if case .action(let action) = entry.kind, action.words.hasPrefix("Run "), action.state != .asking {
+                if case .commands(let id, let ran)? = items.last { items[items.count - 1] = .commands(id, ran + [action]) }
+                else { items.append(.commands(entry.id, [action])) }
+                continue
+            }
             guard case .web(let step) = entry.kind else { items.append(.entry(entry)); continue }
             if case .web(let id, let steps)? = items.last { items[items.count - 1] = .web(id, steps + [step]) }
             else { items.append(.web(entry.id, [step])) }
@@ -883,7 +894,7 @@ private struct ToolColumn: View {
             .padding(.bottom, 6)
             switch tool {
             case .browser: BrowserPane(browser: task.browser, root: task.workspace.root).id(task.id) // each session has its own
-            case .terminal: TerminalPane(terminal: task.terminal)
+            case .terminal: TerminalPane(shell: task.terminal.shell).id(task.id) // one shell per session
             }
         }
         .background(Color.primary.opacity(0.03))
@@ -984,49 +995,83 @@ private struct BrowserPane: View {
     }
 }
 
-/// The terminal: you type commands; Bloub's commands show up here after you allowed them.
+/// The terminal: a real shell of yours, in the project folder. When you type `exit` it says so and starts again on click.
 private struct TerminalPane: View {
-    let terminal: Terminal
-    @State private var command = ""
+    let shell: LiveShell
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(terminal.folder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-                .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
-            ScrollViewReader { scroller in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(terminal.lines) { line in
-                            Text(line.text)
-                                .foregroundStyle(line.kind == .output ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
-                                .fontWeight(line.kind == .bloub ? .semibold : .regular)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .id(line.id)
+        ShellView(shell: shell)
+            .id(shell.generation)
+            .padding(.leading, 8)
+            .padding(.top, 4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(white: 0.08), ignoresSafeAreaEdges: []) // dark also in light mode, only behind itself
+            .overlay(alignment: .bottom) {
+                if let ended = shell.ended {
+                    HStack(spacing: 10) {
+                        Text(ended.map { $0 == 0 ? "The shell ended." : "The shell ended with code \($0)." } ?? "The shell was stopped.")
+                            .foregroundStyle(.secondary)
+                        Button("Start again") { shell.restart() }.buttonStyle(SolidButtonStyle(prominent: true))
+                    }
+                    .font(.system(size: 13))
+                    .padding(10)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(12)
+                }
+            }
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+/// The commands Bloub ran, as one quiet line that opens to show each one.
+struct RanCommands: View {
+    let commands: [CodeTask.Action]
+    @State private var open = false
+
+    static func summary(_ commands: [CodeTask.Action]) -> String {
+        var failed = 0, declined = 0
+        for command in commands {
+            switch command.state {
+            case .failed: failed += 1
+            case .refused: declined += 1
+            default: break
+            }
+        }
+        let notes = [failed > 0 ? "\(failed) failed" : nil, declined > 0 ? "\(declined) not allowed" : nil].compactMap { $0 }
+        return "Ran \(commands.count) \(commands.count == 1 ? "command" : "commands")" + (notes.isEmpty ? "" : " (\(notes.joined(separator: ", ")))")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { withAnimation(.spring(duration: 0.3)) { open.toggle() } } label: {
+                HStack(spacing: 6) {
+                    InkIcon("terminal", size: 13)
+                    Text(Self.summary(commands))
+                    InkIcon("chevron-right", size: 10).rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(open ? "Hide the commands" : "Show the commands")
+            if open {
+                ForEach(commands.indices, id: \.self) { i in
+                    let command = commands[i]
+                    HStack(spacing: 8) {
+                        Text(String(command.words.dropFirst(4))).font(.system(size: 13, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 8)
+                        switch command.state {
+                        case .failed(let why): Text(why).font(.system(size: 12)).foregroundStyle(.red).lineLimit(1)
+                        case .refused(let why): Text("Not done: \(why)").font(.system(size: 12)).lineLimit(1)
+                        default: Text("Ran").font(.system(size: 12))
                         }
                     }
                 }
-                .onChange(of: terminal.lines.count) { scroller.scrollTo(terminal.lines.last?.id, anchor: .bottom) }
-            }
-            HStack(spacing: 6) {
-                Text("$").foregroundStyle(.secondary)
-                TextField("command", text: $command)
-                    .textFieldStyle(.plain)
-                    .disabled(terminal.running)
-                    .onSubmit {
-                        let run = command
-                        command = ""
-                        Task { await terminal.run(run) }
-                    }
             }
         }
-        .font(.system(size: 14, design: .monospaced))
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        // A terminal stays dark, also in light mode, so its text is readable. Only behind itself: by default a
-        // background reaches up into the title bar, over the tabs.
-        .background(Color(white: 0.08), ignoresSafeAreaEdges: [])
-        .environment(\.colorScheme, .dark)
+        .font(.system(size: 13.5))
+        .foregroundStyle(.secondary)
+        .padding(.leading, 12)
+        .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.12)).frame(width: 2) }
     }
 }
 

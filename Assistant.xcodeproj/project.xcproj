@@ -10,6 +10,15 @@
       "Base",
     ],
   },
+  "packages": [
+    {
+      "kind": "remote",
+      "repository": "https://github.com/migueldeicaza/SwiftTerm",
+      "version": {
+        "up-to-next-major-version": "1.99.3",
+      },
+    },
+  ],
   "files": [
     { "kind": "folder", "path": "Assistant", "target-membership": [ "Assistant" ] },
     { "kind": "folder", "path": "AssistantTests", "target-membership": [ "AssistantTests" ] },
@@ -34,6 +43,13 @@
         "compile-sources",
         "frameworks",
         "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": "SwiftTerm",
+          "product-name": "SwiftTerm",
+          "build-phase": { "build-phase": "frameworks" },
+        },
       ],
       "build-settings": {
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
