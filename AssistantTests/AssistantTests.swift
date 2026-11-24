@@ -62,6 +62,17 @@ struct BloubMathTests {
         #expect(reopened.chats.first?.messages.first?.text == "Remember me")
     }
 
+    @Test func homeShowsTheLatestThreeChatsWithSomethingInThem() {
+        let store = ChatStore(file: tempFile(), asker: fakeClaude(["Hi"]))
+        _ = store.newChat() // empty: never a card
+        let asked = (1...4).map { n in
+            let id = store.newChat()
+            store.ask("Question \(n)", in: id)
+            return id
+        }
+        #expect(store.recentChats(3).map(\.id) == Array(asked.reversed().prefix(3))) // newest first, three at most
+    }
+
     @Test func longQuestionsMakeShortTitles() {
         var chat = Chat()
         chat.messages = [Message(role: .user, text: String(repeating: "a", count: 60))]

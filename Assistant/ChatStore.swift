@@ -127,6 +127,8 @@ private nonisolated struct Saved: Codable {
 
     var selectedChat: Chat? { chats.first { $0.id == selected } }
     func chat(_ id: UUID?) -> Chat? { chats.first { $0.id == id } }
+    /// Your latest chats with something in them, newest first, for the home screen.
+    func recentChats(_ count: Int) -> [Chat] { Array(saved.prefix(count)) }
     func isThinking(_ id: UUID?) -> Bool { id.map(thinking.contains) ?? false }
 
     /// A new, empty chat. It is only saved once it has a message.

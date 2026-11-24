@@ -412,7 +412,7 @@ struct MainView: View {
                                      sidebarPreferences: sidebarPreferences, page: page, overlays: overlays)
                     } else {
                         switch mode {
-                        case .chat: ChatView(store: store, place: place)
+                        case .chat: ChatView(store: store)
                         case .code: CodeView(sessions: code, place: place, top: rowRoom)
                         }
                     }
@@ -460,11 +460,18 @@ struct ProfileRow: View {
 /// The open chat: your messages in bubbles, the answers as text, Bloub while he thinks, the typing row below.
 struct ChatView: View {
     @Bindable var store: ChatStore
-    let place: WindowPlace
     @State private var text = ""
     private let settings = SettingsStore.shared
 
     var body: some View {
+        if store.selectedChat?.messages.isEmpty ?? true { // a new chat: the home screen, typing box in the middle
+            ChatHome(store: store, text: $text, send: send)
+        } else {
+            conversation
+        }
+    }
+
+    private var conversation: some View {
         VStack(spacing: 0) {
             if let chat = store.selectedChat, !chat.messages.isEmpty {
                 ScrollViewReader { scroller in
@@ -493,8 +500,6 @@ struct ChatView: View {
                         withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(chat.messages.last?.id, anchor: .bottom) }
                     }
                 }
-            } else {
-                EmptyChat(place: place)
             }
             input
         }
@@ -578,24 +583,6 @@ struct MessageRow: View {
             .background { if home { WindowProbe(name: "home") } }
             .padding(.leading, Self.gutter)
         }
-    }
-}
-
-/// A new chat: Bloub, glad you are here.
-struct EmptyChat: View {
-    let place: WindowPlace
-
-    var body: some View {
-        VStack(spacing: 18) {
-            Spacer()
-            Bloub(center: place.center, caret: nil, typedAt: .distantPast, entrance: .greet(big: false),
-                  maxTravel: 0, maxRight: 0, hidden: 0...0, ink: .primary, eyes: Color(nsColor: .windowBackgroundColor))
-                .frame(width: 130, height: 130)
-            Text("What can I do?")
-                .font(.system(size: 29, weight: .semibold))
-            Spacer()
-        }
-        .frame(maxWidth: .infinity)
     }
 }
 
