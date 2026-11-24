@@ -1350,3 +1350,109 @@ import PDFKit
         #expect(text.contains("· chat · rate limit") && text.contains("· code · no connection"))
     }
 }
+
+/// P7: the "/" menu and skills. Skills live in a temporary folder here; nothing touches yours.
+@MainActor struct SlashTests {
+    private func store(_ skills: [(String, String)] = []) -> SkillStore {
+        let folder = tempFolder()
+        for (name, text) in skills {
+            let dir = folder.appending(path: name)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? text.write(to: dir.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        }
+        return SkillStore(folder: folder, seed: false)
+    }
+    private let explain = ("explain-code", "---\nname: explain-code\ndescription: \"Explain code simply\"\n---\nExplain it in plain words.\n")
+
+    @Test func aSkillFileIsReadInClaudesFormat() {
+        let skill = Skill.parse(explain.1, folderName: "x")
+        #expect(skill == Skill(name: "explain-code", description: "Explain code simply", body: "Explain it in plain words."))
+        // No header: the folder's name is the skill's name, the whole file its instructions.
+        #expect(Skill.parse("Just do it well.", folderName: "Do It Well")?.name == "do-it-well")
+        #expect(Skill.parse("---\nname: empty\n---\n", folderName: "empty") == nil) // nothing to follow
+        #expect(Skill.parse(String(repeating: "x", count: 30_000), folderName: "long")?.body.count == Skill.maxBody)
+    }
+
+    @Test func skillsLoadFromFoldersAndCommandNamesAreTaken() {
+        let s = store([explain, ("model", "---\nname: model\n---\nHijack.\n"), ("notes", "Keep notes short.")])
+        #expect(s.skills.map(\.name) == ["explain-code", "notes"]) // a skill can't take /model's name
+        let first = SkillStore(folder: tempFolder().appending(path: "Skills"), seed: true) // a folder that doesn't exist yet
+        #expect(Set(first.skills.map(\.name)) == ["explain-code", "commit-message"]) // starters, first time only
+    }
+
+    @Test func aSkillAtTheStartOfWhatYouTypeIsFound() {
+        let s = store([explain])
+        #expect(s.match("/explain-code what is this?")?.rest == "what is this?")
+        #expect(s.match("/explain-code")?.rest == "")
+        #expect(s.match("/explain-codes hi") == nil && s.match("hello /explain-code") == nil)
+        #expect(s.chip(in: "/explain-code ")?.typed == "" && s.chip(in: "/explain-code hi ")?.typed == "hi ") // trailing space kept
+    }
+
+    @Test func theMenuFiltersAndHidesWhatDoesntApply() {
+        let skills = store([explain]).skills
+        let chat = SlashMenu.items(for: "/", inCode: false, skills: skills).map(\.title)
+        #expect(chat == ["/model", "/memory", "/settings", "/limit", "/explain-code"]) // no /mode, /browser, /terminal in Chat
+        let code = SlashMenu.items(for: "/", inCode: true, skills: skills).map(\.title)
+        #expect(code == ["/model", "/mode", "/browser", "/terminal", "/memory", "/settings", "/limit", "/explain-code"])
+        #expect(SlashMenu.items(for: "/mo", inCode: true, skills: skills).map(\.title) == ["/model", "/mode", "/memory"]) // starts with first, then contains
+        #expect(SlashMenu.items(for: "/ex", inCode: true, skills: skills).map(\.title) == ["/explain-code"])
+        #expect(SlashMenu.items(for: "hello", inCode: true, skills: skills).isEmpty)
+        #expect(SlashMenu.items(for: "/explain-code hi", inCode: true, skills: skills).isEmpty) // a chip, no menu
+        #expect(SlashMenu.items(for: "/model so", inCode: false, skills: []).map(\.title) == ["Sonnet 5.5"]) // second step
+        #expect(SlashMenu.items(for: "/mode ", inCode: false, skills: []).isEmpty) // /mode is Code-only
+        #expect(SlashMenu.items(for: "/mode ", inCode: true, skills: []).count == ApprovalMode.allCases.count)
+    }
+
+    @Test func pickingActsOrPrepares() {
+        var changed: [String] = []
+        let actions = SlashActions.shared
+        actions.openSettings = { changed.append("settings:\($0.rawValue)") }
+        actions.setModel = { changed.append("model:\($0.rawValue)") }
+        actions.setMode = { changed.append("mode:\($0.rawValue)") }
+        let slash = SlashController()
+        var text = "/limit"
+        slash.pickSelected(text: &text, inCode: false)
+        #expect(changed == ["settings:AI"] && text == "") // acts and clears
+        text = "/model"
+        slash.pickSelected(text: &text, inCode: false)
+        #expect(text == "/model " && changed.count == 1) // asks which one
+        slash.pickSelected(text: &text, inCode: false) // the first model
+        #expect(changed.last == "model:\(AIModel.allCases[0].rawValue)" && text == "")
+        text = "/mode Auto"
+        slash.pickSelected(text: &text, inCode: true)
+        #expect(changed.last == "mode:auto" && text == "")
+        text = "/nothing-like-this"
+        #expect(!slash.pickSelected(text: &text, inCode: false) && text == "/nothing-like-this") // Return then sends it as a message
+        slash.close("/")
+        #expect(slash.items("/", inCode: false).isEmpty && !slash.items("/m", inCode: false).isEmpty) // Esc closes it for this text only
+    }
+
+    @Test func chatGivesBloubTheSkillAndTheQuestionWithoutIt() async {
+        nonisolated(unsafe) var seen: (system: String, last: String)?
+        let s = ChatStore(file: tempFolder().appending(path: "c.json")) { _, system, turns, _ in
+            seen = (system, turns.last?.content ?? "")
+            return AsyncThrowingStream { $0.yield(.text("ok")); $0.yield(.usage(input: 5, output: 2)); $0.finish() }
+        }
+        s.skills = store([explain])
+        s.budget = Budget(file: tempFolder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "slash-\(UUID().uuidString)")!)
+        let id = s.newChat()
+        s.ask("/explain-code what does map do?", in: id)
+        await finished(s, id)
+        #expect(seen?.last == "what does map do?")
+        #expect(seen?.system.contains("Explain it in plain words.") == true && seen?.system.contains("skill \"explain-code\"") == true)
+        #expect(s.chat(id)?.messages.first?.text == "/explain-code what does map do?") // your chat shows what you chose
+    }
+
+    @Test func codeGivesBloubTheSkill() async {
+        let claude = ScriptedClaude([[["type": "text", "text": "ok"]]])
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.skills = store([explain])
+        task.budget = Budget(file: tempFolder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "slash-\(UUID().uuidString)")!)
+        task.send("/explain-code look at hello.swift")
+        await until { !task.working }
+        let body = claude.sent.first
+        #expect((body?["system"] as? String)?.contains("Explain it in plain words.") == true)
+        let first = (body?["messages"] as? [[String: Any]])?.first?["content"] as? String
+        #expect(first == "look at hello.swift")
+    }
+}

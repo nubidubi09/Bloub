@@ -254,7 +254,7 @@ struct CodeView: View {
 private struct NewSession: View {
     @Bindable var sessions: CodeSessions
     let place: WindowPlace
-    @State private var text = ""
+    @State private var text = debugTyped
 
     var body: some View {
         VStack(spacing: 0) {
@@ -266,7 +266,7 @@ private struct NewSession: View {
             .frame(width: 320)
             Spacer()
             TypingRow(text: $text, prompt: sessions.folder == nil ? "Choose a folder first" : "Describe a task for Bloub",
-                      busy: sessions.folder == nil) {
+                      busy: sessions.folder == nil, inCode: true) {
                 sessions.start(text)
                 text = ""
             }
@@ -328,7 +328,7 @@ private struct PeekingBloub: View {
 private struct SessionView: View {
     let task: CodeTask
     let sessions: CodeSessions
-    @State private var text = ""
+    @State private var text = debugTyped
     @State private var seen: Set<UUID>? // what was already there when the session opened: shown, not typed again
     @State private var typedOut = Set<UUID>() // answers whose last letter is out: the sources under them wait for it
 
@@ -378,7 +378,7 @@ private struct SessionView: View {
                     withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(task.entries.last?.id, anchor: .bottom) }
                 }
             }
-            TypingRow(text: $text, prompt: "Type / for commands", busy: task.working) {
+            TypingRow(text: $text, prompt: "Type / for commands", busy: task.working, inCode: true) {
                 task.send(text)
                 text = ""
             }
@@ -528,12 +528,17 @@ struct TypingRow: View {
     @Binding var text: String
     let prompt: String
     var busy = false
+    var inCode = false             // the "/" menu shows the Code-only commands too
     let send: () -> Void
     var stop: (() -> Void)? = nil // while busy, Stop takes the send button's place
     var files: TypingFiles? = nil  // Chat: the + and the files waiting to go (P3); Code has none yet
     @FocusState private var typing: Bool
+    @State private var slash = SlashController()
 
     var body: some View {
+        let chip = SkillStore.shared.chip(in: text) // a picked skill sits in front, apart from what you type
+        let typed = Binding(get: { chip?.typed ?? text },
+                            set: { new in text = chip.map { "/\($0.skill.name) " + new } ?? new })
         let nothing = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (files?.attachments.isEmpty ?? true)
         let empty = nothing || busy
         VStack(alignment: .leading, spacing: 8) {
@@ -543,12 +548,14 @@ struct TypingRow: View {
             }
             HStack(alignment: .bottom, spacing: 10) {
                 if let files { AttachButton(action: files.attach) }
-                TextField(prompt, text: $text, axis: .vertical)
+                if let chip { SkillChip(name: chip.skill.name) { text = "" } }
+                TextField(prompt, text: typed, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: 17))
                     .lineLimit(1...8)
                     .focused($typing)
-                    .onSubmit { if !empty { send() } }
+                    .slashKeys(slash, text: $text, inCode: inCode)
+                    .onSubmit { if !slash.pickSelected(text: &text, inCode: inCode), !empty { send() } }
                     .padding(.vertical, 6)
                 if busy, let stop { StopButton(action: stop) } else { SendButton(empty: empty, action: send) }
             }
@@ -559,6 +566,7 @@ struct TypingRow: View {
         .padding(.trailing, 8)
         .padding(.vertical, 8)
         .haloGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), cornerRadius: 22, glow: typing)
+        .slashMenu(slash, text: $text, inCode: inCode)
         .animation(.spring(duration: 0.3), value: typing)
         .animation(.spring(duration: 0.3), value: files?.attachments.map(\.id))
         .frame(maxWidth: 720)

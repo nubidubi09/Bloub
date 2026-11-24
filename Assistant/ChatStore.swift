@@ -109,6 +109,7 @@ private nonisolated struct Saved: Codable {
     private(set) var chats: [Chat] = []
     private(set) var sections: [ChatSection] = []
     @ObservationIgnored var budget = Budget.shared // tests bring their own
+    @ObservationIgnored var skills = SkillStore.shared
     private(set) var thinking: Set<UUID> = []
     private(set) var liveSteps: [UUID: [Claude.Step]] = [:] // web steps while Bloub hasn't written anything yet
     /// The chat open in the app window; nil = a new, empty chat. Opening a chat marks it read.
@@ -264,7 +265,13 @@ private nonisolated struct Saved: Codable {
         if !images.isEmpty { // only now; his files stay
             turns[turns.count - 1] = Claude.Turn(role: "user", content: question, images: images, files: turns[turns.count - 1].files)
         }
-        let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch)
+        // A skill at the start of your question: Bloub follows it for this request, and sees the question without it.
+        let skill = skills.match(question)
+        if let skill, let last = turns.indices.last {
+            turns[last] = Claude.Turn(role: "user", content: skill.rest.isEmpty ? "Please use this skill." : skill.rest,
+                                      images: turns[last].images, files: turns[last].files)
+        }
+        let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch) + (skill?.skill.instructions ?? "")
         func start(_ memory: String) { // then he learns from the answer, quietly, after it arrived
             if stopping.remove(id) != nil { thinking.remove(id); return } // stopped while his memory was being read
             let events = asker(model, system + memory, turns, key)

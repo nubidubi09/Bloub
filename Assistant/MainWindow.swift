@@ -2,6 +2,13 @@ import AppKit
 import SwiftTerm
 import SwiftUI
 
+/// Self-test: `-typed "/"` starts the typing boxes with this text, for a picture of the "/" menu.
+let debugTyped: String = {
+    let args = CommandLine.arguments
+    guard let i = args.firstIndex(of: "-typed"), i + 1 < args.count else { return "" }
+    return args[i + 1]
+}()
+
 /// The big app window. It opens from the Dock icon or the notch's button, never by itself.
 final class MainWindow: NSObject, NSWindowDelegate {
     private let store: ChatStore
@@ -419,6 +426,13 @@ struct MainView: View {
         .onAppear {
             if code.openCode { mode = .code } // the Code self-tests start in Code mode
             Budget.shared.chats = store
+            let slash = SlashActions.shared
+            slash.openSettings = { page in withAnimation(.spring(duration: 0.35)) { overlays.memory = false; overlays.settings = page } }
+            slash.openMemory = { withAnimation(.spring(duration: 0.35)) { overlays.settings = nil; overlays.memory = true } }
+            slash.setModel = { SettingsStore.shared.model = $0; code.current?.model = $0 }
+            slash.setMode = { SettingsStore.shared.approval = $0; code.current?.mode = $0 }
+            slash.toggleBrowser = { if code.current != nil { code.toggle(.browser) } }
+            slash.toggleTerminal = { if code.current != nil { code.toggle(.terminal) } }
             Budget.shared.openSettings = { withAnimation(.spring(duration: 0.35)) { overlays.memory = false; overlays.settings = .ai } }
         }
     }
@@ -586,7 +600,7 @@ struct ProfileRow: View {
 /// The open chat: your messages in bubbles, the answers as text, Bloub while he thinks, the typing row below.
 struct ChatView: View {
     @Bindable var store: ChatStore
-    @State private var text = ""
+    @State private var text = debugTyped
     @State private var pending: [Attachment] = [] // files waiting to go with your next question
     @State private var refused: String?          // why the last file couldn't be attached
     @State private var dropping = false
