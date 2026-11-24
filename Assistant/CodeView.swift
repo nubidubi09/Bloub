@@ -453,6 +453,20 @@ private struct SessionView: View {
             SourcesLine(sources: sources).opacity(settled ? 1 : 0).allowsHitTesting(settled).animation(.easeOut(duration: 0.25), value: settled)
         case .notice(let said):
             Label(said, ink: "warning", size: 19).font(.system(size: 16)).foregroundStyle(.secondary)
+        case .failure(let said): // Claude couldn't be reached: say why and offer to ask again
+            VStack(alignment: .leading, spacing: 6) {
+                Label(said, ink: "warning", size: 19).font(.system(size: 16)).foregroundStyle(.secondary)
+                if entry.id == task.entries.last?.id, !task.working {
+                    Button { task.retry() } label: { Label("Try again", ink: "regenerate", size: 14) }
+                        .buttonStyle(MessageActionStyle()).padding(.leading, -8)
+                }
+            }
+        case .limit(let said):
+            VStack(alignment: .leading, spacing: 6) {
+                Label(said, ink: "warning", size: 19).font(.system(size: 16)).foregroundStyle(.secondary)
+                Button { Budget.shared.openSettings?() } label: { Label("Change limit", ink: "sliders", size: 14) }
+                    .buttonStyle(MessageActionStyle()).padding(.leading, -8)
+            }
         case .browser(let line, let looked):
             Label(line, ink: looked ? "review" : "web", size: 13)
                 .font(.system(size: 13.5))
@@ -603,7 +617,7 @@ private struct CodeBar: View {
                 ChipMenu(title: model.name, options: AIModel.allCases.map { ($0, $0.name) }, pick: pickModel)
                 Text("High").foregroundStyle(.secondary) // Code mode thinks harder than chat
                 ChipMenu(title: mode.name, options: ApprovalMode.allCases.map { ($0, $0.name) }, pick: pickMode)
-                ContextRing(used: used)
+                UsageRing(budget: .shared, memory: used)
             }
             .fixedSize() // the choices keep their size; the folder name gives way
         }

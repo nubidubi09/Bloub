@@ -51,7 +51,7 @@ nonisolated enum Claude {
     nonisolated(unsafe) static var webToolsRefused = false
 
     enum Failure: Error, Equatable {
-        case noKey, badKey, billing, busy, network, other(String)
+        case noKey, badKey, billing, busy, rateLimit, network, other(String)
 
         /// What Bloub says, and what to do next.
         var message: String {
@@ -60,6 +60,7 @@ nonisolated enum Claude {
             case .badKey: "Claude didn't accept the key. Check it in Settings (Cmd+,)."
             case .billing: "The Claude account behind the key needs credit. Top it up in Anthropic's Console."
             case .busy: "Claude is very busy right now. Try again in a moment."
+            case .rateLimit: "Too many requests for your Claude account just now. Wait a minute, then try again."
             case .network: "No connection to Claude. Check the internet and try again."
             case .other(let detail): "Something went wrong: \(detail)"
             }
@@ -134,13 +135,7 @@ nonisolated enum Claude {
                         if model != .haiku { body["fallbacks"] = "default" }
                         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-                        let (bytes, response): (URLSession.AsyncBytes, URLResponse)
-                        do {
-                            (bytes, response) = try await URLSession.shared.bytes(for: request)
-                        } catch {
-                            throw Failure.network
-                        }
-                        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                        let (bytes, status) = try await open(request)
                         if status != 200 {
                             var text = ""
                             for try await line in bytes.lines { text += line }
@@ -199,13 +194,7 @@ nonisolated enum Claude {
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta") // for "fallbacks" in the body
         request.httpBody = try JSONSerialization.data(withJSONObject: json)
-        let (bytes, response): (URLSession.AsyncBytes, URLResponse)
-        do {
-            (bytes, response) = try await URLSession.shared.bytes(for: request)
-        } catch {
-            throw Failure.network
-        }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let (bytes, status) = try await open(request)
         if status != 200 {
             var text = ""
             for try await line in bytes.lines { text += line }
@@ -368,11 +357,43 @@ nonisolated enum Claude {
         switch status {
         case 401, 403: return .badKey
         case 402: return .billing
-        case 429, 500, 504, 529: return .busy
+        case 429: return .rateLimit
+        case 500, 502, 503, 504, 529: return .busy
         default:
             let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
             let message = (json?["error"] as? [String: Any])?["message"] as? String
+            if message?.lowercased().contains("credit balance") == true { return .billing } // Anthropic says it with a 400
             return .other(message ?? "HTTP \(status)")
+        }
+    }
+
+    /// The answers worth asking again: Claude is busy or rate-limited, and nothing was billed.
+    nonisolated static let retryable: Set<Int> = [429, 500, 502, 503, 504, 529]
+
+    /// How long to wait before asking again (Ben, 24 Nov: twice, quietly): what Claude's `retry-after` says, between 2
+    /// and 10 seconds, else 2 then 5.
+    nonisolated static func retryDelay(attempt: Int, retryAfter: String?) -> Double {
+        if let asked = retryAfter.flatMap(Double.init) { return min(10, max(2, asked)) }
+        return attempt == 0 ? 2 : 5
+    }
+
+    /// Opens a streaming request. A busy or rate-limited Claude is asked again up to twice before the answer counts as
+    /// an error; anything else comes back as it is for the caller to read.
+    static func open(_ request: URLRequest) async throws -> (URLSession.AsyncBytes, Int) {
+        var attempt = 0
+        while true {
+            let (bytes, response): (URLSession.AsyncBytes, URLResponse)
+            do {
+                (bytes, response) = try await URLSession.shared.bytes(for: request)
+            } catch {
+                throw Failure.network
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard retryable.contains(status), attempt < 2 else { return (bytes, status) }
+            let wait = retryDelay(attempt: attempt, retryAfter: (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "retry-after"))
+            attempt += 1
+            for try await _ in bytes.lines {} // read the error's body to its end
+            try await Task.sleep(for: .seconds(wait))
         }
     }
 }

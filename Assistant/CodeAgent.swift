@@ -155,6 +155,8 @@ nonisolated struct Workspace: Sendable {
         enum Kind: Codable {
             case you(String), bloub(String), notice(String), action(Action), web(Claude.Step), sources([Source])
             case browser(String, looked: Bool) // he opened a page in the browser, or looked at it (P4b)
+            case failure(String)               // Claude couldn't be reached or refused: with Try again (P6)
+            case limit(String)                 // the monthly limit is reached: with Change limit (P6)
         }
         var id = UUID()
         var kind: Kind
@@ -173,6 +175,7 @@ nonisolated struct Workspace: Sendable {
     var showBrowser: (() -> Void)? // opens the browser column when Bloub uses it
     @ObservationIgnored lazy var browser = Browser() // made the first time it is needed: a web view isn't free
     var brain: Brain?            // Bloub's memory of you
+    @ObservationIgnored var budget = Budget.shared // tests bring their own
     private var memory = ""      // what he remembers that matters for this request
     private(set) var entries: [Entry] = []
     private(set) var working = false
@@ -257,6 +260,11 @@ nonisolated struct Workspace: Sendable {
         guard !text.isEmpty, !working else { return }
         entries.append(Entry(kind: .you(text)))
         messages.append(["role": "user", "content": text])
+        if budget.reached { // no request goes to Claude over the limit (Ben, 24 Nov)
+            entries.append(Entry(kind: .limit(budget.limitMessage)))
+            didChange?()
+            return
+        }
         working = true
         planWaiting = false
         Task {
@@ -268,6 +276,20 @@ nonisolated struct Workspace: Sendable {
             didChange?()
             let said = entries.last { if case .bloub = $0.kind { true } else { false } }
             if case .bloub(let answer) = said?.kind { await brain?.learn(question: text, answer: answer) }
+        }
+    }
+
+    /// Try again after a failure: the same question, asked again; the failure line goes away.
+    func retry() {
+        guard !working, let last = entries.last, case .failure = last.kind else { return }
+        entries.removeLast()
+        working = true
+        Task {
+            await run()
+            asking = nil
+            thinkingNow = ""
+            working = false
+            didChange?()
         }
     }
 
@@ -306,6 +328,10 @@ nonisolated struct Workspace: Sendable {
         var cited: [Source] = [], read: [Claude.Step] = [] // the pages behind his answer, for the sources line at the end
         do {
             for _ in 0..<40 { // a safety stop, not a plan: a task rarely needs this many rounds
+                if budget.reached { // between his steps: nothing already done is cut off, nothing new is asked
+                    entries.append(Entry(kind: .limit(budget.limitMessage)))
+                    return
+                }
                 let (content, stop) = try await ask()
                 messages.append(["role": "assistant", "content": content]) // exactly as it came
                 asking = nil
@@ -351,7 +377,9 @@ nonisolated struct Workspace: Sendable {
             }
             entries.append(Entry(kind: .notice("Bloub stopped after 40 rounds. Tell him to go on if the task isn't done.")))
         } catch {
-            entries.append(Entry(kind: .notice((error as? Claude.Failure ?? .network).message)))
+            let failure = error as? Claude.Failure ?? .network
+            ErrorLog.record(failure, where: "code")
+            entries.append(Entry(kind: .failure(failure.message)))
         }
     }
 
@@ -378,9 +406,11 @@ nonisolated struct Workspace: Sendable {
               let content = json["content"] as? [[String: Any]] else { throw Claude.Failure.other("Claude's answer couldn't be read.") }
         if let usage = json["usage"] as? [String: Any] {
             lastRead = usage["input_tokens"] as? Int ?? lastRead
-            cost += Double(usage["input_tokens"] as? Int ?? 0) * model.price.input / 1_000_000
+            let spent = Double(usage["input_tokens"] as? Int ?? 0) * model.price.input / 1_000_000
                 + Double(usage["output_tokens"] as? Int ?? 0) * model.price.output / 1_000_000
                 + Double((usage["server_tool_use"] as? [String: Any])?["web_search_requests"] as? Int ?? 0) * 0.01 // $10 per 1,000
+            cost += spent
+            budget.record(spent) // counts toward the monthly limit
         }
         return (content, json["stop_reason"] as? String)
     }
@@ -568,17 +598,59 @@ nonisolated enum Shell {
             process.standardOutput = pipe
             process.standardError = pipe
             let collected = Collected()
-            pipe.fileHandleForReading.readabilityHandler = { collected.add($0.availableData) }
+            // The result is handed back only when the command ended AND everything it printed has been read: reading
+            // and ending are two threads, and the old version sometimes returned before the last chunk was added.
+            let finish = Finish(collected: collected, done: done)
+            let reading = pipe.fileHandleForReading
+            Thread.detachNewThread {
+                while true {
+                    let chunk = reading.availableData // waits for output; empty means the command's end of the pipe closed
+                    if chunk.isEmpty { break }
+                    collected.add(chunk)
+                }
+                finish.arrive(status: nil)
+            }
             process.terminationHandler = { finished in
-                pipe.fileHandleForReading.readabilityHandler = nil
-                collected.add(pipe.fileHandleForReading.readDataToEndOfFile())
-                done.resume(returning: (finished.terminationStatus, collected.text))
+                finish.arrive(status: finished.terminationStatus)
+                // A program the command left running can keep the pipe open: after 2 seconds, what was read counts.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 2) { finish.force() }
             }
             do { try process.run() } catch {
                 done.resume(returning: (-1, error.localizedDescription))
                 return
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
+        }
+    }
+
+    /// Resumes once, after both the command ended and its output was read.
+    private final class Finish: @unchecked Sendable {
+        private let lock = NSLock()
+        private var status: Int32?, readEnded = false, resumed = false
+        private let collected: Collected
+        private let done: CheckedContinuation<(Int32, String), Never>
+
+        init(collected: Collected, done: CheckedContinuation<(Int32, String), Never>) {
+            self.collected = collected
+            self.done = done
+        }
+
+        func arrive(status: Int32?) {
+            lock.lock()
+            if let status { self.status = status } else { readEnded = true }
+            let ready = self.status != nil && readEnded
+            lock.unlock()
+            if ready { resume() }
+        }
+
+        func force() { resume() }
+
+        private func resume() {
+            lock.lock()
+            guard !resumed, let code = status else { lock.unlock(); return }
+            resumed = true
+            lock.unlock()
+            done.resume(returning: (code, collected.text))
         }
     }
 

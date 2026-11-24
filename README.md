@@ -18,6 +18,7 @@ It runs on Claude (Anthropic). You bring your own API key; nothing goes anywhere
 - **Terminal.** A real shell (zsh) in your project folder, next to the chat: cd, colours, Ctrl-C, even `top` and `vim`.
 - **Browser.** Bloub opens the pages and files he builds next to the chat and looks at them (a picture and the
   text). You can use it yourself too. He doesn't click or type in pages yet.
+- **Spending limit.** Set a monthly cap in Settings → AI: a ring warns you at 85%, Bloub stops at 100%. Busy moments are retried twice by themselves; errors are in a small log you can show in Finder.
 - **Models.** Opus 5.5, Sonnet 5.5 or Haiku 5.5, with the cost of each answer shown.
 
 ## Safety, in short

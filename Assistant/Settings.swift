@@ -395,14 +395,33 @@ struct SettingsView: View {
                 .font(.system(size: 14)).foregroundStyle(.secondary)
             GlassPicker(selection: $settings.model, options: AIModel.allCases.map { ($0, $0.name) })
             Text(settings.model.about).font(.system(size: 14)).foregroundStyle(.secondary)
+            LimitField(budget: .shared)
         case .usage:
-            let calendar = Calendar.current
-            HStack(spacing: 24) {
-                usage("Today", chats.spent(since: calendar.startOfDay(for: .now)))
-                usage("This month", chats.spent(since: calendar.dateInterval(of: .month, for: .now)?.start ?? .now))
+            let budget = Budget.shared
+            HStack(alignment: .top, spacing: 44) {
+                usage("Today", budget.spentToday)
+                VStack(alignment: .leading, spacing: 2) {
+                    usage("This month", budget.spentThisMonth)
+                    if let fraction = budget.fraction, let cap = budget.cap {
+                        Text("of \(Budget.money(cap)) · \(Int((fraction * 100).rounded()))%")
+                            .font(.system(size: 13)).foregroundStyle(budget.tone ?? Color.secondary)
+                    }
+                }
             }
-            Text("What your questions cost on the Claude account behind your key, counted on this Mac.")
+            if let fraction = budget.fraction {
+                Capsule().fill(.quaternary).frame(maxWidth: 360, minHeight: 6, maxHeight: 6)
+                    .overlay(alignment: .leading) {
+                        GeometryReader { geo in
+                            Capsule().fill(budget.tone.map { AnyShapeStyle($0) } ?? AnyShapeStyle(bloubTint))
+                                .frame(width: geo.size.width * min(1, fraction))
+                        }
+                    }
+            }
+            Text("What your questions cost on the Claude account behind your key, counted on this Mac. Chat and Code.")
                 .font(.system(size: 14)).foregroundStyle(.secondary)
+            Button { ErrorLog.show() } label: { Label("Show error log in Finder", ink: "file", size: 16) }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
         case .code:
             GlassPicker(selection: $settings.approval, options: ApprovalMode.allCases.map { ($0, $0.name) })
             Text(settings.approval.about + " Anything permanent always needs your OK.")

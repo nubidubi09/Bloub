@@ -265,6 +265,11 @@ final class MainWindow: NSObject, NSWindowDelegate {
         sidebarPreferences.position = .right
     }
 
+    func demoSettings(_ page: SettingsPage) {
+        overlays.settings = page
+        show()
+    }
+
     func demoSidebarSettings() {
         overlays.settings = .sidebar
         show()
@@ -411,7 +416,11 @@ struct MainView: View {
         }
         .onChange(of: store.selected) { history.visit(store.selected) }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { place.layoutHeight = $0 }
-        .onAppear { if code.openCode { mode = .code } } // the Code self-tests start in Code mode
+        .onAppear {
+            if code.openCode { mode = .code } // the Code self-tests start in Code mode
+            Budget.shared.chats = store
+            Budget.shared.openSettings = { withAnimation(.spring(duration: 0.35)) { overlays.memory = false; overlays.settings = .ai } }
+        }
     }
 
     /// Like Claude's: next to the traffic lights the sidebar button, back and forward; Chat and Code at the sidebar's edge.
@@ -680,7 +689,7 @@ struct ChatView: View {
                 Spacer()
                 ChipMenu(title: settings.model.name, options: AIModel.allCases.map { ($0, $0.name) }) { settings.model = $0 }
                 Text(settings.model == .sonnet ? "High" : "Medium").foregroundStyle(.secondary) // the effort each model answers with
-                ContextRing(used: store.contextUsed(store.selected))
+                UsageRing(budget: .shared, memory: store.contextUsed(store.selected))
             }
             .font(.system(size: 14))
             .foregroundStyle(.secondary)
@@ -760,7 +769,11 @@ struct MessageRow: View {
                 Label(message.text, ink: "warning", size: 19)
                     .font(.system(size: 16))
                     .foregroundStyle(.secondary)
-                if let regenerate {
+                if message.limit == true {
+                    Button { Budget.shared.openSettings?() } label: { Label("Change limit", ink: "sliders", size: 14) }
+                        .buttonStyle(MessageActionStyle())
+                        .padding(.leading, -8)
+                } else if let regenerate {
                     Button(action: regenerate) { Label("Try again", ink: "regenerate", size: 14) }
                         .buttonStyle(MessageActionStyle())
                         .padding(.leading, -8)
@@ -816,14 +829,14 @@ struct MessageRow: View {
 /// How full Claude's memory of this chat is, as a small ring next to the typing row.
 struct ContextRing: View {
     let used: Double // 0 to 1
+    static let gradient = LinearGradient(colors: [Color(red: 0.45, green: 0.65, blue: 1), Color(red: 0.62, green: 0.48, blue: 1)],
+                                         startPoint: .top, endPoint: .bottom)
 
     var body: some View {
         ZStack {
             Circle().stroke(.quaternary, lineWidth: 2.5)
             Circle().trim(from: 0, to: max(0.02, min(1, used)))
-                .stroke(LinearGradient(colors: [Color(red: 0.45, green: 0.65, blue: 1), Color(red: 0.62, green: 0.48, blue: 1)],
-                                       startPoint: .top, endPoint: .bottom),
-                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .stroke(Self.gradient, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
         .frame(width: 16, height: 16)

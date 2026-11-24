@@ -121,8 +121,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mainWindow.demoMemory()
             mainWindow.checkLayout(fullScreen: false, name: "memory")
         }
-        if CommandLine.arguments.contains("-layoutSettings") {
-            showSettings()
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "-spend"), i + 1 < args.count, let percent = Double(args[i + 1]) { // self-test: a $50 cap, this much used
+            Budget.shared.cap = 50
+            Budget.shared.record(50 * percent / 100)
+        }
+        if args.contains("-layoutSettings") {
+            if let i = args.firstIndex(of: "-page"), i + 1 < args.count, let page = SettingsPage(rawValue: args[i + 1]) { // "AI", "Usage"…
+                mainWindow.demoSettings(page)
+            } else { showSettings() }
             mainWindow.checkLayout(fullScreen: false, name: "settings")
         }
         if CommandLine.arguments.contains("-layoutSidebar") {

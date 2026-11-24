@@ -9,6 +9,7 @@ nonisolated struct Message: Codable, Identifiable, Equatable, Sendable {
     var text: String
     var date = Date()
     var notice: Bool?       // an error or a refusal, shown quieter than a real answer
+    var limit: Bool?        // the notice is "you reached your monthly limit": it offers Change limit instead of Try again
     var inputTokens: Int?   // what Claude read for this answer: the whole chat so far
     var outputTokens: Int?
     var cost: Double?       // dollars
@@ -107,6 +108,7 @@ private nonisolated struct Saved: Codable {
 
     private(set) var chats: [Chat] = []
     private(set) var sections: [ChatSection] = []
+    @ObservationIgnored var budget = Budget.shared // tests bring their own
     private(set) var thinking: Set<UUID> = []
     private(set) var liveSteps: [UUID: [Claude.Step]] = [:] // web steps while Bloub hasn't written anything yet
     /// The chat open in the app window; nil = a new, empty chat. Opening a chat marks it read.
@@ -241,6 +243,12 @@ private nonisolated struct Saved: Codable {
 
     /// Gets Bloub's answer to the chat as it is now, the last message being your question.
     private func answer(_ id: UUID, question: String, fromNotch: Bool = false, images: [Data] = []) {
+        if budget.reached { // the monthly limit: no request goes to Claude (Ben, 24 Nov)
+            var notice = Message(role: .assistant, text: budget.limitMessage, notice: true)
+            notice.limit = true
+            withAnimation(.spring(duration: 0.5, bounce: 0.2)) { append(notice, to: id) }
+            return
+        }
         thinking.insert(id)
         let settings = SettingsStore.shared
         let folder = attachmentsFolder
@@ -330,7 +338,11 @@ private nonisolated struct Saved: Codable {
                 }
             }
         } catch {
-            if !stopping.contains(id) { say((error as? Claude.Failure ?? .network).message, notice: true) }
+            if !stopping.contains(id) {
+                let failure = error as? Claude.Failure ?? .network
+                ErrorLog.record(failure, where: "chat")
+                say(failure.message, notice: true)
+            }
         }
         let stopped = stopping.remove(id) != nil
         if answer == nil && !stopped { say("Claude sent an empty answer. Try again.", notice: true) }

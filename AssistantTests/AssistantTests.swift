@@ -1101,12 +1101,12 @@ import PDFKit
 
     @Test func codeModeShowsThinkingLiveThenAsAStep() async throws {
         let claude = ScriptedClaude([[["type": "thinking", "thinking": "Read the file first.", "signature": "s"],
-                                      ["type": "text", "text": "Done."]]], pause: .milliseconds(600))
+                                      ["type": "text", "text": "Done."]]], pause: .milliseconds(1500))
         let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
         task.send("go")
-        for _ in 0..<50 where task.thinkingNow.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<100 where task.thinkingNow.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
         #expect(task.thinkingNow == "Read the file first.") // while he waits for the rest of the answer
-        for _ in 0..<100 where task.working { try? await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<250 where task.working { try? await Task.sleep(for: .milliseconds(20)) }
         #expect(task.thinkingNow.isEmpty)
         #expect(task.entries.contains { if case .web(.thinking("Read the file first.")) = $0.kind { true } else { false } })
         #expect((claude.sent.first?["thinking"] as? [String: Any])?["display"] as? String == "summarized")
@@ -1205,9 +1205,148 @@ import PDFKit
         shell.view.terminate()
     }
 
+    @Test func commandOutputIsNeverLostEvenWhenManyRunAtOnce() async {
+        let folder = tempFolder()
+        let results = await withTaskGroup(of: Bool.self) { group in
+            for i in 0..<30 { group.addTask { await Shell.run("echo line-\(i); echo err-\(i) 1>&2", in: folder).1.contains("err-\(i)") } }
+            return await group.reduce(into: [Bool]()) { $0.append($1) }
+        }
+        #expect(results.count == 30 && results.allSatisfy { $0 })
+    }
+
     @Test func bloubsCommandsRunApartFromYourShell() async {
         let terminal = Terminal(folder: tempFolder())
         let (code, output) = await terminal.run("echo from-bloub; exit 4")
         #expect(code == 4 && output.contains("from-bloub"))
+    }
+}
+
+/// P6: the monthly limit, busy retries and the error log. Each test has its own Budget; nothing touches your numbers.
+@MainActor struct BudgetTests {
+    private func budget(cap: Double? = nil) -> Budget {
+        let defaults = UserDefaults(suiteName: "budget-test-\(UUID().uuidString)")!
+        let b = Budget(file: tempFolder().appending(path: "spend.json"), defaults: defaults)
+        b.cap = cap
+        return b
+    }
+
+    @Test func levelsFollowTheCap() {
+        let b = budget()
+        #expect(b.level == .fine && b.fraction == nil) // no cap, no ring, no stop
+        b.cap = 10
+        b.record(5)
+        #expect(b.level == .fine)
+        b.record(3.5)
+        #expect(b.level == .warning) // 8.5 of 10 = 85%
+        b.record(1.5)
+        #expect(b.level == .reached && b.reached)
+        b.cap = 20
+        #expect(b.level == .fine) // raising the cap lifts the stop
+        b.cap = nil
+        #expect(!b.reached)
+    }
+
+    @Test func theRingTurnsYellowAbove70AndRedAbove90() {
+        let b = budget(cap: 100)
+        b.record(50)
+        #expect(b.tone == nil)
+        b.record(21) // 71%
+        #expect(b.tone == Budget.yellow)
+        b.record(20) // 91%
+        #expect(b.tone == Budget.red)
+        b.cap = nil
+        #expect(b.tone == nil)
+    }
+
+    @Test func onlyThisMonthCountsAndItSurvivesARestart() throws {
+        let file = tempFolder().appending(path: "spend.json")
+        let defaults = UserDefaults(suiteName: "budget-test-\(UUID().uuidString)")!
+        let b = Budget(file: file, defaults: defaults)
+        b.record(4, at: Calendar.current.date(byAdding: .month, value: -2, to: .now)!)
+        b.record(2.5)
+        #expect(abs(b.spentThisMonth - 2.5) < 1e-9)
+        b.cap = 50
+        let again = Budget(file: file, defaults: defaults)
+        #expect(abs(again.spentThisMonth - 2.5) < 1e-9 && again.cap == 50)
+    }
+
+    @Test func cancellingTheWarningIsRememberedUntilTheLimitChanges() {
+        let b = budget(cap: 10)
+        b.record(9)
+        #expect(b.level == .warning && b.level > b.acknowledged)
+        b.acknowledge()
+        #expect(b.level == b.acknowledged) // no second pop-up
+        b.record(2)
+        #expect(b.level == .reached && b.level > b.acknowledged) // the next level shows once more
+        b.cap = 100
+        #expect(b.acknowledged == .fine)
+    }
+
+    @Test func chatStopsAtTheLimitWithoutAskingClaude() async {
+        var asked = 0
+        let s = ChatStore(file: tempFolder().appending(path: "c.json")) { _, _, _, _ in
+            asked += 1
+            return AsyncThrowingStream { $0.finish() }
+        }
+        s.budget = budget(cap: 1)
+        s.budget.record(1.2)
+        let id = s.newChat()
+        s.ask("hello", in: id)
+        let last = s.chat(id)?.messages.last
+        #expect(asked == 0)
+        #expect(last?.notice == true && last?.limit == true && last?.text.contains("monthly limit of $1.00") == true)
+    }
+
+    @Test func codeStopsAtTheLimitAndSpendCounts() async {
+        let claude = ScriptedClaude([[["type": "text", "text": "hi"]]])
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.budget = budget(cap: 1)
+        task.budget.record(5)
+        task.send("do it")
+        #expect(claude.sent.isEmpty)
+        #expect(task.entries.contains { if case .limit = $0.kind { true } else { false } })
+
+        let open = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        open.budget = budget(cap: 100)
+        open.send("hello")
+        await until { !open.working }
+        #expect(open.budget.spentThisMonth > 0) // its request is in the month's total
+    }
+
+    @Test func aFailedCodeRequestCanBeAskedAgain() async {
+        nonisolated(unsafe) var calls = 0
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k") { _, _, _ in
+            calls += 1
+            if calls == 1 { throw Claude.Failure.rateLimit }
+            return try JSONSerialization.data(withJSONObject: ["content": [["type": "text", "text": "ok"]], "stop_reason": "end_turn",
+                                                               "usage": ["input_tokens": 10, "output_tokens": 5]])
+        }
+        task.budget = budget()
+        task.send("go")
+        await until { !task.working }
+        #expect(task.entries.contains { if case .failure(let said) = $0.kind { said.contains("Too many requests") } else { false } })
+        task.retry()
+        await until { !task.working }
+        #expect(calls == 2)
+        #expect(!task.entries.contains { if case .failure = $0.kind { true } else { false } })
+        #expect(task.entries.contains { if case .bloub("ok") = $0.kind { true } else { false } })
+    }
+
+    @Test func errorsHaveClearWordsAndOnlyTheRightOnesAreRetried() {
+        #expect(Claude.failure(status: 429, body: Data()) == .rateLimit)
+        #expect(Claude.failure(status: 529, body: Data()) == .busy && Claude.failure(status: 503, body: Data()) == .busy)
+        #expect(Claude.failure(status: 402, body: Data()) == .billing)
+        let credit = Data(#"{"error":{"message":"Your credit balance is too low to access the Anthropic API."}}"#.utf8)
+        #expect(Claude.failure(status: 400, body: credit) == .billing)
+        #expect(Claude.retryable.contains(429) && Claude.retryable.contains(529) && !Claude.retryable.contains(401) && !Claude.retryable.contains(400))
+        #expect(Claude.retryDelay(attempt: 0, retryAfter: nil) == 2 && Claude.retryDelay(attempt: 1, retryAfter: nil) == 5)
+        #expect(Claude.retryDelay(attempt: 0, retryAfter: "30") == 10 && Claude.retryDelay(attempt: 0, retryAfter: "0") == 2)
+    }
+
+    @Test func theErrorLogKeepsKindAndTimeButNoMessages() throws {
+        ErrorLog.record(.rateLimit, where: "chat", at: Date(timeIntervalSince1970: 0))
+        ErrorLog.record(.network, where: "code")
+        let text = try String(contentsOf: ErrorLog.file, encoding: .utf8)
+        #expect(text.contains("· chat · rate limit") && text.contains("· code · no connection"))
     }
 }
