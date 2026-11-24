@@ -149,6 +149,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         code.openCode = true
         code.terminalOpen = true
         code.adopt(task)
+        if CommandLine.arguments.contains("-hoverDots") { overlays.hovered = .session(task.id) } // the row as it looks pointed at
         task.send("Fix the typo in hello.txt and leave me a note.")
         let args = CommandLine.arguments
         if args.contains("-shellDemo") { // types into your shell like a keyboard: colours, then a full-screen program
@@ -419,7 +420,7 @@ struct MainView: View {
                     if sidebarPreferences.position == .right { rightModePicker }
                 }
             if overlays.settings == nil && !overlays.memory { FloatingBloub(place: place) } // over everything but the menus
-            OverlayLayer(store: store, overlays: overlays)
+            OverlayLayer(store: store, code: code, overlays: overlays)
         }
         .onChange(of: store.selected) { history.visit(store.selected) }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { place.layoutHeight = $0 }
@@ -760,7 +761,7 @@ struct MessageRow: View {
                 }
                 HStack {
                     Spacer(minLength: 80)
-                    Text(message.text)
+                    Text(SkillStore.shared.highlighted(message.text))
                         .font(.system(size: 17))
                         .textSelection(.enabled)
                         .padding(.horizontal, 16)

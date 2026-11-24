@@ -34,6 +34,9 @@ import SwiftUI
         view.startProcess(executable: "/bin/zsh", args: ["-l"], currentDirectory: folder.path)
     }
 
+    /// The session is gone: its shell goes too.
+    func stop() { if started { view.terminate() } }
+
     /// After the shell ended: a fresh one in the same folder.
     func restart() {
         view.terminate()

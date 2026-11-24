@@ -161,7 +161,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("-layoutChat") { // a chat with a question and an answer
             let id = store.newChat()
             store.selected = id
-            store.ask("Hi Bloub, what can you do?", in: id)
+            let args = CommandLine.arguments
+            store.ask(args.firstIndex(of: "-ask").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } ?? "Hi Bloub, what can you do?", in: id)
             mainWindow.show()
             mainWindow.checkLayout(fullScreen: false, name: "chat")
         }

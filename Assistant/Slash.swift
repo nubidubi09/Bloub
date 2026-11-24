@@ -47,7 +47,7 @@ nonisolated struct Skill: Identifiable, Equatable, Sendable {
 @MainActor @Observable final class SkillStore {
     static let shared = SkillStore(folder: isTestRun ? URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-skills-\(UUID().uuidString)")
                                                      : URL.applicationSupportDirectory.appending(path: "Assistant/Skills"),
-                                   seed: !isTestRun || CommandLine.arguments.contains("-typed")) // pictures of the menu need skills
+                                   seed: !isTestRun || CommandLine.arguments.contains("-typed") || CommandLine.arguments.contains("-ask")) // pictures of the menu need skills
     let folder: URL
     private(set) var skills: [Skill] = []
 
@@ -199,6 +199,20 @@ extension SkillStore {
     func chip(in text: String) -> (skill: Skill, typed: String)? {
         guard text.hasPrefix("/"), let (skill, _) = match(text) else { return nil }
         return (skill, String(text.dropFirst(min(text.count, skill.name.count + 2))))
+    }
+}
+
+extension SkillStore {
+    /// A sent message with its skill lit up like the chip it was before sending (Ben, 24 Nov): "/explain-code" on the
+    /// same soft tint, then your words. A message without a skill is just its text.
+    func highlighted(_ text: String) -> AttributedString {
+        var all = AttributedString(text)
+        guard let chip = chip(in: text) else { return all }
+        let length = min(text.count, chip.skill.name.count + 1) // the slash and the name
+        let end = all.index(all.startIndex, offsetByCharacters: length)
+        all[all.startIndex..<end].backgroundColor = bloubTint.opacity(0.22)
+        all[all.startIndex..<end].font = .system(size: 17, weight: .medium)
+        return all
     }
 }
 

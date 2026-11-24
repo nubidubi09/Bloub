@@ -4,6 +4,7 @@ import Foundation
 import XCTest
 import Testing
 import SwiftTerm
+import SwiftUI
 @testable import Assistant
 
 struct NotchGeometryTests {
@@ -1140,6 +1141,24 @@ import PDFKit
     }
 }
 
+@MainActor struct SessionMenuTests {
+    @Test func aSessionCanBeRenamedAndDeleted() throws {
+        let file = tempFolder().appending(path: "s.json")
+        let sessions = CodeSessions(file: file)
+        let copies = tempFolder()
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: copies), mode: .ask, model: .sonnet, key: "k")
+        sessions.adopt(task)
+        sessions.rename(task, to: "  Portfolio site  ")
+        #expect(task.title == "Portfolio site")
+        #expect(CodeSessions(file: file).all.first?.title == "Portfolio site") // kept on disk
+        sessions.rename(task, to: "   ")
+        #expect(task.title == "New session") // empty: back to the first question (none yet)
+        sessions.delete(task)
+        #expect(sessions.all.isEmpty && sessions.current == nil && !FileManager.default.fileExists(atPath: copies.path))
+        #expect(CodeSessions(file: file).all.isEmpty)
+    }
+}
+
 @MainActor struct PolishTests {
     @Test func typingCountsTheLettersYouSeeNotTheMarkdownSymbols() {
         let text = "Use **bold** and `code` and [a link](https://example.com/very/long/address)."
@@ -1386,6 +1405,16 @@ import PDFKit
         #expect(s.match("/explain-code")?.rest == "")
         #expect(s.match("/explain-codes hi") == nil && s.match("hello /explain-code") == nil)
         #expect(s.chip(in: "/explain-code ")?.typed == "" && s.chip(in: "/explain-code hi ")?.typed == "hi ") // trailing space kept
+    }
+
+    @Test func aSentSkillIsLitUpLikeItsChip() {
+        let s = store([explain])
+        let lit = s.highlighted("/explain-code what is this?")
+        let tint = AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self
+        let marked = lit.runs.filter { $0[tint] != nil }.map { String(lit[$0.range].characters) }
+        #expect(marked == ["/explain-code"]) // the skill, not your words
+        #expect(s.highlighted("hello /explain-code").runs.allSatisfy { $0[tint] == nil })
+        #expect(String(s.highlighted("/nope hi").characters) == "/nope hi")
     }
 
     @Test func theMenuFiltersAndHidesWhatDoesntApply() {

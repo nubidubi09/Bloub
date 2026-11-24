@@ -151,16 +151,19 @@ struct MoreButton: View {
     let target: Overlays.Target
     var visible = true
     @State private var frame = CGRect.zero // in window points, top left, like the right-click
+    @State private var hovering = false
     @FocusState private var focused: Bool
 
     var body: some View {
         Button { overlays.open(target, at: CGPoint(x: frame.minX, y: frame.maxY + 4)) } label: {
             InkIcon("more", size: 16)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(hovering ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)) // lights up when pointed at (Ben, 24 Nov)
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
+                .animation(.easeOut(duration: 0.12), value: hovering)
         }
         .buttonStyle(.plain)
+        .onHover { hovering = $0 }
         .focused($focused)
         .opacity(visible || focused ? 1 : 0) // shows on hover, or when the keyboard lands on it
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }

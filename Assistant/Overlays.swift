@@ -3,8 +3,11 @@ import SwiftUI
 /// Our own menus and dialogs, in glass instead of Apple's, and whether Settings fills the window. The window catches
 /// right-clicks and asks this which chat or section is under the pointer.
 @Observable final class Overlays {
-    enum Target: Hashable { case chat(UUID), section(UUID), profile }
-    enum Ask: Equatable { case renameChat(UUID), renameSection(UUID), newSection(moving: UUID?), deleteChat(UUID), deleteMemory(String?) } // nil: everything
+    enum Target: Hashable { case chat(UUID), section(UUID), session(UUID), profile }
+    enum Ask: Equatable {
+        case renameChat(UUID), renameSection(UUID), newSection(moving: UUID?), deleteChat(UUID), deleteMemory(String?) // nil: everything
+        case renameSession(UUID), deleteSession(UUID) // Code mode's sessions
+    }
 
     var hovered: Target?           // set by the sidebar rows as the pointer moves over them
     var menu: (target: Target, at: CGPoint)?
@@ -51,6 +54,7 @@ import SwiftUI
 /// The layer over the whole window that shows the menu or a dialog.
 struct OverlayLayer: View {
     let store: ChatStore
+    let code: CodeSessions
     @Bindable var overlays: Overlays
 
     var body: some View {
@@ -63,7 +67,7 @@ struct OverlayLayer: View {
                         .transition(.opacity)
                 }
                 if let menu = overlays.menu, menu.target == .profile { // pops up from your profile, bottom left
-                    GlassMenu(store: store, overlays: overlays, target: menu.target)
+                    GlassMenu(store: store, code: code, overlays: overlays, target: menu.target)
                         .frame(width: 220)
                         .padding(.leading, 12)
                         .padding(.bottom, 56)
@@ -73,14 +77,14 @@ struct OverlayLayer: View {
                     let x = min(menu.at.x, geo.size.width - 230)
                     // Near the bottom it opens above the row instead of being pushed up over it.
                     let y = menu.at.y + 220 < geo.size.height ? menu.at.y : menu.at.y - 30 - 220
-                    GlassMenu(store: store, overlays: overlays, target: menu.target)
+                    GlassMenu(store: store, code: code, overlays: overlays, target: menu.target)
                         .id(menu.target) // a fresh menu per chat, so "Move to section" starts folded
                         .frame(width: 220)
                         .offset(x: max(8, x), y: max(8, y))
                         .transition(.scale(scale: 0.9, anchor: .topLeading).combined(with: .opacity))
                 }
                 if let ask = overlays.dialog {
-                    GlassDialog(store: store, overlays: overlays, ask: ask)
+                    GlassDialog(store: store, code: code, overlays: overlays, ask: ask)
                         .frame(width: 340)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.modifier(active: Settle(progress: 0, anchor: .center), identity: Settle(progress: 1, anchor: .center)))
@@ -94,6 +98,7 @@ struct OverlayLayer: View {
 /// The right-click menu for a chat or a section.
 struct GlassMenu: View {
     let store: ChatStore
+    let code: CodeSessions
     let overlays: Overlays
     let target: Overlays.Target
     @State private var moving = false
@@ -108,6 +113,8 @@ struct GlassMenu: View {
             case .section(let id):
                 Button("Rename…") { overlays.ask(.renameSection(id), text: store.sections.first { $0.id == id }?.name ?? "") }
                 Button("Remove section") { act { store.deleteSection(id) } } // its chats go back to Recent
+            case .session(let id):
+                if let task = code.all.first(where: { $0.id == id }) { sessionItems(task) }
             case .profile:
                 profileItems
             }
@@ -150,6 +157,15 @@ struct GlassMenu: View {
             .buttonStyle(GlassMenuRow(destructive: true))
     }
 
+    /// Code sessions: rename, and delete (not while it is working: it would go on writing to a session that is gone).
+    @ViewBuilder private func sessionItems(_ task: CodeTask) -> some View {
+        Button("Rename…") { overlays.ask(.renameSession(task.id), text: task.title) }
+        Divider().padding(.vertical, 3)
+        Button(task.working ? "Delete… (it is working)" : "Delete…") { overlays.ask(.deleteSession(task.id)) }
+            .buttonStyle(GlassMenuRow(destructive: true))
+            .disabled(task.working)
+    }
+
     @ViewBuilder private var profileItems: some View {
         Button { act { overlays.memory = true } } label: {
             Label("Memory", ink: "memory")
@@ -188,6 +204,7 @@ struct GlassMenu: View {
 /// Rename, new section, or the warning before deleting.
 struct GlassDialog: View {
     let store: ChatStore
+    let code: CodeSessions
     @Bindable var overlays: Overlays
     let ask: Overlays.Ask
     @FocusState private var typing: Bool
@@ -196,7 +213,9 @@ struct GlassDialog: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title).font(.system(size: 17, weight: .semibold))
             if isDelete {
-                Text("This can't be undone.").font(.system(size: 15)).foregroundStyle(.secondary)
+                Text(isSessionDelete ? "This removes the session and its undo history. The files in your folder stay as they are."
+                                     : "This can't be undone.")
+                    .font(.system(size: 15)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 GlassField(title: "Name", text: $overlays.text)
                     .focused($typing)
@@ -220,15 +239,19 @@ struct GlassDialog: View {
 
     private var isDelete: Bool {
         switch ask {
-        case .deleteChat, .deleteMemory: true
+        case .deleteChat, .deleteMemory, .deleteSession: true
         default: false
         }
     }
+
+    private var isSessionDelete: Bool { if case .deleteSession = ask { true } else { false } }
 
     private var title: String {
         switch ask {
         case .renameChat: "Rename chat"
         case .renameSection: "Rename section"
+        case .renameSession: "Rename session"
+        case .deleteSession: "Delete this session?"
         case .newSection: "New section"
         case .deleteChat: "Delete this chat?"
         case .deleteMemory(let slug?): "Delete \u{201C}\(Brain.shared.page(slug)?.title ?? slug)\u{201D} from Bloub's memory?"
@@ -238,7 +261,7 @@ struct GlassDialog: View {
 
     private var confirmTitle: String {
         switch ask {
-        case .deleteChat, .deleteMemory(_?): "Delete"
+        case .deleteChat, .deleteMemory(_?), .deleteSession: "Delete"
         case .deleteMemory(nil): "Forget everything"
         case .newSection: "Create"
         default: "Save"
@@ -257,6 +280,8 @@ struct GlassDialog: View {
                 let section = store.addSection(name)
                 if let moving { store.move(moving, to: section) }
             case .deleteChat(let id): store.delete(id)
+            case .renameSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.rename(task, to: name) }
+            case .deleteSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.delete(task) }
             case .deleteMemory(let slug?): Brain.shared.delete(slug)
             case .deleteMemory(nil): Brain.shared.forgetAll()
             }

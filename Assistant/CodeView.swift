@@ -32,6 +32,23 @@ import os
         return all.map(\.workspace.root).filter { seen.insert($0).inserted }.prefix(5).map { $0 }
     }
 
+    /// Rename in the "…" menu; an empty name goes back to the first question.
+    func rename(_ task: CodeTask, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        task.customTitle = name.isEmpty ? nil : name
+        save()
+    }
+
+    /// Takes a session out of the list, with its undo copies and its shell. A session that is working can't be deleted.
+    func delete(_ task: CodeTask) {
+        guard !task.working else { return }
+        all.removeAll { $0 === task }
+        if current === task { current = nil }
+        try? FileManager.default.removeItem(at: task.workspace.copies)
+        task.terminal.shell.stop()
+        save()
+    }
+
     func newSession() {
         current = nil
         folder = folder ?? recentFolders.first
@@ -151,14 +168,25 @@ struct SessionSidebar: View {
                 Section("Sessions") {
                     ForEach(sessions.all.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }) { task in
                         let selected = sessions.current === task
-                        Button { sessions.current = task } label: {
-                            Text(task.title).lineLimit(1).fontWeight(selected ? .medium : .regular)
-                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        let dots = overlays.hovered == .session(task.id) || overlays.menu?.target == .session(task.id)
+                        HStack(spacing: 4) {
+                            Button { sessions.current = task } label: {
+                                Text(task.title).lineLimit(1).fontWeight(selected ? .medium : .regular)
+                                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            MoreButton(overlays: overlays, target: .session(task.id), visible: dots) // the same "…" as in Chat
                         }
-                        .buttonStyle(.plain)
                         .listRowBackground(RoundedRectangle(cornerRadius: 9, style: .continuous)
                             .fill(bloubTint.opacity(selected ? 0.22 : 0)).padding(.horizontal, 8))
                         .accessibilityAddTraits(selected ? .isSelected : [])
+                        .onHover { inside in
+                            if inside { overlays.hovered = .session(task.id) } else if overlays.hovered == .session(task.id) { overlays.hovered = nil }
+                        }
+                        .accessibilityActions {
+                            Button("Rename") { overlays.ask(.renameSession(task.id), text: task.title) }
+                            Button("Delete") { overlays.ask(.deleteSession(task.id)) }
+                        }
                     }
                 }
             }
@@ -436,7 +464,7 @@ private struct SessionView: View {
         case .you(let said):
             HStack {
                 Spacer(minLength: 80)
-                Text(said)
+                Text(SkillStore.shared.highlighted(said))
                     .font(.system(size: 17))
                     .textSelection(.enabled)
                     .padding(.horizontal, 16)

@@ -203,8 +203,12 @@ nonisolated struct Workspace: Sendable {
         terminal = Terminal(folder: workspace.root)
     }
 
-    /// Its name in the sessions list: what you asked first.
+    /// Your own name for it (Rename in the "…" menu), or else what you asked first.
+    var customTitle: String?
+
+    /// Its name in the sessions list: your own name, or what you asked first.
     var title: String {
+        if let customTitle { return customTitle }
         let first = entries.lazy.compactMap { if case .you(let said) = $0.kind { said } else { nil } }.first ?? "New session"
         return first.count > 40 ? String(first.prefix(40)) + "…" : first
     }
@@ -218,18 +222,20 @@ nonisolated struct Workspace: Sendable {
     struct Saved: Codable {
         var id: UUID, folder: URL, copies: URL, mode: ApprovalMode, model: AIModel
         var entries: [Entry], messages: Data, cost: Double, planApproved: Bool, lastRead: Int
+        var customTitle: String? // older sessions have none
     }
 
     var saved: Saved {
         Saved(id: id, folder: workspace.root, copies: workspace.copies, mode: mode, model: model, entries: entries,
               messages: (try? JSONSerialization.data(withJSONObject: messages)) ?? Data("[]".utf8), cost: cost,
-              planApproved: planApproved, lastRead: lastRead)
+              planApproved: planApproved, lastRead: lastRead, customTitle: customTitle)
     }
 
     /// A session from the file, as it was. A change that was still waiting for your OK counts as not done.
     convenience init(saved: Saved, key: @autoclosure @escaping () -> String, caller: @escaping Caller = Claude.call) {
         self.init(workspace: Workspace(root: saved.folder, copies: saved.copies), mode: saved.mode, model: saved.model,
                   key: key(), caller: caller, id: saved.id)
+        customTitle = saved.customTitle
         entries = saved.entries.map { entry in
             guard case .action(var action) = entry.kind, action.state == .asking else { return entry }
             action.state = .refused("the app was closed")
