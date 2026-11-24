@@ -406,7 +406,7 @@ private struct SessionView: View {
                     withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(task.entries.last?.id, anchor: .bottom) }
                 }
             }
-            TypingRow(text: $text, prompt: "Type / for commands", busy: task.working, inCode: true) {
+            TypingRow(text: $text, prompt: "Type / for commands", busy: task.working, inCode: true, here: task.skills) {
                 task.send(text)
                 text = ""
             }
@@ -464,7 +464,7 @@ private struct SessionView: View {
         case .you(let said):
             HStack {
                 Spacer(minLength: 80)
-                Text(SkillStore.shared.highlighted(said))
+                Text(SkillStore.shared.highlighted(said, here: task.skills))
                     .font(.system(size: 17))
                     .textSelection(.enabled)
                     .padding(.horizontal, 16)
@@ -489,6 +489,10 @@ private struct SessionView: View {
                         .buttonStyle(MessageActionStyle()).padding(.leading, -8)
                 }
             }
+        case .ask(let question):
+            QuestionBox(text: question.text, options: question.options, answer: question.answer) { task.answerQuestion(entry.id, with: $0) }
+        case .review(let review):
+            SkillReviewView(review: review) { task.resolveReview(entry.id, $0) }
         case .limit(let said):
             VStack(alignment: .leading, spacing: 6) {
                 Label(said, ink: "warning", size: 19).font(.system(size: 16)).foregroundStyle(.secondary)
@@ -557,6 +561,7 @@ struct TypingRow: View {
     let prompt: String
     var busy = false
     var inCode = false             // the "/" menu shows the Code-only commands too
+    var here: [Skill] = []         // skills installed only for this chat or session
     let send: () -> Void
     var stop: (() -> Void)? = nil // while busy, Stop takes the send button's place
     var files: TypingFiles? = nil  // Chat: the + and the files waiting to go (P3); Code has none yet
@@ -564,7 +569,7 @@ struct TypingRow: View {
     @State private var slash = SlashController()
 
     var body: some View {
-        let chip = SkillStore.shared.chip(in: text) // a picked skill sits in front, apart from what you type
+        let chip = SkillStore.shared.chip(in: text, here: here) // a picked skill sits in front, apart from what you type
         let typed = Binding(get: { chip?.typed ?? text },
                             set: { new in text = chip.map { "/\($0.skill.name) " + new } ?? new })
         let nothing = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (files?.attachments.isEmpty ?? true)
@@ -582,8 +587,8 @@ struct TypingRow: View {
                     .font(.system(size: 17))
                     .lineLimit(1...8)
                     .focused($typing)
-                    .slashKeys(slash, text: $text, inCode: inCode)
-                    .onSubmit { if !slash.pickSelected(text: &text, inCode: inCode), !empty { send() } }
+                    .slashKeys(slash, text: $text, inCode: inCode, here: here)
+                    .onSubmit { if !slash.pickSelected(text: &text, inCode: inCode, here: here), !empty { send() } }
                     .padding(.vertical, 6)
                 if busy, let stop { StopButton(action: stop) } else { SendButton(empty: empty, action: send) }
             }
@@ -594,7 +599,7 @@ struct TypingRow: View {
         .padding(.trailing, 8)
         .padding(.vertical, 8)
         .haloGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), cornerRadius: 22, glow: typing)
-        .slashMenu(slash, text: $text, inCode: inCode)
+        .slashMenu(slash, text: $text, inCode: inCode, here: here)
         .animation(.spring(duration: 0.3), value: typing)
         .animation(.spring(duration: 0.3), value: files?.attachments.map(\.id))
         .frame(maxWidth: 720)

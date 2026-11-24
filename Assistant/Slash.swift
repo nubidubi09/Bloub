@@ -3,7 +3,7 @@ import SwiftUI
 /// A skill (Ben, 24 Nov): a folder with a SKILL.md, in Claude's format, so skills found on GitHub fit later. Its text is
 /// guidance for Bloub, nothing more: a skill can't run anything by itself. If its instructions lead him to a command, the
 /// usual rule applies (he asks first unless you chose Automatic).
-nonisolated struct Skill: Identifiable, Equatable, Sendable {
+nonisolated struct Skill: Identifiable, Equatable, Sendable, Codable {
     var name: String        // lowercase letters, digits and hyphens: what you type after "/"
     var description: String // one line: when to use it
     var body: String        // the instructions
@@ -51,6 +51,9 @@ nonisolated struct Skill: Identifiable, Equatable, Sendable {
     let folder: URL
     private(set) var skills: [Skill] = []
 
+    /// Where an installed skill came from, kept next to its SKILL.md.
+    struct Source: Codable, Equatable { var link: String; var commit: String; var date: Date }
+
     /// `seed`: the first time the folder doesn't exist, two small starter skills are put in it, to show the format.
     init(folder: URL, seed: Bool) {
         self.folder = folder
@@ -68,13 +71,38 @@ nonisolated struct Skill: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// The skills for this chat or session: the ones on this Mac, and the ones installed only here.
+    func available(_ here: [Skill]) -> [Skill] { skills + here.filter { h in !skills.contains { $0.name == h.name } } }
+
     /// "/explain-code what does this do?" → that skill and "what does this do?"; nil if it doesn't start with a skill.
-    func match(_ text: String) -> (skill: Skill, rest: String)? {
+    func match(_ text: String, here: [Skill] = []) -> (skill: Skill, rest: String)? {
         guard text.hasPrefix("/") else { return nil }
         let word = text.dropFirst().prefix { !$0.isWhitespace }
         guard text.dropFirst(1 + word.count).first?.isWhitespace == true || text.count == 1 + word.count,
-              let skill = skills.first(where: { $0.name == word.lowercased() }) else { return nil }
+              let skill = available(here).first(where: { $0.name == word.lowercased() }) else { return nil }
         return (skill, String(text.dropFirst(1 + word.count)).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Saves a reviewed skill for every chat and session: its SKILL.md and where it came from. Only the text is kept.
+    @discardableResult func install(_ review: SkillReview, on date: Date = .now) -> Bool {
+        let dir = folder.appending(path: review.name)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try review.text.write(to: dir.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+            let source = Source(link: review.source, commit: review.commit, date: date)
+            try JSONEncoder().encode(source).write(to: dir.appending(path: "source.json"))
+        } catch { return false }
+        reload()
+        return true
+    }
+
+    func remove(_ name: String) {
+        try? FileManager.default.removeItem(at: folder.appending(path: name))
+        reload()
+    }
+
+    func source(of name: String) -> Source? {
+        (try? Data(contentsOf: folder.appending(path: name).appending(path: "source.json"))).flatMap { try? JSONDecoder().decode(Source.self, from: $0) }
     }
 
     private static func writeStarters(into folder: URL) {
@@ -150,6 +178,7 @@ nonisolated struct SlashItem: Identifiable, Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case command(SlashCommand)
         case skill(String)
+        case addSkill
         case model(AIModel)
         case mode(ApprovalMode)
     }
@@ -188,7 +217,10 @@ nonisolated enum SlashMenu {
             .map { SlashItem(kind: .command($0), icon: $0.icon, title: "/" + $0.rawValue, detail: $0.text, tag: $0.codeOnly ? "Code" : nil) }
         let found = skills.enumerated().compactMap { i, s in rank(s.name).map { (s, $0, i) } }.sorted { ($0.1, $0.2) < ($1.1, $1.2) }.map(\.0)
             .map { SlashItem(kind: .skill($0.name), icon: "bookmark", title: "/" + $0.name, detail: $0.description) }
-        return commands + found
+        // "Add a skill…" at the end, when you haven't narrowed the list or typed something like "add".
+        let add = query.isEmpty || "add skill".hasPrefix(query) || "add-skill".hasPrefix(query)
+            ? [SlashItem(kind: .addSkill, icon: "plus", title: "Add a skill…", detail: "From a GitHub link")] : []
+        return commands + found + add
     }
 }
 
@@ -196,8 +228,8 @@ nonisolated enum SlashMenu {
 
 extension SkillStore {
     /// A skill at the start of what you typed, and what you typed after it (not trimmed: it is what the field shows).
-    func chip(in text: String) -> (skill: Skill, typed: String)? {
-        guard text.hasPrefix("/"), let (skill, _) = match(text) else { return nil }
+    func chip(in text: String, here: [Skill] = []) -> (skill: Skill, typed: String)? {
+        guard text.hasPrefix("/"), let (skill, _) = match(text, here: here) else { return nil }
         return (skill, String(text.dropFirst(min(text.count, skill.name.count + 2))))
     }
 }
@@ -205,9 +237,9 @@ extension SkillStore {
 extension SkillStore {
     /// A sent message with its skill lit up like the chip it was before sending (Ben, 24 Nov): "/explain-code" on the
     /// same soft tint, then your words. A message without a skill is just its text.
-    func highlighted(_ text: String) -> AttributedString {
+    func highlighted(_ text: String, here: [Skill] = []) -> AttributedString {
         var all = AttributedString(text)
-        guard let chip = chip(in: text) else { return all }
+        guard let chip = chip(in: text, here: here) else { return all }
         let length = min(text.count, chip.skill.name.count + 1) // the slash and the name
         let end = all.index(all.startIndex, offsetByCharacters: length)
         all[all.startIndex..<end].backgroundColor = bloubTint.opacity(0.22)
@@ -225,6 +257,8 @@ extension SkillStore {
     var setMode: (ApprovalMode) -> Void = { _ in }
     var toggleBrowser: () -> Void = {}
     var toggleTerminal: () -> Void = {}
+    var addSkill: () -> Void = {}           // asks for a GitHub link
+    var reviewLink: (String) -> Void = { _ in } // reads that link and shows the review where you are
 
     func run(_ command: SlashCommand) {
         switch command {
@@ -243,8 +277,8 @@ extension SkillStore {
     var selected = 0
     private var closedFor: String?
 
-    func items(_ text: String, inCode: Bool) -> [SlashItem] {
-        closedFor == text ? [] : SlashMenu.items(for: text, inCode: inCode, skills: SkillStore.shared.skills)
+    func items(_ text: String, inCode: Bool, here: [Skill] = []) -> [SlashItem] {
+        closedFor == text ? [] : SlashMenu.items(for: text, inCode: inCode, skills: SkillStore.shared.available(here))
     }
 
     func close(_ text: String) { closedFor = text }
@@ -260,14 +294,15 @@ extension SkillStore {
         case .model(let model): SlashActions.shared.setModel(model); text = ""
         case .mode(let mode): SlashActions.shared.setMode(mode); text = ""
         case .skill(let name): text = "/\(name) "
+        case .addSkill: SlashActions.shared.addSkill(); text = ""
         }
         selected = 0
         return true
     }
 
     /// Return while the menu is open picks the lit line.
-    func pickSelected(text: inout String, inCode: Bool) -> Bool {
-        let items = items(text, inCode: inCode)
+    func pickSelected(text: inout String, inCode: Bool, here: [Skill] = []) -> Bool {
+        let items = items(text, inCode: inCode, here: here)
         guard !items.isEmpty else { return false }
         return pick(items[min(selected, items.count - 1)], text: &text)
     }
@@ -358,8 +393,8 @@ struct SkillChip: View {
 extension View {
     /// The "/" menu above this typing box, and the keys that drive it: arrows, Esc, Delete (removes a skill chip when
     /// nothing is typed after it). Return is handled by the box's own `onSubmit` through `pickSelected`.
-    func slashMenu(_ slash: SlashController, text: Binding<String>, inCode: Bool) -> some View {
-        let items = slash.items(text.wrappedValue, inCode: inCode)
+    func slashMenu(_ slash: SlashController, text: Binding<String>, inCode: Bool, here: [Skill] = []) -> some View {
+        let items = slash.items(text.wrappedValue, inCode: inCode, here: here)
         return self
             .overlay(alignment: .topLeading) {
                 if !items.isEmpty {
@@ -375,24 +410,24 @@ extension View {
             .animation(.easeOut(duration: 0.12), value: items.map(\.id))
     }
 
-    func slashKeys(_ slash: SlashController, text: Binding<String>, inCode: Bool) -> some View {
+    func slashKeys(_ slash: SlashController, text: Binding<String>, inCode: Bool, here: [Skill] = []) -> some View {
         self
             .onKeyPress(.upArrow) {
-                let count = slash.items(text.wrappedValue, inCode: inCode).count
+                let count = slash.items(text.wrappedValue, inCode: inCode, here: here).count
                 guard count > 0 else { return .ignored }
                 slash.move(-1, in: count); return .handled
             }
             .onKeyPress(.downArrow) {
-                let count = slash.items(text.wrappedValue, inCode: inCode).count
+                let count = slash.items(text.wrappedValue, inCode: inCode, here: here).count
                 guard count > 0 else { return .ignored }
                 slash.move(1, in: count); return .handled
             }
             .onKeyPress(.escape) {
-                guard !slash.items(text.wrappedValue, inCode: inCode).isEmpty else { return .ignored }
+                guard !slash.items(text.wrappedValue, inCode: inCode, here: here).isEmpty else { return .ignored }
                 slash.close(text.wrappedValue); return .handled
             }
             .onKeyPress(.delete) {
-                guard let chip = SkillStore.shared.chip(in: text.wrappedValue), chip.typed.isEmpty else { return .ignored }
+                guard let chip = SkillStore.shared.chip(in: text.wrappedValue, here: here), chip.typed.isEmpty else { return .ignored }
                 text.wrappedValue = ""; return .handled
             }
     }

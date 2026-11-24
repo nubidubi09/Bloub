@@ -288,7 +288,7 @@ struct Avatar: View {
 
 /// The pages of Settings, listed where your chats usually are.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case profile = "Profile", ai = "AI", usage = "Usage", code = "Code mode", shortcut = "Shortcut", sidebar = "Sidebar"
+    case profile = "Profile", ai = "AI", usage = "Usage", skills = "Skills", code = "Code mode", shortcut = "Shortcut", sidebar = "Sidebar"
     var id: Self { self }
 
     var icon: String {
@@ -296,6 +296,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .profile: "user"
         case .ai: "sparkle"
         case .usage: "usage"
+        case .skills: "bookmark"
         case .code: "code"
         case .shortcut: "shortcut"
         case .sidebar: "sidebar"
@@ -422,6 +423,8 @@ struct SettingsView: View {
             Button { ErrorLog.show() } label: { Label("Show error log in Finder", ink: "file", size: 16) }
                 .buttonStyle(.plain)
                 .padding(.top, 4)
+        case .skills:
+            SkillsPage()
         case .code:
             GlassPicker(selection: $settings.approval, options: ApprovalMode.allCases.map { ($0, $0.name) })
             Text(settings.approval.about + " Anything permanent always needs your OK.")

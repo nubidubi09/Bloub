@@ -434,6 +434,12 @@ struct MainView: View {
             slash.setMode = { SettingsStore.shared.approval = $0; code.current?.mode = $0 }
             slash.toggleBrowser = { if code.current != nil { code.toggle(.browser) } }
             slash.toggleTerminal = { if code.current != nil { code.toggle(.terminal) } }
+            slash.addSkill = { overlays.ask(.addSkill, text: "") }
+            slash.reviewLink = { link in // shows the review where you are: this session in Code, else this chat (a new one if none)
+                withAnimation(.spring(duration: 0.35)) { overlays.settings = nil; overlays.memory = false }
+                if mode == .code, let task = code.current { task.reviewSkill(link) }
+                else { let id = store.selected ?? store.newChat(); mode = .chat; store.selected = id; store.reviewSkill(link, in: id) }
+            }
             Budget.shared.openSettings = { withAnimation(.spring(duration: 0.35)) { overlays.memory = false; overlays.settings = .ai } }
         }
     }
@@ -667,7 +673,9 @@ struct ChatView: View {
                                            edit: lastQuestion && !busy ? {
                                                if let back = store.takeBack(chat.id) { text = back.question; pending = back.attachments }
                                            } : nil,
-                                           folder: store.attachmentsFolder)
+                                           folder: store.attachmentsFolder, skills: chat.skills ?? [],
+                                           answer: { store.answerQuestion(chat.id, message: message.id, with: $0) },
+                                           resolve: { store.resolveReview(chat.id, message: message.id, $0) })
                                     .id(message.id)
                                     .transition(.modifier(active: Settle(progress: 0, anchor: .bottom, rise: 16),
                                                           identity: Settle(progress: 1, anchor: .bottom, rise: 16)))
@@ -698,7 +706,7 @@ struct ChatView: View {
 
     private var input: some View {
         VStack(spacing: 0) {
-            TypingRow(text: $text, prompt: "Ask Bloub", busy: store.isBusy(store.selected), send: send,
+            TypingRow(text: $text, prompt: "Ask Bloub", busy: store.isBusy(store.selected), here: store.selectedChat?.skills ?? [], send: send,
                       stop: { if let id = store.selected { store.stop(id) } }, files: files)
             HStack(spacing: 12) { // under the typing row, like Code mode: model, effort, how full the memory is
                 Spacer()
@@ -743,6 +751,9 @@ struct MessageRow: View {
     var regenerate: (() -> Void)? = nil // only on the last answer, when Bloub isn't busy
     var edit: (() -> Void)? = nil       // only on your last question, when Bloub isn't busy
     var folder: URL? = nil              // where attached files are kept, to show them above your question
+    var skills: [Skill] = []            // skills installed only for this chat: lit up when you used one
+    var answer: ((String) -> Void)? = nil                // your click on a question Bloub asked
+    var resolve: ((ChatStore.SkillChoice) -> Void)? = nil // your answer about a skill he found
     @State private var hovering = false
     @State private var typed = false // the answer has finished typing itself out
     /// Room left of Bloub's answers, where he sits.
@@ -761,7 +772,7 @@ struct MessageRow: View {
                 }
                 HStack {
                     Spacer(minLength: 80)
-                    Text(SkillStore.shared.highlighted(message.text))
+                    Text(SkillStore.shared.highlighted(message.text, here: skills))
                         .font(.system(size: 17))
                         .textSelection(.enabled)
                         .padding(.horizontal, 16)
@@ -779,6 +790,12 @@ struct MessageRow: View {
                 .opacity(latest || hovering ? 1 : 0)
             }
             .onHover { hovering = $0 }
+        case .assistant where message.review != nil: // a skill from GitHub: what the app found, and the question
+            SkillReviewView(review: message.review!) { resolve?($0) }
+                .padding(.leading, Self.gutter)
+        case .assistant where message.ask != nil: // his question, under his words, with quick answers
+            QuestionBox(text: message.ask!.text, options: message.ask!.options, answer: message.ask!.answer) { answer?($0) }
+                .padding(.leading, Self.gutter)
         case .assistant where message.notice == true: // an error or a refusal: quieter, with what to do next
             VStack(alignment: .leading, spacing: 6) {
                 Label(message.text, ink: "warning", size: 19)

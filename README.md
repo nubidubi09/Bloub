@@ -19,7 +19,7 @@ It runs on Claude (Anthropic). You bring your own API key; nothing goes anywhere
 - **Browser.** Bloub opens the pages and files he builds next to the chat and looks at them (a picture and the
   text). You can use it yourself too. He doesn't click or type in pages yet.
 - **Spending limit.** Set a monthly cap in Settings → AI: a ring warns you at 85%, Bloub stops at 100%. Busy moments are retried twice by themselves; errors are in a small log you can show in Finder.
-- **Slash commands and skills.** Type `/` in Chat or Code: `/model /mode /browser /terminal /memory /settings /limit`, and your skills (folders with a `SKILL.md` in Application Support/Assistant/Skills). Picking a skill makes Bloub follow its instructions for that message.
+- **Slash commands and skills.** Type `/` in Chat or Code: `/model /mode /browser /terminal /memory /settings /limit`, and your skills (folders with a `SKILL.md` in Application Support/Assistant/Skills). Picking a skill makes Bloub follow its instructions for that message. Ask Bloub to install a skill from a GitHub link: he reads it, shows what he found and the full text, and asks whether to install it everywhere or only for that chat or session. Bloub can also ask you questions with quick-answer buttons.
 - **Models.** Opus 5.5, Sonnet 5.5 or Haiku 5.5, with the cost of each answer shown.
 
 ## Safety, in short

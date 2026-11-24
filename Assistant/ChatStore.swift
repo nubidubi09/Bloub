@@ -19,6 +19,8 @@ nonisolated struct Message: Codable, Identifiable, Equatable, Sendable {
     var steps: [Claude.Step]?      // what Bloub did on the web for this answer (P4a)
     var sources: [Source]?         // the pages its facts come from, numbered in order
     var searches: Int?             // web searches it took ($10 per 1,000)
+    var ask: Question?             // Bloub asks you something, with quick answers (Ben, 24 Nov)
+    var review: SkillReview?       // a skill from GitHub waiting for your answer (P7b)
 }
 
 /// A web page a fact in an answer comes from.
@@ -46,6 +48,7 @@ nonisolated struct Chat: Codable, Identifiable, Equatable, Sendable {
     var pinned = false
     var unread = false
     var section: UUID?    // the section it was moved into; nil = Recent
+    var skills: [Skill]?  // skills installed only for this chat
 
     init() {}
 
@@ -60,6 +63,7 @@ nonisolated struct Chat: Codable, Identifiable, Equatable, Sendable {
         pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         unread = try c.decodeIfPresent(Bool.self, forKey: .unread) ?? false
         section = try c.decodeIfPresent(UUID.self, forKey: .section)
+        skills = try c.decodeIfPresent([Skill].self, forKey: .skills)
     }
 
     var title: String {
@@ -89,6 +93,15 @@ private nonisolated struct Saved: Codable {
 /// Every chat, from the notch and the app, saved on this Mac. Both the notch and the app window use this one store.
 @Observable final class ChatStore {
     /// Bloub's personality, from Ben's idea: honest, says when you are wrong, matches your mood, short in the notch.
+    /// Tells Bloub about the two things only the app can do.
+    static let toolsGuidance = """
+
+
+        You can ask the user a question with quick answers (ask_user): use it only when their answer changes what you do next, \
+        not for small things. When the user asks you to install or add a skill from a GitHub link, call install_skill with the \
+        link and stop: the app reads and checks the skill and asks the user itself; never describe or install a skill yourself.
+        """
+
     static func personality(inNotch: Bool) -> String {
         """
         You are Bloub, a small cloud-shaped AI assistant that lives in the notch of the user's Mac and in its app. \
@@ -109,7 +122,8 @@ private nonisolated struct Saved: Codable {
     private(set) var chats: [Chat] = []
     private(set) var sections: [ChatSection] = []
     @ObservationIgnored var budget = Budget.shared // tests bring their own
-    @ObservationIgnored var skills = SkillStore.shared
+    @ObservationIgnored var skillStore = SkillStore.shared
+    @ObservationIgnored var skillFetch: SkillFetcher.Fetch = SkillFetcher.live // tests bring their own
     private(set) var thinking: Set<UUID> = []
     private(set) var liveSteps: [UUID: [Claude.Step]] = [:] // web steps while Bloub hasn't written anything yet
     /// The chat open in the app window; nil = a new, empty chat. Opening a chat marks it read.
@@ -253,7 +267,7 @@ private nonisolated struct Saved: Codable {
         thinking.insert(id)
         let settings = SettingsStore.shared
         let folder = attachmentsFolder
-        var turns = (chat(id)?.messages ?? []).filter { $0.notice != true }.map { message in
+        var turns = (chat(id)?.messages ?? []).filter { $0.notice != true && $0.review == nil }.map { message in
             var text = message.screenshots == nil ? message.text : "[My screenshots for this message are no longer attached.] " + message.text
             var files: [Claude.FileBlock] = []
             for attachment in message.attachments ?? [] { // every file of the chat goes with every question (Ben, 24 Nov)
@@ -266,12 +280,12 @@ private nonisolated struct Saved: Codable {
             turns[turns.count - 1] = Claude.Turn(role: "user", content: question, images: images, files: turns[turns.count - 1].files)
         }
         // A skill at the start of your question: Bloub follows it for this request, and sees the question without it.
-        let skill = skills.match(question)
+        let skill = skillStore.match(question, here: chat(id)?.skills ?? [])
         if let skill, let last = turns.indices.last {
             turns[last] = Claude.Turn(role: "user", content: skill.rest.isEmpty ? "Please use this skill." : skill.rest,
                                       images: turns[last].images, files: turns[last].files)
         }
-        let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch) + (skill?.skill.instructions ?? "")
+        let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch) + Self.toolsGuidance + (skill?.skill.instructions ?? "")
         func start(_ memory: String) { // then he learns from the answer, quietly, after it arrived
             if stopping.remove(id) != nil { thinking.remove(id); return } // stopped while his memory was being read
             let events = asker(model, system + memory, turns, key)
@@ -291,12 +305,14 @@ private nonisolated struct Saved: Codable {
     }
 
     private func receive(_ events: AsyncThrowingStream<Claude.Event, Error>, into id: UUID, model: AIModel) async {
-        var answer: UUID?
+        var answer: UUID?, textAnswer: UUID? // the last message he wrote, and the last one that is words (a question comes after)
         var input = 0, output = 0, searches = 0
         var steps: [Claude.Step] = [], sources: [Source] = []
-        func say(_ text: String, notice: Bool = false) {
+        func say(_ text: String, notice: Bool = false, ask: Question? = nil, review: SkillReview? = nil) {
             var message = Message(role: .assistant, text: text, notice: notice ? true : nil)
-            if !notice {
+            message.ask = ask
+            message.review = review
+            if !notice && ask == nil && review == nil {
                 message.steps = steps.isEmpty ? nil : steps
                 message.sources = sources.isEmpty ? nil : sources
             }
@@ -307,6 +323,7 @@ private nonisolated struct Saved: Codable {
                 freshAnswer = message.id
             }
             answer = message.id
+            if ask == nil && review == nil { textAnswer = message.id }
         }
         func web(_ change: (inout Message) -> Void) { // steps and sources go on the answer once it exists
             guard let answer else { return }
@@ -318,8 +335,8 @@ private nonisolated struct Saved: Codable {
             for try await event in events {
                 switch event {
                 case .text(let piece):
-                    if let answer { update(id, save: false) { chat in // saved once at the end, not every word
-                        if let i = chat.messages.firstIndex(where: { $0.id == answer }) { chat.messages[i].text += piece }
+                    if let target = textAnswer ?? answer, target == answer { update(id, save: false) { chat in // saved once at the end, not every word
+                        if let i = chat.messages.firstIndex(where: { $0.id == target }) { chat.messages[i].text += piece }
                     } } else { say(piece) }
                 case .usage(let i, let o):
                     if i >= 0 { input = i }
@@ -342,6 +359,15 @@ private nonisolated struct Saved: Codable {
                     else { steps.append(.thinking(piece)) }
                     if answer == nil { liveSteps[id] = steps }
                     web { $0.steps = steps }
+                case .question(let text, let options):
+                    if options.count >= 2 { say(text, ask: Question(text: text, options: options)) } else { say(text) }
+                case .installSkill(let url): // the app reads it: its text never goes to Claude
+                    if let link = GitHubLink.find(in: url) {
+                        do { say("", review: try await SkillFetcher.review(link, fetch: skillFetch)) }
+                        catch { say((error as? SkillFetcher.Problem)?.message ?? SkillFetcher.Problem.network.message, notice: true) }
+                    } else {
+                        say("That doesn't look like a GitHub link to a skill.", notice: true)
+                    }
                 }
             }
         } catch {
@@ -353,7 +379,8 @@ private nonisolated struct Saved: Codable {
         }
         let stopped = stopping.remove(id) != nil
         if answer == nil && !stopped { say("Claude sent an empty answer. Try again.", notice: true) }
-        if stopped, let answer, output == 0 { // stopped before Claude said how much he wrote: about 4 letters a token
+        let target = textAnswer ?? answer // cost and sources belong to his words, not to a question under them
+        if stopped, let answer = target, output == 0 { // stopped before Claude said how much he wrote: about 4 letters a token
             output = (chat(id)?.messages.first { $0.id == answer }?.text.count ?? 0) / 4
         }
         let cost = Double(input) * model.price.input / 1_000_000 + Double(output) * model.price.output / 1_000_000
@@ -361,7 +388,7 @@ private nonisolated struct Saved: Codable {
         liveSteps[id] = nil
         if sources.isEmpty { sources = Source.pagesRead(steps) } // no citations came: the pages he read are his sources
         update(id) { chat in
-            guard let i = chat.messages.firstIndex(where: { $0.id == answer }) else { return }
+            guard let i = chat.messages.firstIndex(where: { $0.id == target }) else { return }
             if chat.messages[i].notice != true, !sources.isEmpty { chat.messages[i].sources = sources }
             chat.messages[i].searches = searches > 0 ? searches : nil
             chat.messages[i].inputTokens = input
@@ -371,6 +398,61 @@ private nonisolated struct Saved: Codable {
         }
         withAnimation(.spring(duration: 0.4)) { _ = thinking.remove(id) }
         if !(appFocused && selected == id) { setUnread(id, true) }
+    }
+
+    /// You answered Bloub's question: the answer is kept on it and sent as your next message.
+    func answerQuestion(_ chat: UUID, message: UUID, with option: String) {
+        let answer = option.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty, !isBusy(chat), self.chat(chat)?.messages.first(where: { $0.id == message })?.ask?.answer == nil else { return }
+        update(chat) { c in
+            if let i = c.messages.firstIndex(where: { $0.id == message }) { c.messages[i].ask?.answer = answer }
+        }
+        ask(answer, in: chat)
+    }
+
+    /// "Add a skill…": reads the link and puts the review in this chat, without asking Claude anything.
+    func reviewSkill(_ link: String, in id: UUID) {
+        append(Message(role: .user, text: "Add a skill: \(link.trimmingCharacters(in: .whitespacesAndNewlines))"), to: id)
+        thinking.insert(id)
+        Task {
+            var message: Message
+            if let parsed = GitHubLink.find(in: link) {
+                do {
+                    message = Message(role: .assistant, text: "")
+                    message.review = try await SkillFetcher.review(parsed, fetch: skillFetch)
+                } catch {
+                    message = Message(role: .assistant, text: (error as? SkillFetcher.Problem)?.message ?? SkillFetcher.Problem.network.message, notice: true)
+                }
+            } else {
+                message = Message(role: .assistant, text: "That doesn't look like a GitHub link to a skill.", notice: true)
+            }
+            withAnimation(.spring(duration: 0.4)) {
+                thinking.remove(id)
+                append(message, to: id)
+            }
+        }
+    }
+
+    enum SkillChoice { case everywhere, here, decline }
+
+    /// Your answer about a skill Bloub found: installed for every chat, only for this one, or not at all.
+    func resolveReview(_ chat: UUID, message: UUID, _ choice: SkillChoice) {
+        guard let review = self.chat(chat)?.messages.first(where: { $0.id == message })?.review, review.state == .waiting else { return }
+        var state = SkillReview.State.declined
+        switch choice {
+        case .everywhere: state = skillStore.install(review) ? .installedEverywhere : .waiting
+        case .here:
+            state = .installedHere
+            update(chat) { c in
+                var skills = (c.skills ?? []).filter { $0.name != review.name }
+                if let skill = Skill.parse(review.text, folderName: review.name) { skills.append(skill) }
+                c.skills = skills
+            }
+        case .decline: state = .declined
+        }
+        update(chat) { c in
+            if let i = c.messages.firstIndex(where: { $0.id == message }) { c.messages[i].review?.state = state }
+        }
     }
 
     /// How full Claude's memory of this chat is: what it read for the last answer, out of 1 million tokens.

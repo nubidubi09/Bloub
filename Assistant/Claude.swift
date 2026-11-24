@@ -15,6 +15,28 @@ nonisolated enum Claude {
         case source(title: String, url: String)  // a page a fact in the answer comes from
         case searches(Int)                       // web searches so far in this answer ($10 per 1,000)
         case thinking(String)                    // a piece of the summary of what he thinks (Ben, 24 Nov)
+        case question(String, options: [String]) // he asks you something, with quick answers (Ben, 24 Nov)
+        case installSkill(String)                // he was asked to install a skill from this link: the app reviews it
+    }
+
+    /// Tools only the app can do (Chat and Code): asking you with quick answers, and reviewing a skill from GitHub. The
+    /// review happens in the app and its text never reaches Claude, so a skill can't talk him into calling it harmless.
+    static func clientTools(strict: Bool = false) -> [[String: Any]] {
+        func tool(_ name: String, _ text: String, _ properties: [String: Any], _ required: [String]) -> [String: Any] {
+            var t: [String: Any] = ["name": name, "description": text,
+                                    "input_schema": ["type": "object", "properties": properties, "required": required]]
+            if strict { t["strict"] = true; (t["input_schema"] as? [String: Any]).map { var i = $0; i["additionalProperties"] = false; t["input_schema"] = i } }
+            return t
+        }
+        return [
+            tool("ask_user", "Ask the user a question and show 2 to 4 short answers as buttons (they can also type their own). "
+                 + "Use it only when their answer changes what you do next. After calling it, stop: their answer comes as their next message.",
+                 ["question": ["type": "string"], "options": ["type": "array", "items": ["type": "string"], "minItems": 2, "maxItems": 4]],
+                 ["question", "options"]),
+            tool("install_skill", "The user asked to install or add a skill from a GitHub link. Call this with the link. The app reads and "
+                 + "checks it and asks the user itself. Don't describe the skill, don't install anything yourself, and stop after calling it.",
+                 ["url": ["type": "string"]], ["url"]),
+        ]
     }
 
     /// Asks for a readable summary of Claude's thinking: without it the thinking text comes back empty on Opus 5.5,
@@ -129,7 +151,7 @@ nonisolated enum Claude {
                             "messages": turns.map(message) + (sofar.isEmpty ? [] : [["role": "assistant", "content": sofar]]),
                             "stream": true,
                         ]
-                        if web { body["tools"] = webTools(model) }
+                        body["tools"] = (web ? webTools(model) : []) + clientTools()
                         if model == .opus { body["output_config"] = ["effort": "medium"] } // Opus 5.5's default, said out loud
                         body["thinking"] = thinking
                         if model != .haiku { body["fallbacks"] = "default" }
@@ -293,6 +315,13 @@ nonisolated enum Claude {
                     blocks[i]["input"] = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) ?? [:]
                 }
                 let block = blocks[i]
+                if block["type"] as? String == "tool_use" { // a tool only the app can do: Chat has no tool loop, it ends the answer
+                    let input = block["input"] as? [String: Any] ?? [:]
+                    if block["name"] as? String == "ask_user", let text = input["question"] as? String {
+                        return [.question(text, options: (input["options"] as? [String] ?? []).prefix(4).map { String($0.prefix(60)) })]
+                    }
+                    if block["name"] as? String == "install_skill", let url = input["url"] as? String { return [.installSkill(url)] }
+                }
                 if block["type"] as? String == "server_tool_use" {
                     let input = block["input"] as? [String: Any] ?? [:]
                     if block["name"] as? String == "web_search", let query = input["query"] as? String { return [.step(.searching(query))] }

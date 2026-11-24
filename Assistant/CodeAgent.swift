@@ -157,6 +157,8 @@ nonisolated struct Workspace: Sendable {
             case browser(String, looked: Bool) // he opened a page in the browser, or looked at it (P4b)
             case failure(String)               // Claude couldn't be reached or refused: with Try again (P6)
             case limit(String)                 // the monthly limit is reached: with Change limit (P6)
+            case ask(Question)                 // he asks you something, with quick answers (P7b)
+            case review(SkillReview)           // a skill from GitHub waits for your answer (P7b)
         }
         var id = UUID()
         var kind: Kind
@@ -176,7 +178,8 @@ nonisolated struct Workspace: Sendable {
     @ObservationIgnored lazy var browser = Browser() // made the first time it is needed: a web view isn't free
     var brain: Brain?            // Bloub's memory of you
     @ObservationIgnored var budget = Budget.shared // tests bring their own
-    @ObservationIgnored var skills = SkillStore.shared
+    @ObservationIgnored var skillStore = SkillStore.shared
+    var skills: [Skill] = []      // skills installed only for this session
     private var skill: Skill? // the skill picked for the latest message, if any
     private var memory = ""      // what he remembers that matters for this request
     private(set) var entries: [Entry] = []
@@ -189,6 +192,8 @@ nonisolated struct Workspace: Sendable {
     private(set) var lastRead = 0 // tokens Claude read for his last answer: how full this session's memory is
     private var messages: [[String: Any]] = []
     private var waiting: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private var questions: [UUID: CheckedContinuation<String, Never>] = [:] // questions waiting for your answer
+    @ObservationIgnored var skillFetch: SkillFetcher.Fetch = SkillFetcher.live // tests bring their own
     private let caller: Caller
     private let key: () -> String // read at each request, so a new key in Settings counts at once
 
@@ -223,12 +228,13 @@ nonisolated struct Workspace: Sendable {
         var id: UUID, folder: URL, copies: URL, mode: ApprovalMode, model: AIModel
         var entries: [Entry], messages: Data, cost: Double, planApproved: Bool, lastRead: Int
         var customTitle: String? // older sessions have none
+        var skills: [Skill]?     // skills installed only for this session
     }
 
     var saved: Saved {
         Saved(id: id, folder: workspace.root, copies: workspace.copies, mode: mode, model: model, entries: entries,
               messages: (try? JSONSerialization.data(withJSONObject: messages)) ?? Data("[]".utf8), cost: cost,
-              planApproved: planApproved, lastRead: lastRead, customTitle: customTitle)
+              planApproved: planApproved, lastRead: lastRead, customTitle: customTitle, skills: skills.isEmpty ? nil : skills)
     }
 
     /// A session from the file, as it was. A change that was still waiting for your OK counts as not done.
@@ -236,7 +242,12 @@ nonisolated struct Workspace: Sendable {
         self.init(workspace: Workspace(root: saved.folder, copies: saved.copies), mode: saved.mode, model: saved.model,
                   key: key(), caller: caller, id: saved.id)
         customTitle = saved.customTitle
+        skills = saved.skills ?? []
         entries = saved.entries.map { entry in
+            if case .ask(var question) = entry.kind, question.answer == nil { // nobody is waiting for it any more
+                question.answer = "(no answer: the app was closed)"
+                return Entry(id: entry.id, kind: .ask(question), date: entry.date)
+            }
             guard case .action(var action) = entry.kind, action.state == .asking else { return entry }
             action.state = .refused("the app was closed")
             return Entry(id: entry.id, kind: .action(action), date: entry.date)
@@ -254,6 +265,9 @@ nonisolated struct Workspace: Sendable {
         folder with run_command; \(mode == .auto ? "the user chose Automatic, so it runs without asking" : "the user is asked before each one"), and commands can't be undone like file changes, so \
         prefer the file tools for editing. Make the smallest change that does the job, and say in one or two sentences \
         what you changed. Every file change can be undone by the user. Before deleting a file, say why. \
+        You can ask the user a question with quick answers (ask_user), only when their answer changes what you do next. \
+        When they ask you to install or add a skill from a GitHub link, call install_skill with the link and say nothing more: \
+        the app reads and checks the skill and asks them itself. \
         To show the user what you built, open it with open_in_browser (a file of the project like index.html, or a \
         web address such as http://localhost:3000 for a server you started); they see it next to the chat. Check your \
         work with look_at_browser, which gives you a picture and the text of the page. You can't click or type in the \
@@ -269,7 +283,7 @@ nonisolated struct Workspace: Sendable {
         entries.append(Entry(kind: .you(text)))
         // A skill at the start of your message: Bloub follows it for this message and the steps it takes; he sees the
         // message without it.
-        let picked = skills.match(text)
+        let picked = skillStore.match(text, here: skills)
         skill = picked?.skill
         messages.append(["role": "user", "content": picked.map { $0.rest.isEmpty ? "Please use this skill." : $0.rest } ?? text])
         if budget.reached { // no request goes to Claude over the limit (Ben, 24 Nov)
@@ -289,6 +303,49 @@ nonisolated struct Workspace: Sendable {
             let said = entries.last { if case .bloub = $0.kind { true } else { false } }
             if case .bloub(let answer) = said?.kind { await brain?.learn(question: text, answer: answer) }
         }
+    }
+
+    /// "Add a skill…": reads the link and puts the review in this session, without asking Claude anything.
+    func reviewSkill(_ link: String) {
+        guard !working else { return }
+        entries.append(Entry(kind: .you("Add a skill: \(link.trimmingCharacters(in: .whitespacesAndNewlines))")))
+        working = true
+        Task {
+            if let parsed = GitHubLink.find(in: link) {
+                do { entries.append(Entry(kind: .review(try await SkillFetcher.review(parsed, fetch: skillFetch)))) }
+                catch { entries.append(Entry(kind: .notice((error as? SkillFetcher.Problem)?.message ?? SkillFetcher.Problem.network.message))) }
+            } else {
+                entries.append(Entry(kind: .notice("That doesn't look like a GitHub link to a skill.")))
+            }
+            working = false
+            didChange?()
+        }
+    }
+
+    /// Your answer to a question he asked: he reads it as the tool's result and goes on.
+    func answerQuestion(_ id: UUID, with option: String) {
+        let answer = option.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty, let i = entries.firstIndex(where: { $0.id == id }), case .ask(var question) = entries[i].kind,
+              question.answer == nil else { return }
+        question.answer = answer
+        entries[i].kind = .ask(question)
+        didChange?()
+        questions.removeValue(forKey: id)?.resume(returning: answer)
+    }
+
+    /// Your answer about a skill he found: for every session, only this one, or not at all.
+    func resolveReview(_ id: UUID, _ choice: ChatStore.SkillChoice) {
+        guard let i = entries.firstIndex(where: { $0.id == id }), case .review(var review) = entries[i].kind, review.state == .waiting else { return }
+        switch choice {
+        case .everywhere: review.state = skillStore.install(review) ? .installedEverywhere : .waiting
+        case .here:
+            review.state = .installedHere
+            skills.removeAll { $0.name == review.name }
+            if let skill = Skill.parse(review.text, folderName: review.name) { skills.append(skill) }
+        case .decline: review.state = .declined
+        }
+        entries[i].kind = .review(review)
+        didChange?()
     }
 
     /// Try again after a failure: the same question, asked again; the failure line goes away.
@@ -397,7 +454,7 @@ nonisolated struct Workspace: Sendable {
 
     private func ask() async throws -> (content: [[String: Any]], stop: String?) {
         var body: [String: Any] = ["model": model.rawValue, "max_tokens": 16000, "system": system,
-                                   "tools": Self.tools + (Claude.webToolsRefused ? [] : Claude.webTools(model)),
+                                   "tools": Self.tools + Claude.clientTools() + (Claude.webToolsRefused ? [] : Claude.webTools(model)),
                                    "messages": messages, "output_config": ["effort": "high"], // code work gains from more thought
                                    "thinking": Claude.thinking]
         if model != .haiku { body["fallbacks"] = "default" }
@@ -411,7 +468,7 @@ nonisolated struct Workspace: Sendable {
             answer = try await caller(try JSONSerialization.data(withJSONObject: body), key(), show)
         } catch Claude.Failure.other(let why) where !Claude.webToolsRefused && (why.contains("web_search") || why.contains("web_fetch")) {
             Claude.webToolsRefused = true // the account has the web switched off: the same request without it
-            body["tools"] = Self.tools
+            body["tools"] = Self.tools + Claude.clientTools()
             answer = try await caller(try JSONSerialization.data(withJSONObject: body), key(), show)
         }
         guard let json = try JSONSerialization.jsonObject(with: answer) as? [String: Any],
@@ -484,6 +541,26 @@ nonisolated struct Workspace: Sendable {
             let (code, output) = await terminal.run(command)
             set(entry.id, code == 0 ? .done : .failed("stopped with code \(code)"))
             return result("exit code \(code)\n\(output)", error: code != 0)
+        case "ask_user":
+            let options = (input["options"] as? [String] ?? []).prefix(4).map { String($0.prefix(60)) }
+            let text = input["question"] as? String ?? ""
+            guard !text.isEmpty, options.count >= 2 else { return result("Give a question and 2 to 4 answers.", error: true) }
+            let entry = Entry(kind: .ask(Question(text: text, options: Array(options))))
+            entries.append(entry)
+            didChange?()
+            let answer = await withCheckedContinuation { questions[entry.id] = $0 }
+            return result("The user answered: \(answer)")
+        case "install_skill":
+            guard let link = GitHubLink.find(in: input["url"] as? String ?? "") else { return result("That is not a GitHub link to a skill.", error: true) }
+            do {
+                entries.append(Entry(kind: .review(try await SkillFetcher.review(link, fetch: skillFetch))))
+                didChange?()
+                return result("The user has been shown the skill and will decide. Don't describe or install it; say nothing more about it.")
+            } catch {
+                let words = (error as? SkillFetcher.Problem)?.message ?? SkillFetcher.Problem.network.message
+                entries.append(Entry(kind: .notice(words)))
+                return result(words, error: true)
+            }
         case "open_in_browser":
             let target = input["target"] as? String ?? ""
             let url: URL

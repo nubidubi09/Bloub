@@ -7,6 +7,7 @@ import SwiftUI
     enum Ask: Equatable {
         case renameChat(UUID), renameSection(UUID), newSection(moving: UUID?), deleteChat(UUID), deleteMemory(String?) // nil: everything
         case renameSession(UUID), deleteSession(UUID) // Code mode's sessions
+        case addSkill // a GitHub link to a skill
     }
 
     var hovered: Target?           // set by the sidebar rows as the pointer moves over them
@@ -216,6 +217,12 @@ struct GlassDialog: View {
                 Text(isSessionDelete ? "This removes the session and its undo history. The files in your folder stay as they are."
                                      : "This can't be undone.")
                     .font(.system(size: 15)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if case .addSkill = ask {
+                GlassField(title: "github.com/owner/repo/…", text: $overlays.text)
+                    .focused($typing)
+                    .onSubmit(confirm)
+                Text("Paste the link to a skill folder. Public repositories need no login. Bloub reads it and shows you everything before anything is saved.")
+                    .font(.system(size: 14)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 GlassField(title: "Name", text: $overlays.text)
                     .focused($typing)
@@ -251,6 +258,7 @@ struct GlassDialog: View {
         case .renameChat: "Rename chat"
         case .renameSection: "Rename section"
         case .renameSession: "Rename session"
+        case .addSkill: "Add a skill"
         case .deleteSession: "Delete this session?"
         case .newSection: "New section"
         case .deleteChat: "Delete this chat?"
@@ -264,6 +272,7 @@ struct GlassDialog: View {
         case .deleteChat, .deleteMemory(_?), .deleteSession: "Delete"
         case .deleteMemory(nil): "Forget everything"
         case .newSection: "Create"
+        case .addSkill: "Read it"
         default: "Save"
         }
     }
@@ -279,6 +288,7 @@ struct GlassDialog: View {
                 guard !name.isEmpty else { return }
                 let section = store.addSection(name)
                 if let moving { store.move(moving, to: section) }
+            case .addSkill: if !name.isEmpty { SlashActions.shared.reviewLink(name) }
             case .deleteChat(let id): store.delete(id)
             case .renameSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.rename(task, to: name) }
             case .deleteSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.delete(task) }
