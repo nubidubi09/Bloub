@@ -6,11 +6,12 @@
 //
 
 import SwiftUI
+import PDFKit
 import os
 
 /// Tests and the debug launch switches never touch your key or ask for permissions.
 nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar"].contains($0) }
+    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar", "-attachDemo"].contains($0) }
 
 @main
 struct AssistantApp: App {
@@ -107,6 +108,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mainWindow.demoSidebar()
             mainWindow.show()
             mainWindow.checkLayout(fullScreen: false, name: "sidebar")
+        }
+        if CommandLine.arguments.contains("-attachDemo") { // files sent and files waiting (one refused), for their pictures
+            let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-attach-demo")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let picture = NSImage(size: NSSize(width: 1200, height: 800), flipped: false) { r in
+                NSGradient(colors: [.systemTeal, .systemIndigo])?.draw(in: r, angle: 60); return true
+            }
+            let png = dir.appending(path: "Kitchen.png"), pdf = dir.appending(path: "Contract Voronda.pdf")
+            try? NSBitmapImageRep(data: picture.tiffRepresentation!)?.representation(using: .png, properties: [:])?.write(to: png)
+            let document = PDFDocument()
+            for i in 0..<12 { if let page = PDFPage(image: picture) { document.insert(page, at: i) } }
+            document.write(to: pdf)
+            try? Data("Keys, two contract copies, photo plan.".utf8).write(to: dir.appending(path: "notes.md"))
+            try? Data([0x50, 0x4b, 0x03, 0x04, 0, 0xff]).write(to: dir.appending(path: "backup.zip"))
+            let sent = store.prepare([png, pdf], adding: [], in: nil).attachments
+            let id = store.newChat()
+            store.selected = id
+            store.ask("What does page 4 say about the deposit?", in: id, attachments: sent)
+            ChatView.debugFiles = [dir.appending(path: "notes.md"), dir.appending(path: "backup.zip"), png]
+            mainWindow.show()
+            mainWindow.checkLayout(fullScreen: false, name: "attach")
         }
         if CommandLine.arguments.contains("-layoutChat") { // a chat with a question and an answer
             let id = store.newChat()

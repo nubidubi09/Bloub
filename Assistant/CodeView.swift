@@ -324,32 +324,52 @@ struct TypingRow: View {
     var busy = false
     let send: () -> Void
     var stop: (() -> Void)? = nil // while busy, Stop takes the send button's place
+    var files: TypingFiles? = nil  // Chat: the + and the files waiting to go (P3); Code has none yet
     @FocusState private var typing: Bool
 
     var body: some View {
-        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField(prompt, text: $text, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: 17))
-                .lineLimit(1...8)
-                .focused($typing)
-                .onSubmit { if !empty { send() } }
-                .padding(.vertical, 6)
-            if busy, let stop { StopButton(action: stop) } else { SendButton(empty: empty, action: send) }
+        let nothing = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (files?.attachments.isEmpty ?? true)
+        let empty = nothing || busy
+        VStack(alignment: .leading, spacing: 8) {
+            if let files, !files.attachments.isEmpty || files.refused != nil {
+                AttachTray(attachments: files.attachments, folder: files.folder, refused: files.refused, remove: files.remove)
+                    .padding(.top, 4)
+            }
+            HStack(alignment: .bottom, spacing: 10) {
+                if let files { AttachButton(action: files.attach) }
+                TextField(prompt, text: $text, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 17))
+                    .lineLimit(1...8)
+                    .focused($typing)
+                    .onSubmit { if !empty { send() } }
+                    .padding(.vertical, 6)
+                if busy, let stop { StopButton(action: stop) } else { SendButton(empty: empty, action: send) }
+            }
         }
         .background(WindowProbe(name: "input")) // floating Bloub watches you type here
         .onChange(of: text) { FloatingBloub.lastTyped = .now }
-        .padding(.leading, 18)
+        .padding(.leading, files == nil ? 18 : 8)
         .padding(.trailing, 8)
         .padding(.vertical, 8)
         .haloGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), cornerRadius: 22, glow: typing)
         .animation(.spring(duration: 0.3), value: typing)
+        .animation(.spring(duration: 0.3), value: files?.attachments.map(\.id))
         .frame(maxWidth: 720)
         .padding(.horizontal, 28)
         .padding(.top, 8)
         .onAppear { typing = true }
     }
+}
+
+/// What the typing row and the home box need for attaching: the files waiting, where their copies are, why one was
+/// refused, and what + and × do.
+struct TypingFiles {
+    let attachments: [Attachment]
+    let folder: URL
+    let refused: String?
+    let attach: () -> Void
+    let remove: (Attachment) -> Void
 }
 
 /// The send arrow: a solid raised button sitting on the glass, bright when there is something to send.

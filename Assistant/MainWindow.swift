@@ -461,14 +461,52 @@ struct ProfileRow: View {
 struct ChatView: View {
     @Bindable var store: ChatStore
     @State private var text = ""
+    @State private var pending: [Attachment] = [] // files waiting to go with your next question
+    @State private var refused: String?          // why the last file couldn't be attached
+    @State private var dropping = false
     private let settings = SettingsStore.shared
 
     var body: some View {
-        if store.selectedChat?.messages.isEmpty ?? true { // a new chat: the home screen, typing box in the middle
-            ChatHome(store: store, text: $text, send: send)
-        } else {
-            conversation
+        Group {
+            if store.selectedChat?.messages.isEmpty ?? true { // a new chat: the home screen, typing box in the middle
+                ChatHome(store: store, text: $text, send: send, files: files)
+            } else {
+                conversation
+            }
         }
+        .acceptsAttachments(dropping: $dropping, urls: addFiles, image: addImage)
+        .background(PasteCatcher(image: addImage))
+        #if DEBUG
+        .onAppear { if !Self.debugFiles.isEmpty { addFiles(Self.debugFiles); Self.debugFiles = [] } }
+        #endif
+    }
+
+    #if DEBUG
+    static var debugFiles: [URL] = [] // the -attachDemo self-test puts files in the typing row
+    #endif
+
+    /// The + and the files waiting to go, for the typing row and the home box.
+    private var files: TypingFiles {
+        TypingFiles(attachments: pending, folder: store.attachmentsFolder, refused: refused,
+                    attach: { addFiles(AttachButton.choose()) },
+                    remove: { file in
+                        store.discard(file)
+                        withAnimation(.spring(duration: 0.3)) { pending.removeAll { $0.id == file.id } }
+                        refused = nil
+                    })
+    }
+
+    private func addFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let result = store.prepare(urls, adding: pending, in: store.selected)
+        withAnimation(.spring(duration: 0.3)) { pending = result.attachments }
+        refused = result.refused
+    }
+
+    private func addImage(_ image: NSImage) {
+        let result = store.prepare(image, adding: pending, in: store.selected)
+        withAnimation(.spring(duration: 0.3)) { pending = result.attachments }
+        refused = result.refused
     }
 
     private var conversation: some View {
@@ -485,7 +523,10 @@ struct ChatView: View {
                                 MessageRow(message: message, fresh: message.id == store.freshAnswer, home: message.id == home,
                                            latest: (last || lastQuestion) && !busy,
                                            regenerate: last && message.role == .assistant && !busy ? { store.regenerate(chat.id) } : nil,
-                                           edit: lastQuestion && !busy ? { if let question = store.takeBack(chat.id) { text = question } } : nil)
+                                           edit: lastQuestion && !busy ? {
+                                               if let back = store.takeBack(chat.id) { text = back.question; pending = back.attachments }
+                                           } : nil,
+                                           folder: store.attachmentsFolder)
                                     .id(message.id)
                                     .transition(.modifier(active: Settle(progress: 0, anchor: .bottom, rise: 16),
                                                           identity: Settle(progress: 1, anchor: .bottom, rise: 16)))
@@ -514,7 +555,7 @@ struct ChatView: View {
     private var input: some View {
         VStack(spacing: 0) {
             TypingRow(text: $text, prompt: "Ask Bloub", busy: store.isBusy(store.selected), send: send,
-                      stop: { if let id = store.selected { store.stop(id) } })
+                      stop: { if let id = store.selected { store.stop(id) } }, files: files)
             HStack(spacing: 12) { // under the typing row, like Code mode: model, effort, how full the memory is
                 Spacer()
                 ChipMenu(title: settings.model.name, options: AIModel.allCases.map { ($0, $0.name) }) { settings.model = $0 }
@@ -532,12 +573,15 @@ struct ChatView: View {
 
     private func send() {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty, !store.isBusy(store.selected) else { return } // one question at a time
+        guard !question.isEmpty || !pending.isEmpty, !store.isBusy(store.selected) else { return } // one question at a time
         let id = store.selected ?? store.newChat()
+        let attachments = pending
         withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
             store.selected = id
-            store.ask(question, in: id)
+            store.ask(question.isEmpty ? "Have a look at this." : question, in: id, attachments: attachments)
             text = ""
+            pending = []
+            refused = nil
         }
     }
 }
@@ -554,6 +598,7 @@ struct MessageRow: View {
     var latest = false // your last question or Bloub's last answer: its buttons always show, older ones when pointed at
     var regenerate: (() -> Void)? = nil // only on the last answer, when Bloub isn't busy
     var edit: (() -> Void)? = nil       // only on your last question, when Bloub isn't busy
+    var folder: URL? = nil              // where attached files are kept, to show them above your question
     @State private var hovering = false
     /// Room left of Bloub's answers, where he sits.
     static let gutter: CGFloat = 44
@@ -562,6 +607,13 @@ struct MessageRow: View {
         switch message.role {
         case .user:
             VStack(alignment: .trailing, spacing: 4) {
+                if let attachments = message.attachments, !attachments.isEmpty, let folder { // your files, above your question
+                    HStack(alignment: .bottom, spacing: 8) {
+                        Spacer(minLength: 80)
+                        ForEach(attachments) { AttachmentChip(attachment: $0, folder: folder, big: true) }
+                    }
+                    .padding(.bottom, 4)
+                }
                 HStack {
                     Spacer(minLength: 80)
                     Text(message.text)

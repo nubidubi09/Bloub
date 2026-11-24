@@ -14,6 +14,7 @@ nonisolated struct Message: Codable, Identifiable, Equatable, Sendable {
     var cost: Double?       // dollars
     var screenshots: Int?   // how many pictures of your screen came with this question (not kept: Bloub just saw them)
     var stopped: Bool?      // you pressed Stop while Bloub wrote this answer: it ends where he was
+    var attachments: [Attachment]? // files you attached to this question; sent again with every later question
 }
 
 /// A chat: its messages, newest last. Its title is your own name for it, or else the first question.
@@ -96,6 +97,8 @@ private nonisolated struct Saved: Codable {
     var appFocused = false              // the app window is in front; answers that arrive otherwise count as unread
     private(set) var freshAnswer: UUID? // the answer that just arrived, so only it appears letter by letter
     private let file: URL
+    /// Where attached files are kept, next to the chats file.
+    var attachmentsFolder: URL { file.deletingLastPathComponent().appending(path: "Attachments") }
     /// How an answer is fetched; tests pass a fake one.
     typealias Asker = (_ model: AIModel, _ system: String, _ turns: [Claude.Turn], _ key: String) -> AsyncThrowingStream<Claude.Event, Error>
     private let asker: Asker
@@ -144,8 +147,9 @@ private nonisolated struct Saved: Codable {
 
     /// Adds your question and asks Claude, with the whole chat so far. Bloub thinks until the first words arrive;
     /// then the answer streams in. An answer you are not looking at counts as unread.
-    func ask(_ question: String, in id: UUID, fromNotch: Bool = false, images: [Data] = []) {
-        append(Message(role: .user, text: question, screenshots: images.isEmpty ? nil : images.count), to: id)
+    func ask(_ question: String, in id: UUID, fromNotch: Bool = false, images: [Data] = [], attachments: [Attachment] = []) {
+        append(Message(role: .user, text: question, screenshots: images.isEmpty ? nil : images.count,
+                       attachments: attachments.isEmpty ? nil : attachments), to: id)
         answer(id, question: question, fromNotch: fromNotch, images: images)
     }
 
@@ -167,24 +171,72 @@ private nonisolated struct Saved: Codable {
     }
 
     /// Takes back your last question and Bloub's answer to it, so you can change the question and ask again.
-    /// Returns the question, for the typing box.
-    func takeBack(_ id: UUID) -> String? {
+    /// Returns the question and its files, for the typing box.
+    func takeBack(_ id: UUID) -> (question: String, attachments: [Attachment])? {
         guard !thinking.contains(id), answering[id] == nil, let chat = chat(id),
               let last = chat.messages.lastIndex(where: { $0.role == .user }) else { return nil }
-        let question = chat.messages[last].text
+        let question = chat.messages[last]
         update(id) { $0.messages.removeSubrange(last...) }
-        return question
+        return (question.text, question.attachments ?? [])
+    }
+
+    /// How much the files already in this chat weigh: they all go with every question.
+    func attachedBytes(_ id: UUID?) -> Int {
+        (chat(id)?.messages ?? []).flatMap { $0.attachments ?? [] }.reduce(0) { $0 + $1.bytes }
+    }
+
+    /// Copies the files you chose or dropped next to `pending`; says why when one can't be attached.
+    func prepare(_ urls: [URL], adding pending: [Attachment], in id: UUID?) -> (attachments: [Attachment], refused: String?) {
+        prepare(pending: pending, in: id, urls.map { url in { try Attachment.make(from: url, into: self.attachmentsFolder) } })
+    }
+
+    /// The same for a pasted or dropped picture.
+    func prepare(_ image: NSImage, adding pending: [Attachment], in id: UUID?) -> (attachments: [Attachment], refused: String?) {
+        prepare(pending: pending, in: id, [{ try Attachment.make(image: image, name: "Pasted image.jpg", into: self.attachmentsFolder) }])
+    }
+
+    private func prepare(pending: [Attachment], in id: UUID?, _ makers: [() throws -> Attachment]) -> (attachments: [Attachment], refused: String?) {
+        var all = pending, refused: String?
+        var total = attachedBytes(id) + pending.reduce(0) { $0 + $1.bytes }
+        for make in makers {
+            do {
+                let file = try make()
+                if total + file.bytes > Attachment.maxTotal {
+                    discard(file)
+                    refused = Attachment.Refusal.tooBig(file.name).message
+                } else {
+                    total += file.bytes
+                    all.append(file)
+                }
+            } catch {
+                refused = (error as? Attachment.Refusal)?.message ?? "That file couldn't be attached."
+            }
+        }
+        return (all, refused)
+    }
+
+    /// Deletes a file's copy: taken off before sending, or its chat was deleted.
+    func discard(_ attachment: Attachment) {
+        try? FileManager.default.removeItem(at: attachmentsFolder.appending(path: attachment.file))
     }
 
     /// Gets Bloub's answer to the chat as it is now, the last message being your question.
     private func answer(_ id: UUID, question: String, fromNotch: Bool = false, images: [Data] = []) {
         thinking.insert(id)
         let settings = SettingsStore.shared
+        let folder = attachmentsFolder
         var turns = (chat(id)?.messages ?? []).filter { $0.notice != true }.map { message in
-            Claude.Turn(role: message.role.rawValue, content: message.screenshots == nil ? message.text
-                        : "[My screenshots for this message are no longer attached.] " + message.text)
+            var text = message.screenshots == nil ? message.text : "[My screenshots for this message are no longer attached.] " + message.text
+            var files: [Claude.FileBlock] = []
+            for attachment in message.attachments ?? [] { // every file of the chat goes with every question (Ben, 24 Nov)
+                if let block = attachment.block(in: folder) { files.append(block) }
+                else { text = "[\(attachment.name) was attached here, but its copy is gone.] " + text }
+            }
+            return Claude.Turn(role: message.role.rawValue, content: text, files: files)
         }
-        if !images.isEmpty { turns[turns.count - 1] = Claude.Turn(role: "user", content: question, images: images) } // only now
+        if !images.isEmpty { // only now; his files stay
+            turns[turns.count - 1] = Claude.Turn(role: "user", content: question, images: images, files: turns[turns.count - 1].files)
+        }
         let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch)
         func start(_ memory: String) { // then he learns from the answer, quietly, after it arrived
             if stopping.remove(id) != nil { thinking.remove(id); return } // stopped while his memory was being read
@@ -285,6 +337,7 @@ private nonisolated struct Saved: Codable {
 
     func delete(_ id: UUID) {
         answering[id]?.cancel()
+        for attachment in (chat(id)?.messages ?? []).flatMap({ $0.attachments ?? [] }) { discard(attachment) }
         chats.removeAll { $0.id == id }
         thinking.remove(id)
         if selected == id { selected = nil }

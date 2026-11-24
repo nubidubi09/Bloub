@@ -32,7 +32,38 @@ nonisolated enum Claude {
     struct Turn: Encodable {
         let role: String
         let content: String
-        var images: [Data] = [] // JPEG screenshots sent with this turn
+        var images: [Data] = []     // JPEG screenshots sent with this turn
+        var files: [FileBlock] = [] // files you attached (P3): images, PDFs, text
+    }
+
+    /// One attached file as Claude reads it (shapes from Claude's docs, read 24 Nov): an image block, or a document
+    /// block with a base64 PDF or plain text, titled with the file's name.
+    struct FileBlock: Encodable, Equatable {
+        let kind: Attachment.Kind
+        let name: String
+        let data: Data
+
+        var json: [String: Any] {
+            switch kind {
+            case .image:
+                ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": data.base64EncodedString()]]
+            case .pdf:
+                ["type": "document", "title": name,
+                 "source": ["type": "base64", "media_type": "application/pdf", "data": data.base64EncodedString()]]
+            case .text:
+                ["type": "document", "title": name,
+                 "source": ["type": "text", "media_type": "text/plain", "data": String(decoding: data, as: UTF8.self)]]
+            }
+        }
+    }
+
+    /// One turn as the request carries it: files and pictures first, then the words (Claude's docs: files before text).
+    static func message(_ turn: Turn) -> [String: Any] {
+        guard !turn.images.isEmpty || !turn.files.isEmpty else { return ["role": turn.role, "content": turn.content] }
+        let pictures: [[String: Any]] = turn.images.map {
+            ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": $0.base64EncodedString()]]
+        }
+        return ["role": turn.role, "content": turn.files.map(\.json) + pictures + [["type": "text", "text": turn.content]]]
     }
 
     static func stream(model: AIModel, system: String, turns: [Turn], key: String) -> AsyncThrowingStream<Event, Error> {
@@ -49,13 +80,7 @@ nonisolated enum Claude {
                         "model": model.rawValue,
                         "max_tokens": 16000,
                         "system": system,
-                        "messages": turns.map { turn -> [String: Any] in
-                            guard !turn.images.isEmpty else { return ["role": turn.role, "content": turn.content] }
-                            let pictures: [[String: Any]] = turn.images.map {
-                                ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": $0.base64EncodedString()]]
-                            }
-                            return ["role": turn.role, "content": pictures + [["type": "text", "text": turn.content]]]
-                        },
+                        "messages": turns.map(message),
                         "stream": true,
                     ]
                     if model == .opus { body["output_config"] = ["effort": "medium"] } // Opus 5.5's default, said out loud

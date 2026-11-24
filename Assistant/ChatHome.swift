@@ -7,6 +7,7 @@ struct ChatHome: View {
     let store: ChatStore
     @Binding var text: String
     let send: () -> Void
+    var files: TypingFiles? = nil
     private let settings = SettingsStore.shared
 
     var body: some View {
@@ -24,7 +25,7 @@ struct ChatHome: View {
                 Color.clear.frame(width: 50, height: 1) // keeps the greeting centred
             }
             .padding(.bottom, 26)
-            TypingBox(text: $text, busy: store.isThinking(store.selected), send: send)
+            TypingBox(text: $text, busy: store.isBusy(store.selected), send: send, files: files)
             HStack(spacing: 12) {
                 ChipMenu(title: settings.model.name, options: AIModel.allCases.map { ($0, $0.name) }) { settings.model = $0 }
                 Text(settings.model == .sonnet ? "High" : "Medium").foregroundStyle(.secondary) // the effort each model answers with
@@ -66,11 +67,15 @@ struct TypingBox: View {
     @Binding var text: String
     var busy = false
     let send: () -> Void
+    var files: TypingFiles? = nil
     @FocusState private var typing: Bool
 
     var body: some View {
-        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy
+        let empty = (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (files?.attachments.isEmpty ?? true)) || busy
         VStack(alignment: .leading, spacing: 10) {
+            if let files, !files.attachments.isEmpty || files.refused != nil {
+                AttachTray(attachments: files.attachments, folder: files.folder, refused: files.refused, remove: files.remove)
+            }
             TextField("Ask Bloub anything", text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 17))
@@ -78,6 +83,7 @@ struct TypingBox: View {
                 .focused($typing)
                 .onSubmit { if !empty { send() } }
             HStack {
+                if let files { AttachButton(action: files.attach) }
                 Spacer()
                 SendButton(empty: empty, action: send)
             }

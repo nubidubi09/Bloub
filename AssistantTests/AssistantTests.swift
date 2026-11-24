@@ -350,7 +350,7 @@ struct BloubMathTests {
         await finished(s, id)
         s.ask("Second", in: id)
         await finished(s, id)
-        #expect(s.takeBack(id) == "Second")
+        #expect(s.takeBack(id)?.question == "Second")
         #expect(s.chat(id)?.messages.map(\.text) == ["First", "An answer"])
     }
 }
@@ -748,5 +748,84 @@ struct CuriosityTests {
         #expect(helper.sent.count == 1)                                                    // only the learning step
         #expect((helper.sent.first?["system"] as? String) == Brain.learnPrompt)
         #expect(brain.pages.isEmpty)                                                       // nothing lasting: nothing saved
+    }
+}
+
+import PDFKit
+
+@MainActor struct AttachmentTests {
+    private func folder() -> URL { URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "attach-\(UUID().uuidString)") }
+    private func write(_ name: String, _ data: Data) -> URL {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "\(UUID().uuidString)-\(name)")
+        try? data.write(to: url)
+        return url
+    }
+
+    @Test func textIsAttachedAZipIsRefusedWithTheReason() throws {
+        let dest = folder()
+        let note = try Attachment.make(from: write("notes.md", Data("# Plan\nBuy keys".utf8)), into: dest)
+        #expect(note.kind == .text && note.name.hasSuffix("notes.md"))
+        #expect(throws: Attachment.Refusal.self) {
+            try Attachment.make(from: write("backup.zip", Data([0x50, 0x4b, 0x03, 0x04, 0, 0, 0xff])), into: dest)
+        }
+    }
+
+    @Test func bigPicturesAreMadeSmallerToWhatClaudeReads() throws {
+        let dest = folder()
+        let image = NSImage(size: NSSize(width: 4000, height: 3000), flipped: false) { rect in
+            NSColor.systemTeal.setFill(); rect.fill(); return true
+        }
+        let file = try Attachment.make(image: image, name: "photo.png", into: dest)
+        let saved = try #require(NSBitmapImageRep(data: try Data(contentsOf: dest.appending(path: file.file))))
+        #expect(file.kind == .image)
+        #expect(max(saved.pixelsWide, saved.pixelsHigh) == 2576) // Claude reads at most 2,576 px on the long side
+    }
+
+    @Test func pdfsKnowTheirPages() throws {
+        let document = PDFDocument()
+        for i in 0..<3 {
+            let page = NSImage(size: NSSize(width: 200, height: 280), flipped: false) { r in NSColor.white.setFill(); r.fill(); return true }
+            document.insert(try #require(PDFPage(image: page)), at: i)
+        }
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "\(UUID().uuidString)-contract.pdf")
+        #expect(document.write(to: url))
+        let file = try Attachment.make(from: url, into: folder())
+        #expect(file.kind == .pdf && file.pages == 3)
+        #expect(file.detail.hasPrefix("PDF · 3 pages"))
+    }
+
+    @Test func filesGoFirstAsClaudesBlocks() throws {
+        let turn = Claude.Turn(role: "user", content: "What's in these?", files: [
+            Claude.FileBlock(kind: .pdf, name: "a.pdf", data: Data("%PDF".utf8)),
+            Claude.FileBlock(kind: .text, name: "b.md", data: Data("hello".utf8)),
+        ])
+        let content = try #require(Claude.message(turn)["content"] as? [[String: Any]])
+        #expect(content.map { $0["type"] as? String } == ["document", "document", "text"])
+        let pdf = try #require(content[0]["source"] as? [String: Any])
+        #expect(pdf["type"] as? String == "base64" && pdf["media_type"] as? String == "application/pdf")
+        let text = try #require(content[1]["source"] as? [String: Any])
+        #expect(text["type"] as? String == "text" && text["data"] as? String == "hello" && content[1]["title"] as? String == "b.md")
+        #expect(Claude.message(Claude.Turn(role: "user", content: "Hi"))["content"] as? String == "Hi") // no files: plain text
+    }
+
+    @Test func filesStayWithTheChatAndGoWhenItIsDeleted() async throws {
+        var asked: [[Claude.Turn]] = []
+        let s = ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "a-\(UUID().uuidString)/chats.json")) { _, _, turns, _ in
+            asked.append(turns)
+            return AsyncThrowingStream { go in go.yield(.text("Seen.")); go.yield(.usage(input: 10, output: 5)); go.finish() }
+        }
+        let prepared = s.prepare([write("plan.txt", Data("Step one".utf8))], adding: [], in: nil)
+        #expect(prepared.refused == nil && prepared.attachments.count == 1)
+        let id = s.newChat()
+        s.ask("Read this", in: id, attachments: prepared.attachments)
+        await finished(s, id)
+        s.ask("And again?", in: id)
+        await finished(s, id)
+        #expect(asked.count == 2)
+        #expect(asked[1].first?.files.count == 1) // the file went again with the later question (Ben, 24 Nov)
+        let copy = s.attachmentsFolder.appending(path: prepared.attachments[0].file)
+        #expect(FileManager.default.fileExists(atPath: copy.path))
+        s.delete(id)
+        #expect(!FileManager.default.fileExists(atPath: copy.path)) // deleting the chat deletes its files
     }
 }
