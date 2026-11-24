@@ -14,9 +14,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     init(store: ChatStore) {
         self.store = store
-        let defaults = isTestRun
-            ? UserDefaults(suiteName: "com.notchassistant.sidebar-test.\(UUID().uuidString)")!
-            : .standard
+        // Test runs share one throwaway file, emptied at each start (a new name per run left a file behind every time).
+        let defaults = isTestRun ? UserDefaults(suiteName: "com.notchassistant.sidebar-test")! : .standard
+        if isTestRun { defaults.removePersistentDomain(forName: "com.notchassistant.sidebar-test") }
         sidebarPreferences = SidebarPreferences(defaults: defaults)
     }
 
@@ -161,6 +161,44 @@ final class MainWindow: NSObject, NSWindowDelegate {
         show()
     }
 
+    /// Crash self-test (Ben, 24 Nov: moving the sidebar crashed): flips the side four times the way the Side switch
+    /// does, with its spring, then quits. A crash ends the run with an error instead of exit 0.
+    func demoFlipSidebar() {
+        if CommandLine.arguments.contains("-onChat") { show() } else { demoSidebarSettings() }
+        for (i, side) in [SidebarPosition.right, .left, .right, .left].enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1 + Double(i) * 0.9) { [sidebarPreferences] in
+                withAnimation(.spring(duration: 0.4, bounce: 0.25)) { sidebarPreferences.position = side }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.5) { NSApp.terminate(nil) }
+    }
+
+    /// Crash self-test: drags the sidebar's edge wider and narrower in small steps, on the left and then on the right.
+    func demoDragSidebar() {
+        show()
+        func split(_ view: NSView?) -> NSSplitView? {
+            guard let view else { return nil }
+            if let found = view as? NSSplitView { return found }
+            return view.subviews.lazy.compactMap { split($0) }.first
+        }
+        var t = 1.0
+        let sides: [SidebarPosition] = CommandLine.arguments.contains("-leftOnly") ? [.left]
+            : CommandLine.arguments.contains("-rightOnly") ? [.right] : [.left, .right]
+        for side in sides {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { [sidebarPreferences] in sidebarPreferences.position = side }
+            t += 0.5
+            for x in Array(stride(from: 290.0, through: 400, by: 6)) + Array(stride(from: 400.0, through: 290, by: -6)) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in
+                    guard let view = split(self?.window?.contentView) else { return }
+                    let at = side == .left ? x : view.bounds.width - x // the divider sits on the sidebar's inner edge
+                    view.setPosition(at, ofDividerAt: 0)
+                }
+                t += 0.03
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + t + 1) { NSApp.terminate(nil) }
+    }
+
     /// Code self-test of the new-session screen: a folder chosen, nothing started.
     func demoNewSession() {
         code.openCode = true
@@ -199,7 +237,8 @@ final class MainWindow: NSObject, NSWindowDelegate {
     var lightsMiddle: CGFloat = 26
     var band: CGFloat = 52          // the title bar's height: everything above the content
     var layoutHeight: CGFloat = 0   // how tall the window's content actually laid out, for the self-test
-    var rowHeight: CGFloat { lightsMiddle * 2 } // centred on the traffic lights
+    /// Centred on the traffic lights in a window; in full screen there are none, so a compact row like Claude's.
+    var rowHeight: CGFloat { fullScreen ? 40 : lightsMiddle * 2 }
     var fullScreen = false
 }
 
@@ -256,10 +295,7 @@ struct MainView: View {
                 .overlay(alignment: .topTrailing) {
                     if sidebarPreferences.position == .right { rightModePicker }
                 }
-                .blur(radius: overlays.memory ? 12 : 0)
-                .allowsHitTesting(!overlays.memory)
             if overlays.settings == nil && !overlays.memory { FloatingBloub(place: place) } // over everything but the menus
-            if overlays.memory { MemoryWindowView(brain: .shared, overlays: overlays) }
             OverlayLayer(store: store, overlays: overlays)
         }
         .onChange(of: store.selected) { history.visit(store.selected) }
@@ -273,17 +309,17 @@ struct MainView: View {
         let exists = { (id: UUID) in store.chat(id) != nil }
         return HStack(spacing: 2) {
             Button { withAnimation(.spring(duration: 0.35)) { columns = columns == .detailOnly ? .all : .detailOnly } } label: {
-                Image(systemName: "sidebar.left")
+                InkIcon(sidebarPreferences.position == .right ? "sidebar-right" : "sidebar", size: 19)
             }
             .keyboardShortcut("s", modifiers: [.control, .command])
             .help(columns == .detailOnly ? "Show sidebar (⌃⌘S)" : "Hide sidebar (⌃⌘S)")
             .accessibilityLabel(columns == .detailOnly ? "Show sidebar" : "Hide sidebar")
-            Button { go(-1) } label: { Image(systemName: "chevron.left") }
+            Button { go(-1) } label: { InkIcon("chevron-left", size: 17) }
                 .keyboardShortcut("[", modifiers: .command)
                 .disabled(!history.can(-1, exists: exists))
                 .help("Back")
                 .accessibilityLabel("Back")
-            Button { go(1) } label: { Image(systemName: "chevron.right") }
+            Button { go(1) } label: { InkIcon("chevron-right", size: 17) }
                 .keyboardShortcut("]", modifiers: .command)
                 .disabled(!history.can(1, exists: exists))
                 .help("Forward")
@@ -299,6 +335,7 @@ struct MainView: View {
                : 120,
                height: place.rowHeight)
         .padding(.leading, leading)
+        .padding(.top, place.fullScreen ? Self.fullScreenTop : 0)
         .animation(.spring(duration: 0.35), value: place.fullScreen)
         .ignoresSafeArea()
     }
@@ -307,6 +344,7 @@ struct MainView: View {
         Binding(get: { mode }, set: { new in
             withAnimation(.spring(duration: 0.35)) {
                 overlays.settings = nil
+                overlays.memory = false
                 mode = new
             }
         })
@@ -319,17 +357,21 @@ struct MainView: View {
             .frame(width: max(170, (columns == .detailOnly ? Self.sidebarMin : sidebarWidth) - 12),
                    height: place.rowHeight, alignment: .trailing)
             .padding(.trailing, 12)
+            .padding(.top, place.fullScreen ? Self.fullScreenTop : 0)
             .ignoresSafeArea()
     }
 
     /// In full screen the toolbar hides and each column starts at the very top, so each one leaves room for the row
     /// itself. (Room added around the split view from outside is ignored by its columns.)
-    private var rowRoom: CGFloat { place.fullScreen ? place.rowHeight : 0 }
+    private var rowRoom: CGFloat { place.fullScreen ? place.rowHeight + Self.fullScreenTop : 0 }
+    /// In full screen nothing sits above the row, so it keeps a little room from the screen's top edge (Ben, 24 Nov).
+    static let fullScreenTop: CGFloat = 6
 
     private func go(_ by: Int) {
         guard let id = history.step(by, exists: { store.chat($0) != nil }) else { return }
         withAnimation(.spring(duration: 0.35)) {
             overlays.settings = nil
+            overlays.memory = false
             mode = .chat
             store.selected = id
         }
@@ -337,8 +379,10 @@ struct MainView: View {
 
     private var split: some View {
         NavigationSplitView(columnVisibility: $columns) {
-            Group { // Settings' pages take the place of your chats, like Claude
-                if overlays.settings != nil {
+            Group { // Settings' pages and Memory take the place of your chats, like Claude
+                if overlays.memory {
+                    MemorySidebar(brain: .shared, overlays: overlays)
+                } else if overlays.settings != nil {
                     SettingsSidebar(overlays: overlays)
                 } else if mode == .code { // Code has sessions, Chat has chats: never both
                     SessionSidebar(sessions: code, overlays: overlays, preferences: sidebarPreferences)
@@ -348,16 +392,23 @@ struct MainView: View {
             }
             .environment(\.layoutDirection, .leftToRight)
             .padding(.top, rowRoom)
+            .background { if place.fullScreen { SidebarFill() } } // the sidebar's grey behind the row too, not the blue backdrop
             .frame(minWidth: Self.sidebarMin) // the column's own minimum alone didn't stop dragging it narrower
             .navigationSplitViewColumnWidth(min: Self.sidebarMin, ideal: 300, max: 400)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
+            // Written after the layout pass, and only on a real change: written during it, the title row's new width
+            // started another pass while you dragged the sidebar's edge, until AppKit stopped the app (crash, 24 Nov).
+            .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+                DispatchQueue.main.async { if abs(sidebarWidth - width) >= 1 { sidebarWidth = width } }
+            }
             .toolbar(removing: .sidebarToggle) // ours is in the title row
         } detail: {
             ZStack {
                 Backdrop()
                 Group {
-                    if let page = overlays.settings {
-                        SettingsView(settings: .shared, chats: store, code: code,
+                    if overlays.memory {
+                        MemoryPageView(brain: .shared, overlays: overlays)
+                    } else if let page = overlays.settings {
+                        SettingsView(settings: .shared, chats: store,
                                      sidebarPreferences: sidebarPreferences, page: page, overlays: overlays)
                     } else {
                         switch mode {
@@ -366,11 +417,13 @@ struct MainView: View {
                         }
                     }
                 }
-                .padding(.top, mode == .code && overlays.settings == nil ? 0 : rowRoom)
+                .padding(.top, mode == .code && overlays.settings == nil && !overlays.memory ? 0 : rowRoom)
                 .environment(\.layoutDirection, .leftToRight)
             }
         }
         .environment(\.layoutDirection, sidebarPreferences.position == .right ? .rightToLeft : .leftToRight)
+        // A new split view for each side: mirroring a live one while it laid itself out crashed the app (24 Nov).
+        .id(sidebarPreferences.position)
         .onChange(of: store.selected) { if store.selected != nil { mode = .chat } }
     }
 }
@@ -388,8 +441,7 @@ struct ProfileRow: View {
                 Text(settings.name)
                     .lineLimit(1)
                 Spacer()
-                Image(systemName: "chevron.up")
-                    .font(.system(size: 13, weight: .semibold))
+                InkIcon("chevron-up", size: 14)
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 6)
@@ -485,7 +537,7 @@ struct MessageRow: View {
     }
 
     let message: Message
-    let fresh: Bool // the answer that just arrived appears letter by letter; older ones are simply there
+    let fresh: Bool // the answer that just arrived types itself out; older ones are simply there
     var home = false // floating Bloub sits beside this answer
     /// Room left of Bloub's answers, where he sits.
     static let gutter: CGFloat = 44
@@ -503,7 +555,7 @@ struct MessageRow: View {
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
         case .assistant where message.notice == true: // an error or a refusal: quieter, with what to do next
-            Label(message.text, systemImage: "exclamationmark.bubble")
+            Label(message.text, ink: "warning", size: 19)
                 .font(.system(size: 16))
                 .foregroundStyle(.secondary)
                 .background { if home { WindowProbe(name: "home") } }
@@ -511,7 +563,7 @@ struct MessageRow: View {
         case .assistant:
             VStack(alignment: .leading, spacing: 6) {
                 Group {
-                    if fresh { AnswerText(text: message.text) } else { Text(message.text) }
+                    if fresh { TypingText(text: message.text) } else { Text(message.text) }
                 }
                 .font(.system(size: 17))
                 .lineSpacing(3)
@@ -575,11 +627,11 @@ struct ModeIcons: View {
         HStack(spacing: 2) {
             ForEach(AppMode.allCases, id: \.self) { option in
                 Button { mode = option } label: {
-                    Image(systemName: option == .chat ? "bubble.left" : "chevron.left.forwardslash.chevron.right")
+                    InkIcon(option == .chat ? "chat" : "code", size: 18)
                         .frame(width: 32, height: 26)
                         .background {
                             if mode == option {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(bloubTint.opacity(0.25))
+                                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(0.12)) // grey like Claude's, not blue (Ben, 24 Nov)
                                     .matchedGeometryEffect(id: "tile", in: tile)
                             }
                         }

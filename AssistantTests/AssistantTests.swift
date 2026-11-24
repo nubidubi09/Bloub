@@ -500,22 +500,6 @@ struct TerminalTests {
         let reopened = SidebarPreferences(defaults: defaults)
         XCTAssertEqual(reopened.ordered(candidates, for: "controls"), ["settings", "new", "search"])
     }
-
-    func testManuallyReorderedSessionsStayInOrderAfterRestart() {
-        let file = tempFolder().appending(path: "sessions.json")
-        let sessions = CodeSessions(file: file)
-        let first = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()),
-                             mode: .ask, model: .sonnet, key: "k")
-        let second = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()),
-                              mode: .ask, model: .sonnet, key: "k")
-        sessions.adopt(first)
-        sessions.adopt(second)
-
-        sessions.reorder(second.id, to: 1)
-
-        let reopened = CodeSessions(file: file)
-        XCTAssertEqual(reopened.all.map(\.id), [first.id, second.id])
-    }
 }
 
 @MainActor struct SessionTests {

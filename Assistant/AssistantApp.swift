@@ -10,7 +10,7 @@ import os
 
 /// Tests and the debug launch switches never touch your key or ask for permissions.
 nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete"].contains($0) }
+    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar"].contains($0) }
 
 @main
 struct AssistantApp: App {
@@ -37,8 +37,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG
         let testing = isTestRun
         // Test runs never touch your real chats and never call Claude (that would cost money).
+        let answer = CommandLine.arguments.contains("-longAnswer") // long enough to catch it typing in a picture
+            ? String(repeating: "Bloub types this answer out a few letters at a time. ", count: 14) : "A test answer."
         let fake: ChatStore.Asker = { _, _, _, _ in
-            AsyncThrowingStream { $0.yield(.text("A test answer.")); $0.finish() }
+            AsyncThrowingStream { $0.yield(.text(answer)); $0.finish() }
         }
         return testing ? ChatStore(file: URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-chats.json"), asker: fake)
                        : ChatStore()
@@ -77,12 +79,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("-openApp") { mainWindow.show() } // lets a test open the app window
         if CommandLine.arguments.contains("-openSettings") { showSettings() } // lets a test open the settings
         if CommandLine.arguments.contains("-openSidebarSettings") { mainWindow.demoSidebarSettings() }
+        if CommandLine.arguments.contains("-flipSidebar") { mainWindow.demoFlipSidebar() }
+        if CommandLine.arguments.contains("-dragSidebar") { mainWindow.demoDragSidebar() }
         if CommandLine.arguments.contains("-layoutCodeNew") {
             mainWindow.demoNewSession()
             mainWindow.show()
             mainWindow.checkLayout(fullScreen: false, name: "codenew")
         }
         if CommandLine.arguments.contains("-light") { NSApp.appearance = NSAppearance(named: .aqua) } // self-test in light mode
+        if CommandLine.arguments.contains("-dark") { NSApp.appearance = NSAppearance(named: .darkAqua) } // and in dark mode
         if CommandLine.arguments.contains("-layoutMemory") {
             mainWindow.demoMemory()
             mainWindow.checkLayout(fullScreen: false, name: "memory")

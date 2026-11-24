@@ -60,15 +60,6 @@ import os
         save()
     }
 
-    func reorder(_ id: UUID, to destination: Int) {
-        guard let source = all.firstIndex(where: { $0.id == id }) else { return }
-        let destination = min(max(destination, 0), all.count - 1)
-        guard source != destination else { return }
-        let task = all.remove(at: source)
-        all.insert(task, at: destination)
-        save()
-    }
-
     private func watch(_ task: CodeTask) {
         task.brain = .shared
         task.didChange = { [weak self] in self?.save() }
@@ -99,21 +90,21 @@ struct SessionSidebar: View {
             ], for: SidebarOrderKey.codeControls), id: \.self) { control in
                 if control == SidebarItemID.codeNewSession {
                     Button { withAnimation(.spring(duration: 0.35)) { sessions.newSession() } } label: {
-                        Label("New session", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading)
+                        Label("New session", ink: "plus").frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(SolidButtonStyle())
                     .background(WindowProbe()) // lets the self-test check that the title row doesn't cover the top of the sidebar
                 } else if control == SidebarItemID.codeSearch {
                     SearchField(text: $query, prompt: "Search sessions")
                 } else if control == SidebarItemID.codeArtifacts {
-                    Button {} label: { Label("Artifacts", systemImage: "square.on.square") }.help("Coming later")
+                    Button {} label: { Label("Artifacts", ink: "copy") }.help("Coming later")
                         .buttonStyle(GlassMenuRow())
                 } else if control == SidebarItemID.codeScheduled {
-                    Button {} label: { Label("Scheduled", systemImage: "clock") }.help("Coming later")
+                    Button {} label: { Label("Scheduled", ink: "clock") }.help("Coming later")
                         .buttonStyle(GlassMenuRow())
                 } else {
                     Button { overlays.settings = .sidebar } label: {
-                        Label("Customize", systemImage: "slider.horizontal.3")
+                        Label("Customize", ink: "sliders")
                     }
                     .help("Customize sidebars")
                     .buttonStyle(GlassMenuRow())
@@ -202,19 +193,19 @@ private struct NewSession: View {
             ForEach(sessions.recentFolders, id: \.self) { folder in
                 Button { sessions.folder = folder } label: {
                     HStack {
-                        Label(folder.lastPathComponent, systemImage: "folder")
+                        Label(folder.lastPathComponent, ink: "folder")
                         Spacer()
-                        if sessions.folder == folder { Image(systemName: "checkmark") }
+                        if sessions.folder == folder { InkIcon("check", size: 15) }
                     }
                 }
             }
             if let folder = sessions.folder, !sessions.recentFolders.contains(folder) {
-                HStack { Label(folder.lastPathComponent, systemImage: "folder"); Spacer(); Image(systemName: "checkmark") }
+                HStack { Label(folder.lastPathComponent, ink: "folder"); Spacer(); InkIcon("check", size: 15) }
                     .font(.system(size: 15)).padding(.horizontal, 10).frame(height: 28)
             }
             if !sessions.recentFolders.isEmpty || sessions.folder != nil { Divider().padding(.vertical, 3) }
             Button { sessions.chooseFolder() } label: {
-                HStack { Text("Choose folder…"); Spacer(); Image(systemName: "chevron.down") }
+                HStack { Text("Choose folder…"); Spacer(); InkIcon("chevron-down", size: 13) }
             }
         }
         .buttonStyle(GlassMenuRow())
@@ -250,6 +241,7 @@ private struct SessionView: View {
     let task: CodeTask
     let sessions: CodeSessions
     @State private var text = ""
+    @State private var seen: Set<UUID>? // what was already there when the session opened: shown, not typed again
 
     var body: some View {
         VStack(spacing: 0) {
@@ -293,6 +285,8 @@ private struct SessionView: View {
                     pickModel: { task.model = $0 }, pickMode: { task.mode = $0 })
         }
         .frame(minWidth: 380)
+        .onAppear { seen = Set(task.entries.map(\.id)) }
+        .onChange(of: task.id) { seen = Set(task.entries.map(\.id)) }
     }
 
     @ViewBuilder private func row(_ entry: CodeTask.Entry) -> some View {
@@ -308,9 +302,12 @@ private struct SessionView: View {
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
         case .bloub(let said):
-            Text(said).font(.system(size: 17)).lineSpacing(3).textSelection(.enabled)
+            Group { // a new answer types itself out, like in Chat
+                if let seen, !seen.contains(entry.id) { TypingText(text: said) } else { Text(said) }
+            }
+            .font(.system(size: 17)).lineSpacing(3).textSelection(.enabled)
         case .notice(let said):
-            Label(said, systemImage: "exclamationmark.bubble").font(.system(size: 16)).foregroundStyle(.secondary)
+            Label(said, ink: "warning", size: 19).font(.system(size: 16)).foregroundStyle(.secondary)
         case .action(let action):
             ActionRow(action: action,
                       allow: { task.answer(entry.id, yes: true) },
@@ -361,8 +358,7 @@ struct SendButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "arrow.up")
-                .font(.system(size: 15, weight: .bold))
+            InkIcon("send", size: 17)
                 .foregroundStyle(empty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white))
                 .frame(width: 30, height: 30)
                 .background(Circle().fill(empty ? AnyShapeStyle(Color(nsColor: .controlColor)) : AnyShapeStyle(bloubAccent)))
@@ -388,7 +384,7 @@ private struct CodeBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Label(folder?.lastPathComponent ?? "No folder", systemImage: "folder").lineLimit(1).truncationMode(.middle)
+            Label(folder?.lastPathComponent ?? "No folder", ink: "folder", size: 16).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 8)
             Group {
                 ChipMenu(title: model.name, options: AIModel.allCases.map { ($0, $0.name) }, pick: pickModel)
@@ -419,7 +415,7 @@ struct ChipMenu<Value: Hashable>: View {
         Button { withAnimation(.spring(duration: 0.25)) { open.toggle() } } label: {
             HStack(spacing: 3) {
                 Text(title)
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+                InkIcon("chevrons-up-down", size: 12)
             }
             .contentShape(Rectangle())
         }
@@ -458,104 +454,170 @@ struct ChipMenu<Value: Hashable>: View {
 private struct EnvironmentPanel: View {
     let task: CodeTask
     @Binding var terminalOpen: Bool
-    @State private var contextOpen = false
+    @State private var detailsOpen = false
 
     var body: some View {
+        let used = task.lastRead
+        let made = Array(Set(task.changes.map(\.path))).sorted()
+        let counts = task.workspace.lines(task.changes)
         ScrollView {
-            VStack(alignment: .leading, spacing: 9) {
-                Text("Environment").font(.system(size: 15, weight: .semibold))
-                Label("This Mac", systemImage: "laptopcomputer")
-                Button { NSWorkspace.shared.activateFileViewerSelecting([task.workspace.root]) } label: {
-                    Label(task.workspace.root.lastPathComponent, systemImage: "folder").lineLimit(1).truncationMode(.middle)
+            VStack(alignment: .leading, spacing: 2) {
+                heading("Environment")
+                EnvRow(icon: "laptop", title: "This Mac")
+                EnvRow(icon: "folder", title: task.workspace.root.lastPathComponent, help: "Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([task.workspace.root])
                 }
-                .help("Show in Finder")
-                Button { terminalOpen.toggle() } label: {
-                    HStack { Label("Terminal", systemImage: "terminal"); Spacer(); Text(terminalOpen ? "open" : "closed").foregroundStyle(.secondary) }
+                EnvRow(icon: "terminal", title: "Terminal", value: terminalOpen ? "Open" : "Closed",
+                       help: terminalOpen ? "Close the terminal" : "Open the terminal") { terminalOpen.toggle() }
+                separator
+                heading("Context")
+                HStack {
+                    Text("\(Int((Double(used) / 10_000).rounded()))% used")
+                    Spacer()
+                    Text("\(used.formatted(.number.notation(.compactName))) / 1M").foregroundStyle(.secondary)
                 }
-                Divider()
-                Button { withAnimation(.spring(duration: 0.3)) { contextOpen.toggle() } } label: {
-                    HStack {
-                        Text("Context")
-                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-                            .rotationEffect(.degrees(contextOpen ? 90 : 0))
-                        Spacer()
-                        Text(String(format: "%.0f%%", Double(task.lastRead) / 10_000)).foregroundStyle(.secondary).monospacedDigit()
-                    }
+                .font(.system(size: 15))
+                .monospacedDigit()
+                .padding(.bottom, 6)
+                ContextBar(task: task).padding(.bottom, 6)
+                EnvRow(icon: "chevron-right", title: "Details", turn: detailsOpen ? 90 : 0) {
+                    withAnimation(.spring(duration: 0.3)) { detailsOpen.toggle() }
                 }
-                if contextOpen { ContextBreakdown(task: task) }
-                Divider()
-                HStack { Text("Connectors"); Spacer(); Text("later") }.foregroundStyle(.secondary)
-                HStack { Text("Skills and plugins"); Spacer(); Text("later") }.foregroundStyle(.secondary)
-                Divider()
-                Text("Outputs").font(.system(size: 15, weight: .semibold))
-                let made = Array(Set(task.changes.map(\.path))).sorted()
-                if made.isEmpty { Text("Nothing yet").foregroundStyle(.secondary) }
+                if detailsOpen { ContextBreakdown(task: task).padding(.vertical, 4) }
+                separator
+                EnvRow(title: "Connectors", value: "Later", quiet: true)
+                EnvRow(title: "Skills and plugins", value: "Later", quiet: true)
+                separator
+                heading("Outputs")
+                if made.isEmpty { EnvRow(title: "Nothing yet", quiet: true) }
                 ForEach(made, id: \.self) { path in
-                    Button { if let url = try? task.workspace.resolve(path) { NSWorkspace.shared.open(url) } } label: {
-                        Label(path, systemImage: "doc").lineLimit(1).truncationMode(.middle)
+                    EnvRow(icon: "file", title: path, help: "Open") {
+                        if let url = try? task.workspace.resolve(path) { NSWorkspace.shared.open(url) }
                     }
-                    .help("Open")
                 }
-                Divider()
-                Text("Changes").font(.system(size: 15, weight: .semibold))
-                let counts = task.workspace.lines(task.changes)
-                if counts.isEmpty { Text("None yet").foregroundStyle(.secondary) }
+                separator
+                heading("Changes")
+                if counts.isEmpty { EnvRow(title: "None yet", quiet: true) }
                 ForEach(counts, id: \.path) { file in
-                    HStack {
+                    HStack(spacing: 8) {
                         Text(file.path).lineLimit(1).truncationMode(.middle)
-                        Spacer()
+                        Spacer(minLength: 8)
                         Text("+\(file.added)").foregroundStyle(.green)
                         Text("−\(file.removed)").foregroundStyle(.red)
                     }
+                    .font(.system(size: 15))
                     .monospacedDigit()
+                    .frame(minHeight: 32)
                 }
                 if !counts.isEmpty {
-                    Button("Undo all") { task.undoAll() }.buttonStyle(SolidButtonStyle()).padding(.top, 2)
+                    Button("Undo all") { task.undoAll() }.buttonStyle(SolidButtonStyle()).padding(.top, 6)
                 }
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 14))
-            .padding(14)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
         }
-        .frame(width: 260)
+        .scrollIndicators(.never)
+        .frame(width: 290)
         .background(Color.primary.opacity(0.03))
         .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.08)).frame(width: 0.5) }
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.system(size: 15, weight: .semibold)).padding(.bottom, 6)
+    }
+
+    private var separator: some View { Divider().padding(.vertical, 14) }
+}
+
+/// One line of the environment panel: an icon, what it is, and a value on the right. Lines that do something
+/// light up under the pointer, like Claude's.
+private struct EnvRow: View {
+    var icon: String? = nil
+    let title: String
+    var value: String? = nil
+    var quiet = false
+    var turn: Double = 0 // degrees, for the Details chevron
+    var help: String? = nil
+    var action: (() -> Void)? = nil
+    @State private var hovering = false
+
+    var body: some View {
+        let line = HStack(spacing: 12) {
+            if let icon { InkIcon(icon, size: icon.hasPrefix("chevron") ? 12 : 17).rotationEffect(.degrees(turn)).foregroundStyle(.secondary) }
+            Text(title).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(quiet ? HierarchicalShapeStyle.secondary : .primary)
+            Spacer(minLength: 8)
+            if let value { Text(value).foregroundStyle(.secondary) }
+        }
+        .font(.system(size: 15))
+        .padding(.horizontal, 8)
+        .frame(minHeight: 32)
+        .contentShape(Rectangle())
+        if let action {
+            Button(action: action) {
+                line.background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(hovering ? 0.07 : 0)))
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .help(help ?? "")
+            .padding(.horizontal, -8) // the text lines up with the headings; the hover reaches a little past it
+        } else {
+            line.padding(.horizontal, -8)
+        }
+    }
+}
+
+private let contextColors: [Color] = [Color(red: 0.22, green: 0.54, blue: 0.87), Color(red: 0.5, green: 0.47, blue: 0.87),
+                                      Color(red: 0.11, green: 0.62, blue: 0.46), Color(red: 0.73, green: 0.46, blue: 0.09)]
+
+/// How full Bloub's memory for this session is, as one thin bar coloured by what fills it.
+private struct ContextBar: View {
+    let task: CodeTask
+
+    var body: some View {
+        let parts = task.contextParts
+        GeometryReader { geo in
+            HStack(spacing: 1) {
+                ForEach(parts.indices, id: \.self) { i in
+                    Rectangle().fill(contextColors[i % 4]).frame(width: max(1, geo.size.width * CGFloat(parts[i].tokens) / 1_000_000))
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(height: 5)
+        .background(Capsule().fill(.primary.opacity(0.08)))
+        .clipShape(Capsule())
+        .accessibilityElement()
+        .accessibilityLabel("Context used")
+        .accessibilityValue("\(Int((Double(task.lastRead) / 10_000).rounded())) percent")
     }
 }
 
 /// What fills Bloub's memory in this session, roughly (text counted at about 4 characters a token).
 private struct ContextBreakdown: View {
     let task: CodeTask
-    private static let colors: [Color] = [Color(red: 0.22, green: 0.54, blue: 0.87), Color(red: 0.5, green: 0.47, blue: 0.87),
-                                          Color(red: 0.11, green: 0.62, blue: 0.46), Color(red: 0.73, green: 0.46, blue: 0.09)]
 
     var body: some View {
         let parts = task.contextParts
-        VStack(alignment: .leading, spacing: 5) {
-            GeometryReader { geo in
-                HStack(spacing: 1) {
-                    ForEach(parts.indices, id: \.self) { i in
-                        Rectangle().fill(Self.colors[i % 4]).frame(width: max(1, geo.size.width * CGFloat(parts[i].tokens) / 1_000_000))
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
-            .frame(height: 5)
-            .background(Capsule().fill(.primary.opacity(0.08)))
-            .clipShape(Capsule())
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(parts.indices, id: \.self) { i in
-                HStack {
-                    RoundedRectangle(cornerRadius: 2).fill(Self.colors[i % 4]).frame(width: 8, height: 8)
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 2.5).fill(contextColors[i % 4]).frame(width: 10, height: 10)
                     Text(parts[i].name)
                     Spacer()
-                    Text(parts[i].tokens.formatted(.number.notation(.compactName))).monospacedDigit()
+                    Text(parts[i].tokens.formatted(.number.notation(.compactName))).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
-            HStack { Text("Free space"); Spacer(); Text((1_000_000 - parts.map(\.tokens).reduce(0, +)).formatted(.number.notation(.compactName))) }
-                .foregroundStyle(.secondary)
-            Text("Compact session: later").foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 2.5).fill(.primary.opacity(0.12)).frame(width: 10, height: 10)
+                Text("Free space")
+                Spacer()
+                Text((1_000_000 - parts.map(\.tokens).reduce(0, +)).formatted(.number.notation(.compactName)))
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+            Text("Compact session: later").foregroundStyle(.secondary).padding(.top, 2)
         }
-        .font(.system(size: 13))
+        .font(.system(size: 14))
     }
 }
 
@@ -568,9 +630,9 @@ private struct TerminalColumn: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Label("Terminal", systemImage: "terminal").font(.system(size: 15, weight: .semibold))
+                Label("Terminal", ink: "terminal").font(.system(size: 15, weight: .semibold))
                 Spacer()
-                Button { open = false } label: { Image(systemName: "xmark").frame(width: 24, height: 24).contentShape(Rectangle()) }
+                Button { open = false } label: { InkIcon("close", size: 14).frame(width: 24, height: 24).contentShape(Rectangle()) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("Close the terminal").accessibilityLabel("Close the terminal")
             }
             Text(terminal.folder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
@@ -623,7 +685,7 @@ private struct ActionRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).foregroundStyle(.secondary).frame(width: 18)
+            InkIcon(icon, size: 17).foregroundStyle(.secondary).frame(width: 18)
             Text(action.words).font(.system(size: 15, design: .monospaced)).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 8)
             switch action.state {
@@ -646,6 +708,6 @@ private struct ActionRow: View {
     }
 
     private var icon: String {
-        isCommand ? "terminal" : isDelete ? "trash" : action.words.hasPrefix("Write") ? "doc.badge.plus" : "pencil"
+        isCommand ? "terminal" : isDelete ? "trash" : action.words.hasPrefix("Write") ? "file-plus" : "edit"
     }
 }

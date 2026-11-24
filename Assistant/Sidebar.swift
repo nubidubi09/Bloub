@@ -24,14 +24,14 @@ struct Sidebar: View {
                                 store.selected = nil
                             }
                         } label: {
-                            Label("New chat", systemImage: "square.and.pencil")
+                            Label("New chat", ink: "chat-new")
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .keyboardShortcut("n")
                         Button {
                             overlays.ask(.newSection(moving: nil))
                         } label: {
-                            Image(systemName: "folder.badge.plus")
+                            InkIcon("folder-plus", size: 19)
                         }
                         .help("New section")
                         .accessibilityLabel("New section")
@@ -42,7 +42,7 @@ struct Sidebar: View {
             }
             List {
                 if !query.isEmpty {
-                    Section("Results") { rows(store.search(query), groupKey: nil) }
+                    Section("Results") { rows(store.search(query)) }
                 } else {
                     ForEach(orderedGroups) { group in groupContent(group) }
                 }
@@ -72,10 +72,10 @@ struct Sidebar: View {
     @ViewBuilder private func groupContent(_ group: SidebarChatGroup) -> some View {
         switch group {
         case .pinned:
-            Section("Pinned") { rows(store.pinned, groupKey: group.id) }
+            Section("Pinned") { rows(store.pinned) }
         case .section(let section):
             Section(isExpanded: Binding(get: { !section.folded }, set: { store.setFolded(section.id, !$0) })) {
-                rows(store.chats(in: section.id), groupKey: group.id)
+                rows(store.chats(in: section.id))
             } header: {
                 Text(section.name)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -84,23 +84,16 @@ struct Sidebar: View {
             }
         case .recent:
             Section {
-                rows(store.chats(in: nil), groupKey: group.id)
+                rows(store.chats(in: nil))
             } header: {
                 Text("Recent")
             }
         }
     }
 
-    private func rows(_ chats: [Chat], groupKey: String?) -> some View {
-        let orderedChats: [Chat]
-        if let groupKey {
-            let byID = Dictionary(uniqueKeysWithValues: chats.map { ($0.id.uuidString, $0) })
-            orderedChats = preferences.ordered(chats.map { $0.id.uuidString },
-                                               for: SidebarOrderKey.chatRows(groupKey)).compactMap { byID[$0] }
-        } else {
-            orderedChats = chats
-        }
-        return ForEach(orderedChats) { chat in
+    /// Chats keep the store's order: pinned first, then newest first (Ben, 24 Nov: no hand-ordered chats).
+    private func rows(_ chats: [Chat]) -> some View {
+        ForEach(chats) { chat in
             let selected = store.selected == chat.id
             let dots = overlays.hovered == .chat(chat.id) || overlays.menu?.target == .chat(chat.id)
             HStack(spacing: 4) {
@@ -162,8 +155,7 @@ struct MoreButton: View {
 
     var body: some View {
         Button { overlays.open(target, at: CGPoint(x: frame.minX, y: frame.maxY + 4)) } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .semibold))
+            InkIcon("more", size: 16)
                 .foregroundStyle(.secondary)
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
@@ -185,14 +177,14 @@ struct SearchField: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
+            InkIcon("search", size: 16)
                 .foregroundStyle(.secondary)
             TextField(prompt, text: $text)
                 .focused($focused)
                 .textFieldStyle(.plain)
             if !text.isEmpty {
                 Button { text = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
+                    InkIcon("error", size: 15)
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                         .foregroundStyle(.secondary)

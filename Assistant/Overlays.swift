@@ -10,8 +10,15 @@ import SwiftUI
     var menu: (target: Target, at: CGPoint)?
     var dialog: Ask?
     var text = ""                  // what is typed into a dialog
-    var settings: SettingsPage?    // Settings open in the window on this page; nil = the chats
-    var memory = false             // Memory covers the app content while the current chat keeps running
+    var settings: SettingsPage? {  // Settings open in the window on this page; nil = the chats
+        didSet { if settings != nil { memory = false } }
+    }
+    var memory = false {           // Memory open in the window, like Settings: its folders on the left, a page on the right
+        didSet { if memory { settings = nil } }
+    }
+    var memoryQuery = ""           // Memory's search
+    var memoryPage: String?        // the page Memory shows (its slug); nil = the first one
+    var memoryClosed: Set<String> = [] // folders folded shut in Memory
 
     /// A right-click at `point` (window points, top left): opens the menu if it was on a chat or section.
     func rightClick(at point: CGPoint) -> Bool {
@@ -122,7 +129,7 @@ struct GlassMenu: View {
             HStack {
                 Text("Move to section")
                 Spacer()
-                Image(systemName: "chevron.right").rotationEffect(.degrees(moving ? 90 : 0)).font(.system(size: 11, weight: .semibold))
+                InkIcon("chevron-right", size: 12).rotationEffect(.degrees(moving ? 90 : 0))
             }
         }
         if moving {
@@ -145,18 +152,18 @@ struct GlassMenu: View {
 
     @ViewBuilder private var profileItems: some View {
         Button { act { overlays.memory = true } } label: {
-            Label("Memory", systemImage: "brain.head.profile")
+            Label("Memory", ink: "memory")
         }
         Button { act { overlays.settings = .profile } } label: {
             HStack {
-                Label("Settings", systemImage: "gearshape")
+                Label("Settings", ink: "settings")
                 Spacer()
                 Text("⌘,").foregroundStyle(.secondary)
             }
         }
         Group { // not linked yet
-            Button {} label: { Label("Usage", systemImage: "chart.bar") }
-            Button {} label: { Label("Help", systemImage: "questionmark.circle") }
+            Button {} label: { Label("Usage", ink: "usage") }
+            Button {} label: { Label("Help", ink: "help") }
         }
         .disabled(true)
         Divider().padding(.vertical, 3)
@@ -165,9 +172,9 @@ struct GlassMenu: View {
             overlays.close()
         } label: {
             HStack {
-                Label("Get a Claude key", systemImage: "key")
+                Label("Get a Claude key", ink: "key")
                 Spacer()
-                Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
+                InkIcon("external", size: 14).foregroundStyle(.secondary)
             }
         }
     }

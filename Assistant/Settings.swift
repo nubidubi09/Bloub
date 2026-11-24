@@ -137,7 +137,6 @@ enum SidebarOrderKey {
     static let chatControls = "chat.controls"
     static let chatGroups = "chat.groups"
     static let codeControls = "code.controls"
-    static func chatRows(_ group: String) -> String { "chat.rows.\(group)" }
 }
 
 enum SidebarItemID {
@@ -294,12 +293,12 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
-        case .profile: "person.crop.circle"
-        case .ai: "sparkles"
-        case .usage: "chart.bar"
-        case .code: "chevron.left.forwardslash.chevron.right"
-        case .shortcut: "command"
-        case .sidebar: "sidebar.left"
+        case .profile: "user"
+        case .ai: "sparkle"
+        case .usage: "usage"
+        case .code: "code"
+        case .shortcut: "shortcut"
+        case .sidebar: "sidebar"
         }
     }
 }
@@ -311,13 +310,13 @@ struct SettingsSidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Button { withAnimation(.spring(duration: 0.35)) { overlays.settings = nil } } label: {
-                Label("Back to chats", systemImage: "chevron.left").foregroundStyle(.secondary)
+                Label("Back to chats", ink: "chevron-left", size: 15).foregroundStyle(.secondary)
             }
             .keyboardShortcut(.cancelAction)
             .padding(.bottom, 8)
             ForEach(SettingsPage.allCases) { page in
                 let selected = overlays.settings == page
-                Button { overlays.settings = page } label: { Label(page.rawValue, systemImage: page.icon) }
+                Button { overlays.settings = page } label: { Label(page.rawValue, ink: page.icon) }
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bloubTint.opacity(selected ? 0.22 : 0)))
                     .accessibilityAddTraits(selected ? .isSelected : [])
             }
@@ -334,7 +333,6 @@ struct SettingsSidebar: View {
 struct SettingsView: View {
     @Bindable var settings: SettingsStore
     let chats: ChatStore
-    let code: CodeSessions
     let sidebarPreferences: SidebarPreferences
     let page: SettingsPage
     var overlays = Overlays() // for the delete question; the window passes its own
@@ -417,7 +415,7 @@ struct SettingsView: View {
                     .font(.system(size: 15)).foregroundStyle(.secondary)
             }
         case .sidebar:
-            SidebarSettingsView(preferences: sidebarPreferences, chats: chats, code: code)
+            SidebarSettingsView(preferences: sidebarPreferences, chats: chats)
         }
     }
 
@@ -437,259 +435,137 @@ private enum SidebarCustomizationMode: String, CaseIterable, Identifiable {
 private struct SidebarOrderItem: Identifiable {
     let id: String
     let title: String
-    let icon: String
-    var detail: String? = nil
+    let icon: String // an ink icon
 }
 
-private struct ChatSidebarGroup: Identifiable {
-    enum Kind { case pinned, section(ChatSection), recent }
-    let kind: Kind
-
-    var id: String {
-        switch kind {
-        case .pinned: SidebarItemID.pinned
-        case .section(let section): SidebarItemID.section(section.id)
-        case .recent: SidebarItemID.recent
-        }
-    }
-
-    var title: String {
-        switch kind {
-        case .pinned: "Pinned"
-        case .section(let section): section.name
-        case .recent: "Recent"
-        }
-    }
-
-    var icon: String {
-        switch kind {
-        case .pinned: "pin"
-        case .section: "folder"
-        case .recent: "clock"
-        }
-    }
-}
-
+/// Settings → Sidebar: which side the sidebar sits on, and the order of its top controls and of Chat's groups.
+/// Chats themselves stay pinned first, then newest first (Ben, 24 Nov).
 struct SidebarSettingsView: View {
     @Bindable var preferences: SidebarPreferences
     let chats: ChatStore
-    let code: CodeSessions
     @State private var mode = SidebarCustomizationMode.chat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            positionPicker
-            Picker("Mode", selection: $mode) {
-                ForEach(SidebarCustomizationMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("Side").foregroundStyle(.secondary).frame(width: 76, alignment: .leading)
+                GlassPicker(selection: $preferences.position, options: [(.left, "Left"), (.right, "Right")])
             }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 240)
-            Text("Use the arrows or drag a row by its grip.")
-                .font(.system(size: 13))
+            HStack(spacing: 10) {
+                Text("Order for").foregroundStyle(.secondary).frame(width: 76, alignment: .leading)
+                GlassPicker(selection: $mode, options: SidebarCustomizationMode.allCases.map { ($0, $0.rawValue) })
+            }
+            Text("Drag a row to reorder it. Changes apply at once.")
+                .font(.system(size: 14))
                 .foregroundStyle(.secondary)
+                .padding(.bottom, 4)
             if mode == .chat {
-                chatOrder
+                order("Top of the sidebar", key: SidebarOrderKey.chatControls, items: [
+                    SidebarOrderItem(id: SidebarItemID.chatSearch, title: "Search chats", icon: "search"),
+                    SidebarOrderItem(id: SidebarItemID.chatNew, title: "New chat and New section", icon: "chat-new"),
+                ])
+                order("Groups", key: SidebarOrderKey.chatGroups, items: chatGroups)
+                Text("Chats inside a group stay newest first; pinned chats stay on top.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
             } else {
-                codeOrder
+                order("Top of the sidebar", key: SidebarOrderKey.codeControls, items: [
+                    SidebarOrderItem(id: SidebarItemID.codeNewSession, title: "New session", icon: "plus"),
+                    SidebarOrderItem(id: SidebarItemID.codeSearch, title: "Search sessions", icon: "search"),
+                    SidebarOrderItem(id: SidebarItemID.codeArtifacts, title: "Artifacts", icon: "copy"),
+                    SidebarOrderItem(id: SidebarItemID.codeScheduled, title: "Scheduled", icon: "clock"),
+                    SidebarOrderItem(id: SidebarItemID.codeCustomize, title: "Customize", icon: "sliders"),
+                ])
             }
-            Text("Changes save on this Mac.")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
         }
         .font(.system(size: 15))
     }
 
-    private var positionPicker: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Sidebar position").font(.system(size: 15, weight: .medium))
-            Picker("Sidebar position", selection: $preferences.position) {
-                Label("Left", systemImage: "sidebar.left").tag(SidebarPosition.left)
-                Label("Right", systemImage: "sidebar.right").tag(SidebarPosition.right)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            Text("Shared by Chat and Code")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-        }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.primary.opacity(0.045)))
-        .accessibilityElement(children: .contain)
+    /// Pinned, your sections, Recent: the same groups the Chat sidebar shows.
+    private var chatGroups: [SidebarOrderItem] {
+        [SidebarOrderItem(id: SidebarItemID.pinned, title: "Pinned", icon: "bookmark")]
+            + chats.sections.map { SidebarOrderItem(id: SidebarItemID.section($0.id), title: $0.name, icon: "folder") }
+            + [SidebarOrderItem(id: SidebarItemID.recent, title: "Recent", icon: "clock")]
     }
 
-    private var chatOrder: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            orderSection(
-                "Top controls",
-                items: ordered([
-                    SidebarOrderItem(id: SidebarItemID.chatSearch, title: "Search chats", icon: "magnifyingglass"),
-                    SidebarOrderItem(id: SidebarItemID.chatNew, title: "New chat / New section", icon: "plus")
-                ], key: SidebarOrderKey.chatControls),
-                key: SidebarOrderKey.chatControls
-            )
-            orderSection("Chat groups", items: orderedChatGroups.map {
-                SidebarOrderItem(id: $0.id, title: $0.title, icon: $0.icon)
-            }, key: SidebarOrderKey.chatGroups)
-            ForEach(orderedChatGroups) { group in
-                let items = orderedChatRows(in: group)
-                orderSection("\(group.title) chats", items: items,
-                             key: SidebarOrderKey.chatRows(group.id),
-                             emptyMessage: "No chats in this group yet.")
-            }
-        }
-    }
-
-    private var codeOrder: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            orderSection(
-                "Top controls",
-                items: ordered([
-                    SidebarOrderItem(id: SidebarItemID.codeNewSession, title: "New session", icon: "plus"),
-                    SidebarOrderItem(id: SidebarItemID.codeSearch, title: "Search sessions", icon: "magnifyingglass"),
-                    SidebarOrderItem(id: SidebarItemID.codeArtifacts, title: "Artifacts", icon: "square.on.square"),
-                    SidebarOrderItem(id: SidebarItemID.codeScheduled, title: "Scheduled", icon: "clock"),
-                    SidebarOrderItem(id: SidebarItemID.codeCustomize, title: "Customize", icon: "slider.horizontal.3")
-                ], key: SidebarOrderKey.codeControls),
-                key: SidebarOrderKey.codeControls
-            )
-            orderSection("Sessions", items: code.all.map {
-                SidebarOrderItem(id: $0.id.uuidString, title: $0.title, icon: "terminal")
-            }, move: { id, offset in
-                guard let source = code.all.firstIndex(where: { $0.id.uuidString == id }) else { return }
-                code.reorder(code.all[source].id, to: source + offset)
-            }, drop: { id, target, after in
-                let rows = code.all.map { $0.id.uuidString }
-                guard let source = rows.firstIndex(of: id), let targetIndex = rows.firstIndex(of: target), source != targetIndex else {
-                    return false
-                }
-                var destination = targetIndex + (after ? 1 : 0)
-                if source < destination { destination -= 1 }
-                code.reorder(code.all[source].id, to: destination)
-                return true
-            }, emptyMessage: "Sessions you create will appear here.")
-        }
-    }
-
-    private var orderedChatGroups: [ChatSidebarGroup] {
-        let groups = [ChatSidebarGroup(kind: .pinned)]
-            + chats.sections.map { ChatSidebarGroup(kind: .section($0)) }
-            + [ChatSidebarGroup(kind: .recent)]
-        let byID = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
-        return preferences.ordered(groups.map(\.id), for: SidebarOrderKey.chatGroups).compactMap { byID[$0] }
-    }
-
-    private func orderedChatRows(in group: ChatSidebarGroup) -> [SidebarOrderItem] {
-        let rows: [Chat]
-        switch group.kind {
-        case .pinned: rows = chats.pinned
-        case .section(let section): rows = chats.chats(in: section.id)
-        case .recent: rows = chats.chats(in: nil)
-        }
-        return ordered(rows.map { SidebarOrderItem(id: $0.id.uuidString, title: $0.title, icon: "bubble.left") },
-                       key: SidebarOrderKey.chatRows(group.id))
-    }
-
-    private func ordered(_ items: [SidebarOrderItem], key: String) -> [SidebarOrderItem] {
-        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
-        return preferences.ordered(items.map(\.id), for: key).compactMap { byID[$0] }
-    }
-
-    private func orderSection(
-        _ title: String,
-        items: [SidebarOrderItem],
-        key: String,
-        emptyMessage: String? = nil
-    ) -> some View {
+    private func order(_ title: String, key: String, items: [SidebarOrderItem]) -> some View {
         let ids = items.map(\.id)
-        return SidebarOrderSection(title: title, items: items, emptyMessage: emptyMessage) { id, offset in
-            preferences.move(id, in: key, by: offset, candidates: ids)
-        } drop: { id, target, after in
-            preferences.move(id, in: key, relativeTo: target, after: after, candidates: ids)
-        }
-    }
-
-    private func orderSection(
-        _ title: String,
-        items: [SidebarOrderItem],
-        move: @escaping (String, Int) -> Void,
-        drop: @escaping (String, String, Bool) -> Bool,
-        emptyMessage: String? = nil
-    ) -> some View {
-        SidebarOrderSection(title: title, items: items, emptyMessage: emptyMessage, move: move, drop: drop)
-    }
-}
-
-private struct SidebarOrderSection: View {
-    let title: String
-    let items: [SidebarOrderItem]
-    var emptyMessage: String? = nil
-    let move: (String, Int) -> Void
-    let drop: (String, String, Bool) -> Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.system(size: 14, weight: .medium))
-            if items.isEmpty {
-                if let emptyMessage {
-                    Text(emptyMessage).font(.system(size: 13)).foregroundStyle(.tertiary).padding(.vertical, 7)
-                }
-            } else {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    SidebarOrderRow(item: item, first: index == 0, last: index == items.count - 1,
-                                    move: move, drop: drop)
+        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        let ordered = preferences.ordered(ids, for: key).compactMap { byID[$0] }
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 6)
+            ForEach(Array(ordered.enumerated()), id: \.element.id) { index, item in
+                SidebarOrderRow(item: item, first: index == 0, last: index == ordered.count - 1) { offset in
+                    withAnimation(.spring(duration: 0.3)) { _ = preferences.move(item.id, in: key, by: offset, candidates: ids) }
+                } drop: { source, after in
+                    withAnimation(.spring(duration: 0.3)) {
+                        preferences.move(source, in: key, relativeTo: item.id, after: after, candidates: ids)
+                    }
                 }
             }
         }
     }
 }
 
+/// One row to reorder: drag it anywhere, or use the arrows, which show on hover or when the keyboard lands on them
+/// (like the "…" on chats).
 private struct SidebarOrderRow: View {
     let item: SidebarOrderItem
     let first: Bool
     let last: Bool
-    let move: (String, Int) -> Void
-    let drop: (String, String, Bool) -> Bool
+    let move: (Int) -> Void
+    let drop: (String, Bool) -> Bool
+    @State private var hovering = false
+    @FocusState private var focused: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Label(item.title, systemImage: item.icon)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let detail = item.detail {
-                Text(detail).font(.system(size: 12)).foregroundStyle(.tertiary)
+        HStack(spacing: 10) {
+            InkIcon(item.icon, size: 17)
+            Text(item.title).lineLimit(1)
+            Spacer(minLength: 8)
+            HStack(spacing: 2) {
+                arrow("chevron-up", "Move \(item.title) up", disabled: first) { move(-1) }
+                arrow("chevron-down", "Move \(item.title) down", disabled: last) { move(1) }
             }
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 26, height: 26)
-                .contentShape(Rectangle())
-                .draggable(item.id) {
-                    Label(item.title, systemImage: item.icon)
-                        .font(.system(size: 14))
-                        .padding(10)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
-                }
-                .help("Drag to reorder")
-            Button { move(item.id, -1) } label: { Image(systemName: "chevron.up") }
-                .disabled(first)
-                .help("Move \(item.title) up")
-                .accessibilityLabel("Move \(item.title) up")
-            Button { move(item.id, 1) } label: { Image(systemName: "chevron.down") }
-                .disabled(last)
-                .help("Move \(item.title) down")
-                .accessibilityLabel("Move \(item.title) down")
+            .opacity(hovering || focused ? 1 : 0)
+            InkIcon("menu", size: 15).foregroundStyle(.secondary)
         }
-        .buttonStyle(.plain)
-        .font(.system(size: 14))
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 12)
         .frame(minHeight: 38)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.primary.opacity(hovering ? 0.07 : 0.04)))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .draggable(item.id) {
+            Label(item.title, ink: item.icon, size: 16)
+                .font(.system(size: 14))
+                .padding(10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
         .dropDestination(for: String.self) { ids, location in
             guard let source = ids.first else { return false }
-            return drop(source, item.id, location.y > 20)
+            return drop(source, location.y > 19)
         }
+        .help("Drag to reorder")
+        .accessibilityElement(children: .combine)
+        .accessibilityActions {
+            if !first { Button("Move up") { move(-1) } }
+            if !last { Button("Move down") { move(1) } }
+        }
+    }
+
+    private func arrow(_ icon: String, _ label: String, disabled: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            InkIcon(icon, size: 13)
+                .frame(width: 26, height: 26)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(0.06)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(disabled ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.secondary)) // faint only when not enabled
+        .disabled(disabled)
+        .focused($focused)
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 
@@ -704,247 +580,5 @@ struct KeyCap: View {
             .padding(.horizontal, 10)
             .frame(height: 26)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(0.1)))
-    }
-}
-
-private struct MemoryFolder: Identifiable {
-    let name: String
-    let pages: [MemoryPage]
-    var id: String { name }
-}
-
-/// Memory fills the app's content area. The existing screen stays mounted and blurred underneath.
-struct MemoryWindowView: View {
-    let brain: Brain
-    @Bindable var overlays: Overlays
-    @State private var query = ""
-    @State private var selectedSlug: String?
-    @State private var collapsedFolders: Set<String> = []
-
-    private var visiblePages: [MemoryPage] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return brain.pages }
-        return brain.pages.filter {
-            "\($0.folder) \($0.title) \($0.summary) \($0.text)".localizedCaseInsensitiveContains(query)
-        }
-    }
-
-    private var folders: [MemoryFolder] {
-        Dictionary(grouping: visiblePages, by: \.folder)
-            .map { MemoryFolder(name: $0.key, pages: $0.value) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-
-    private var selectedPage: MemoryPage? {
-        if let selectedSlug, let page = visiblePages.first(where: { $0.slug == selectedSlug }) { return page }
-        return visiblePages.first
-    }
-
-    var body: some View {
-        ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .overlay(Color.black.opacity(0.12))
-                .ignoresSafeArea()
-            VStack(spacing: 0) {
-                header
-                HStack(spacing: 0) {
-                    sidebar
-                        .frame(width: 270)
-                        .background(SidebarFill())
-                    Rectangle().fill(.primary.opacity(0.08)).frame(width: 1)
-                    pageView
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color(nsColor: .windowBackgroundColor))
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .overlay(alignment: .topTrailing) {
-                Button { withAnimation(.spring(duration: 0.3)) { overlays.memory = false } } label: {
-                    Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
-                        .frame(width: 30, height: 30)
-                }
-                .buttonStyle(GlassMenuRow())
-                .keyboardShortcut(.cancelAction)
-                .help("Close Memory")
-                .accessibilityLabel("Close Memory")
-                .padding(.top, 14)
-                .padding(.trailing, 18)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(glassRim, lineWidth: 1))
-            .shadow(color: glassShadow.opacity(0.2), radius: 22, y: 12)
-            .padding(36)
-        }
-        .transition(.opacity.combined(with: .scale(scale: 0.985)))
-        .onExitCommand { withAnimation(.spring(duration: 0.3)) { overlays.memory = false } }
-        .environment(\.openURL, OpenURLAction { url in
-            guard url.scheme == "bloub-memory", let slug = url.pathComponents.last,
-                  let page = brain.page(slug) else { return .discarded }
-            query = ""
-            collapsedFolders.remove(page.folder)
-            selectedSlug = page.slug
-            return .handled
-        })
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "brain.head.profile")
-                .foregroundStyle(bloubTint)
-                .font(.system(size: 16, weight: .semibold))
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Memory").font(.system(size: 17, weight: .semibold))
-                Text("Saved on this Mac").font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, 18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 58)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .overlay(alignment: .bottom) { Rectangle().fill(.primary.opacity(0.08)).frame(height: 1) }
-    }
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Your brain")
-                .font(.system(size: 18, weight: .semibold))
-                .padding(.horizontal, 12)
-            SearchField(text: $query, prompt: "Search memory")
-                .padding(.horizontal, 12)
-                .background(WindowProbe(name: "memory-search"))
-            if folders.isEmpty {
-                ContentUnavailableView("No memories found", systemImage: "magnifyingglass",
-                                       description: Text(query.isEmpty ? "Bloub will save useful things he learns here." : "Try another search."))
-                    .font(.system(size: 14))
-                    .padding(.top, 18)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 3) {
-                        ForEach(folders) { folder in
-                            DisclosureGroup(isExpanded: expanded(folder.name)) {
-                                ForEach(folder.pages) { page in
-                                    pageRow(page)
-                                }
-                            } label: {
-                                Label(folder.name, systemImage: "folder")
-                                    .font(.system(size: 14, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                    .padding(.vertical, 4)
-                            }
-                            .tint(bloubTint)
-                            .padding(.horizontal, 8)
-                        }
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
-                }
-            }
-            Spacer(minLength: 0)
-            if !brain.pages.isEmpty {
-                Button("Forget everything", systemImage: "trash") { overlays.ask(.deleteMemory(nil)) }
-                    .buttonStyle(SolidButtonStyle(destructive: true))
-                    .padding(.horizontal, 12)
-            }
-        }
-        .padding(.vertical, 16)
-    }
-
-    private var pageView: some View {
-        Group {
-            if let page = selectedPage {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 15) {
-                        HStack(spacing: 8) {
-                            Label(page.folder, systemImage: "folder")
-                            Text("·").foregroundStyle(.tertiary)
-                            Text("Updated \(page.updated, style: .relative)")
-                            Spacer()
-                            Button { overlays.ask(.deleteMemory(page.slug)) } label: {
-                                Image(systemName: "trash").frame(width: 28, height: 28)
-                            }
-                            .buttonStyle(GlassMenuRow())
-                            .help("Delete this page")
-                            .accessibilityLabel("Delete \(page.title)")
-                        }
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        Text(page.title)
-                            .font(.system(size: 28, weight: .semibold))
-                            .tracking(-0.5)
-                        Text(page.summary)
-                            .font(.system(size: 15))
-                            .foregroundStyle(.secondary)
-                        Divider().padding(.vertical, 3)
-                        Text(linkedText(page.text))
-                            .font(.system(size: 15))
-                            .lineSpacing(6)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(32)
-                    .frame(maxWidth: 820, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else {
-                ContentUnavailableView("No memories yet", systemImage: "brain.head.profile",
-                                       description: Text("Tell Bloub about yourself in a chat and useful things will appear here."))
-                    .font(.system(size: 15))
-            }
-        }
-    }
-
-    private func pageRow(_ page: MemoryPage) -> some View {
-        let selected = selectedPage?.slug == page.slug
-        return Button { selectedSlug = page.slug } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(page.title).font(.system(size: 14, weight: .medium)).lineLimit(1)
-                Text(page.summary).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bloubTint.opacity(selected ? 0.2 : 0)))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.leading, 17)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func expanded(_ folder: String) -> Binding<Bool> {
-        Binding(
-            get: { !collapsedFolders.contains(folder) },
-            set: { isExpanded in
-                if isExpanded { collapsedFolders.remove(folder) }
-                else { collapsedFolders.insert(folder) }
-            }
-        )
-    }
-
-    private func linkedText(_ text: String) -> AttributedString {
-        var result = AttributedString()
-        var cursor = text.startIndex
-        while let open = text.range(of: "[[", range: cursor..<text.endIndex) {
-            result.append(AttributedString(String(text[cursor..<open.lowerBound])))
-            guard let close = text.range(of: "]]", range: open.upperBound..<text.endIndex) else {
-                result.append(AttributedString(String(text[open.lowerBound...])))
-                return result
-            }
-            let target = String(text[open.upperBound..<close.lowerBound])
-            if let page = brain.page(matching: target), let url = URL(string: "bloub-memory://page/\(page.slug)") {
-                var link = AttributedString(target)
-                link.link = url
-                link.foregroundColor = bloubTint
-                link.underlineStyle = .single
-                result.append(link)
-            } else {
-                result.append(AttributedString(String(text[open.lowerBound..<close.upperBound])))
-            }
-            cursor = close.upperBound
-        }
-        result.append(AttributedString(String(text[cursor...])))
-        return result
     }
 }

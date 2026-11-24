@@ -104,7 +104,7 @@ struct NotchView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 if let answer = model.answer {
-                    AnswerText(text: answer)
+                    TypingText(text: answer)
                         .padding(.horizontal, 16)
                 }
             }
@@ -218,40 +218,6 @@ struct Settle: ViewModifier {
             .offset(y: (1 - progress) * rise)
             .blur(radius: (1 - progress) * 10)
             .opacity(min(1, progress * 3)) // only the first third, so it never reads as a fade
-    }
-}
-
-/// The answer appears letter by letter, each one rising out of a blur. With Reduce Motion it is just there.
-struct AnswerText: View {
-    let text: String
-    @State private var progress = 0.0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Text(text)
-            .textRenderer(Materialize(progress: reduceMotion ? 1 : progress))
-            .onAppear { withAnimation(.easeOut(duration: 0.9).delay(0.2)) { progress = 1 } }
-    }
-}
-
-struct Materialize: TextRenderer, Animatable {
-    var progress: Double
-    var animatableData: Double {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
-        let glyphs = layout.flatMap { $0 }.flatMap { $0 }
-        let count = Double(max(glyphs.count, 1))
-        for (i, glyph) in glyphs.enumerated() {
-            let p = min(1, max(0, (progress - Double(i) / count * 0.7) / 0.3)) // each glyph takes 30% of the time
-            var g = ctx
-            g.opacity = min(1, p * 3)
-            g.translateBy(x: 0, y: (1 - p) * 6)
-            g.addFilter(.blur(radius: (1 - p) * 5))
-            g.draw(glyph)
-        }
     }
 }
 
