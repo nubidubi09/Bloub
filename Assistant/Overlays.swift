@@ -11,6 +11,7 @@ import SwiftUI
     var dialog: Ask?
     var text = ""                  // what is typed into a dialog
     var settings: SettingsPage?    // Settings open in the window on this page; nil = the chats
+    var memory = false             // Memory covers the app content while the current chat keeps running
 
     /// A right-click at `point` (window points, top left): opens the menu if it was on a chat or section.
     func rightClick(at point: CGPoint) -> Bool {
@@ -143,6 +144,9 @@ struct GlassMenu: View {
     }
 
     @ViewBuilder private var profileItems: some View {
+        Button { act { overlays.memory = true } } label: {
+            Label("Memory", systemImage: "brain.head.profile")
+        }
         Button { act { overlays.settings = .profile } } label: {
             HStack {
                 Label("Settings", systemImage: "gearshape")

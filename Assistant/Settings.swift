@@ -177,14 +177,13 @@ struct Avatar: View {
 
 /// The pages of Settings, listed where your chats usually are.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case profile = "Profile", ai = "AI", memory = "Memory", usage = "Usage", code = "Code mode", shortcut = "Shortcut"
+    case profile = "Profile", ai = "AI", usage = "Usage", code = "Code mode", shortcut = "Shortcut"
     var id: Self { self }
 
     var icon: String {
         switch self {
         case .profile: "person.crop.circle"
         case .ai: "sparkles"
-        case .memory: "brain.head.profile"
         case .usage: "chart.bar"
         case .code: "chevron.left.forwardslash.chevron.right"
         case .shortcut: "command"
@@ -283,8 +282,6 @@ struct SettingsView: View {
                 .font(.system(size: 14)).foregroundStyle(.secondary)
             GlassPicker(selection: $settings.model, options: AIModel.allCases.map { ($0, $0.name) })
             Text(settings.model.about).font(.system(size: 14)).foregroundStyle(.secondary)
-        case .memory:
-            MemoryPages(brain: .shared, overlays: overlays)
         case .usage:
             let calendar = Calendar.current
             HStack(spacing: 24) {
@@ -329,50 +326,244 @@ struct KeyCap: View {
     }
 }
 
-/// Settings → Memory: everything Bloub has learned about you, one page per topic. Open a page to read it, delete it,
-/// or forget everything.
-private struct MemoryPages: View {
+private struct MemoryFolder: Identifiable {
+    let name: String
+    let pages: [MemoryPage]
+    var id: String { name }
+}
+
+/// Memory fills the app's content area. The existing screen stays mounted and blurred underneath.
+struct MemoryWindowView: View {
     let brain: Brain
-    let overlays: Overlays // deleting always asks first, in our glass dialog
-    @State private var open: String?
+    @Bindable var overlays: Overlays
+    @State private var query = ""
+    @State private var selectedSlug: String?
+    @State private var collapsedFolders: Set<String> = []
+
+    private var visiblePages: [MemoryPage] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return brain.pages }
+        return brain.pages.filter {
+            "\($0.folder) \($0.title) \($0.summary) \($0.text)".localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var folders: [MemoryFolder] {
+        Dictionary(grouping: visiblePages, by: \.folder)
+            .map { MemoryFolder(name: $0.key, pages: $0.value) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private var selectedPage: MemoryPage? {
+        if let selectedSlug, let page = visiblePages.first(where: { $0.slug == selectedSlug }) { return page }
+        return visiblePages.first
+    }
 
     var body: some View {
-        Text("Bloub saves what he learns about you on his own, here on this Mac. With each question only the relevant pages go to Claude.")
-            .font(.system(size: 14)).foregroundStyle(.secondary)
-        if brain.pages.isEmpty {
-            Text("Nothing yet. Tell Bloub about yourself in a chat and it shows up here.").font(.system(size: 15))
-        }
-        ForEach(brain.pages) { page in
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) {
-                    Button { withAnimation(.spring(duration: 0.3)) { open = open == page.slug ? nil : page.slug } } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(page.title).font(.system(size: 15, weight: .semibold))
-                            Text(page.summary).font(.system(size: 13)).foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint(open == page.slug ? "Hides the page" : "Shows the page")
-                    Button { overlays.ask(.deleteMemory(page.slug)) } label: {
-                        Image(systemName: "trash").frame(width: 24, height: 24).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Delete this page")
-                    .accessibilityLabel("Delete \(page.title)")
-                }
-                if open == page.slug {
-                    Text(page.text).font(.system(size: 14)).textSelection(.enabled).padding(.top, 4)
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .overlay(Color.black.opacity(0.12))
+                .ignoresSafeArea()
+            VStack(spacing: 0) {
+                header
+                HStack(spacing: 0) {
+                    sidebar
+                        .frame(width: 270)
+                        .background(SidebarFill())
+                    Rectangle().fill(.primary.opacity(0.08)).frame(width: 1)
+                    pageView
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color(nsColor: .windowBackgroundColor))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .overlay(alignment: .topTrailing) {
+                Button { withAnimation(.spring(duration: 0.3)) { overlays.memory = false } } label: {
+                    Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(GlassMenuRow())
+                .keyboardShortcut(.cancelAction)
+                .help("Close Memory")
+                .accessibilityLabel("Close Memory")
+                .padding(.top, 14)
+                .padding(.trailing, 18)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(glassRim, lineWidth: 1))
+            .shadow(color: glassShadow.opacity(0.2), radius: 22, y: 12)
+            .padding(36)
+        }
+        .transition(.opacity.combined(with: .scale(scale: 0.985)))
+        .onExitCommand { withAnimation(.spring(duration: 0.3)) { overlays.memory = false } }
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.scheme == "bloub-memory", let slug = url.pathComponents.last,
+                  let page = brain.page(slug) else { return .discarded }
+            query = ""
+            collapsedFolders.remove(page.folder)
+            selectedSlug = page.slug
+            return .handled
+        })
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "brain.head.profile")
+                .foregroundStyle(bloubTint)
+                .font(.system(size: 16, weight: .semibold))
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Memory").font(.system(size: 17, weight: .semibold))
+                Text("Saved on this Mac").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 58)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .bottom) { Rectangle().fill(.primary.opacity(0.08)).frame(height: 1) }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Your brain")
+                .font(.system(size: 18, weight: .semibold))
+                .padding(.horizontal, 12)
+            SearchField(text: $query, prompt: "Search memory")
+                .padding(.horizontal, 12)
+                .background(WindowProbe(name: "memory-search"))
+            if folders.isEmpty {
+                ContentUnavailableView("No memories found", systemImage: "magnifyingglass",
+                                       description: Text(query.isEmpty ? "Bloub will save useful things he learns here." : "Try another search."))
+                    .font(.system(size: 14))
+                    .padding(.top, 18)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        ForEach(folders) { folder in
+                            DisclosureGroup(isExpanded: expanded(folder.name)) {
+                                ForEach(folder.pages) { page in
+                                    pageRow(page)
+                                }
+                            } label: {
+                                Label(folder.name, systemImage: "folder")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                    .padding(.vertical, 4)
+                            }
+                            .tint(bloubTint)
+                            .padding(.horizontal, 8)
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                }
+            }
+            Spacer(minLength: 0)
+            if !brain.pages.isEmpty {
+                Button("Forget everything", systemImage: "trash") { overlays.ask(.deleteMemory(nil)) }
+                    .buttonStyle(SolidButtonStyle(destructive: true))
+                    .padding(.horizontal, 12)
+            }
+        }
+        .padding(.vertical, 16)
+    }
+
+    private var pageView: some View {
+        Group {
+            if let page = selectedPage {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 15) {
+                        HStack(spacing: 8) {
+                            Label(page.folder, systemImage: "folder")
+                            Text("·").foregroundStyle(.tertiary)
+                            Text("Updated \(page.updated, style: .relative)")
+                            Spacer()
+                            Button { overlays.ask(.deleteMemory(page.slug)) } label: {
+                                Image(systemName: "trash").frame(width: 28, height: 28)
+                            }
+                            .buttonStyle(GlassMenuRow())
+                            .help("Delete this page")
+                            .accessibilityLabel("Delete \(page.title)")
+                        }
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        Text(page.title)
+                            .font(.system(size: 28, weight: .semibold))
+                            .tracking(-0.5)
+                        Text(page.summary)
+                            .font(.system(size: 15))
+                            .foregroundStyle(.secondary)
+                        Divider().padding(.vertical, 3)
+                        Text(linkedText(page.text))
+                            .font(.system(size: 15))
+                            .lineSpacing(6)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(32)
+                    .frame(maxWidth: 820, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                ContentUnavailableView("No memories yet", systemImage: "brain.head.profile",
+                                       description: Text("Tell Bloub about yourself in a chat and useful things will appear here."))
+                    .font(.system(size: 15))
+            }
+        }
+    }
+
+    private func pageRow(_ page: MemoryPage) -> some View {
+        let selected = selectedPage?.slug == page.slug
+        return Button { selectedSlug = page.slug } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(page.title).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                Text(page.summary).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            Divider()
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bloubTint.opacity(selected ? 0.2 : 0)))
+            .contentShape(Rectangle())
         }
-        if !brain.pages.isEmpty {
-            Button("Forget everything") { overlays.ask(.deleteMemory(nil)) }
-                .buttonStyle(SolidButtonStyle())
+        .buttonStyle(.plain)
+        .padding(.leading, 17)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func expanded(_ folder: String) -> Binding<Bool> {
+        Binding(
+            get: { !collapsedFolders.contains(folder) },
+            set: { isExpanded in
+                if isExpanded { collapsedFolders.remove(folder) }
+                else { collapsedFolders.insert(folder) }
+            }
+        )
+    }
+
+    private func linkedText(_ text: String) -> AttributedString {
+        var result = AttributedString()
+        var cursor = text.startIndex
+        while let open = text.range(of: "[[", range: cursor..<text.endIndex) {
+            result.append(AttributedString(String(text[cursor..<open.lowerBound])))
+            guard let close = text.range(of: "]]", range: open.upperBound..<text.endIndex) else {
+                result.append(AttributedString(String(text[open.lowerBound...])))
+                return result
+            }
+            let target = String(text[open.upperBound..<close.lowerBound])
+            if let page = brain.page(matching: target), let url = URL(string: "bloub-memory://page/\(page.slug)") {
+                var link = AttributedString(target)
+                link.link = url
+                link.foregroundColor = bloubTint
+                link.underlineStyle = .single
+                result.append(link)
+            } else {
+                result.append(AttributedString(String(text[open.lowerBound..<close.upperBound])))
+            }
+            cursor = close.upperBound
         }
+        result.append(AttributedString(String(text[cursor...])))
+        return result
     }
 }
