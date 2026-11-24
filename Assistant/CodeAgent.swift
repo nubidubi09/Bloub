@@ -240,7 +240,7 @@ nonisolated struct Workspace: Sendable {
         """
         You are Bloub in Code mode, working in the folder "\(workspace.root.lastPathComponent)" that the user picked. \
         Use the tools to look at and change files; paths are relative to that folder. You may run shell commands in that \
-        folder with run_command; the user is asked before each one, and commands can't be undone like file changes, so \
+        folder with run_command; \(mode == .auto ? "the user chose Automatic, so it runs without asking" : "the user is asked before each one"), and commands can't be undone like file changes, so \
         prefer the file tools for editing. Make the smallest change that does the job, and say in one or two sentences \
         what you changed. Every file change can be undone by the user. Before deleting a file, say why. \
         To show the user what you built, open it with open_in_browser (a file of the project like index.html, or a \
@@ -428,12 +428,16 @@ nonisolated struct Workspace: Sendable {
             }
         case "run_command":
             let command = input["command"] as? String ?? ""
-            let entry = Entry(kind: .action(Action(words: "Run " + command, path: "", state: .asking)))
+            // Ben, 24 Nov: in Automatic he runs commands without asking (deleting files still asks). Plan first and
+            // Ask first keep asking: a command can do things the copies can't undo.
+            let asks = mode != .auto
+            let entry = Entry(kind: .action(Action(words: "Run " + command, path: "", state: asks ? .asking : .done)))
             entries.append(entry)
-            // Always asks, whatever your rule says: a command can do things the copies can't undo.
-            guard await waitForOK(entry.id) else {
-                set(entry.id, .refused("you said no"))
-                return result("The user said no to this command. Don't try it again unless they ask.", error: true)
+            if asks {
+                guard await waitForOK(entry.id) else {
+                    set(entry.id, .refused("you said no"))
+                    return result("The user said no to this command. Don't try it again unless they ask.", error: true)
+                }
             }
             let (code, output) = await terminal.run(command)
             set(entry.id, code == 0 ? .done : .failed("stopped with code \(code)"))
@@ -523,7 +527,7 @@ nonisolated struct Workspace: Sendable {
              ["path", "old_text", "new_text"]),
         tool("delete_file", "Delete a file. The user is always asked first.", ["path"]),
         tool("run_command", "Run a shell command (zsh) in the project folder, for example to build or test. The user is "
-             + "always asked first. Output is cut after 20,000 characters; a command stops after 2 minutes.", ["command"]),
+             + "asked first unless they chose Automatic. Output is cut after 20,000 characters; a command stops after 2 minutes.", ["command"]),
         tool("open_in_browser", "Open a file of the project (a path like index.html) or a web address (like "
              + "http://localhost:3000) in the browser next to the chat, to show the user. They see it at once.", ["target"]),
         tool("look_at_browser", "See what the browser shows right now: a picture of the page and its text. Use it to "

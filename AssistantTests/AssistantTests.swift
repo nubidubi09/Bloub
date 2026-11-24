@@ -535,14 +535,14 @@ struct WorkspaceTests {
         #expect(text(root.appending(path: "b.txt")) == "keep") // and undo brings it back
     }
 
-    @Test func commandsAlwaysAsk() async throws {
+    @Test func commandsAskUnlessItIsAutomatic() async throws {
         for yes in [false, true] {
             let root = tempFolder()
             let claude = ScriptedClaude([[["type": "tool_use", "id": "t1", "name": "run_command", "input": ["command": "echo ran > proof.txt; echo hi"]]]])
-            let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .auto, model: .opus, key: "k", caller: claude.call)
+            let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .ask, model: .opus, key: "k", caller: claude.call)
             task.send("run it")
             await until { actions(task).first?.action.state == .asking }
-            #expect(!FileManager.default.fileExists(atPath: root.appending(path: "proof.txt").path)) // asks even in automatic
+            #expect(!FileManager.default.fileExists(atPath: root.appending(path: "proof.txt").path)) // Ask first: it waits
             task.answer(try #require(actions(task).first?.id), yes: yes)
             await until { !task.working && claude.sent.count == 2 }
             let result = try #require(((claude.sent.last?["messages"] as? [[String: Any]])?[2]["content"] as? [[String: Any]])?.first)
@@ -550,6 +550,27 @@ struct WorkspaceTests {
             #expect(result["is_error"] as? Bool == !yes)
             if yes { #expect((result["content"] as? String)?.contains("hi") == true) }
         }
+    }
+}
+
+@MainActor struct AutomaticCommandsTests {
+    @Test func automaticRunsCommandsWithoutAskingButDeletesStillAsk() async throws {
+        let root = tempFolder()
+        try Data("x".utf8).write(to: root.appending(path: "old.txt"))
+        let claude = ScriptedClaude([
+            [["type": "tool_use", "id": "t1", "name": "run_command", "input": ["command": "echo ran > proof.txt"]],
+             ["type": "tool_use", "id": "t2", "name": "delete_file", "input": ["path": "old.txt"]]],
+        ])
+        let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .auto, model: .opus, key: "k", caller: claude.call)
+        task.send("go")
+        await until { actions(task).contains { $0.action.state == .asking } }
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: "proof.txt").path)) // the command ran by itself
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: "old.txt").path))   // the delete waits for you
+        #expect(actions(task).first { $0.action.words.hasPrefix("Run ") }?.action.state == .done)
+        #expect(actions(task).first { $0.action.words.hasPrefix("Delete") }?.action.state == .asking)
+        #expect(task.system.contains("runs without asking"))
+        task.answer(try #require(actions(task).first { $0.action.state == .asking }?.id), yes: false)
+        await until { !task.working }
     }
 }
 

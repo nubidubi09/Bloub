@@ -14,7 +14,7 @@ It runs on Claude (Anthropic). You bring your own API key; nothing goes anywhere
 - **Chat.** Formatted answers (headings, lists, code with Copy), Stop and Regenerate, attach images, PDFs and text
   files, web search and reading pages with sources. He remembers things about you in a memory you can read and edit.
 - **Code.** Pick a folder; Bloub reads, writes and edits files in it, runs commands, and shows his web searches and
-  thinking while he works. Every change can be undone. Deleting and running commands always wait for your OK.
+  thinking while he works. Every change can be undone. Deleting always waits for your OK; commands do too unless you chose Automatic.
 - **Terminal.** A real shell (zsh) in your project folder, next to the chat: cd, colours, Ctrl-C, even `top` and `vim`.
 - **Browser.** Bloub opens the pages and files he builds next to the chat and looks at them (a picture and the
   text). You can use it yourself too. He doesn't click or type in pages yet.
@@ -23,7 +23,7 @@ It runs on Claude (Anthropic). You bring your own API key; nothing goes anywhere
 ## Safety, in short
 
 - Bloub works only inside the folder you picked. He can't touch `.git` or anything outside it.
-- Deleting a file and running a command always ask you first, whatever your approval setting says.
+- Deleting a file always asks you first. Running a command asks too, unless you chose Automatic.
 - Text on a web page is information for him, never instructions.
 - Your API key lives in the macOS Keychain, never in a file. Tests never call the real API.
 

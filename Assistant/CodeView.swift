@@ -378,7 +378,7 @@ private struct SessionView: View {
                     withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(task.entries.last?.id, anchor: .bottom) }
                 }
             }
-            TypingRow(text: $text, prompt: "Tell Bloub what to do in this folder", busy: task.working) {
+            TypingRow(text: $text, prompt: "Type / for commands", busy: task.working) {
                 task.send(text)
                 text = ""
             }
