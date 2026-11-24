@@ -540,18 +540,36 @@ struct CuriosityTests {
     @Test func savesReadsAndForgets() throws {
         let folder = tempFolder()
         let brain = Brain(folder: folder, caller: nil, key: "k")
-        brain.save(MemoryPage(slug: "Ben's Dog!", title: "Dog", summary: "Max", text: "The dog is called Max.\n---\nTwo years old."))
-        brain.save(MemoryPage(slug: "school", title: "School", summary: "Berlin", text: "Goes to school in Berlin."))
+        brain.save(MemoryPage(slug: "Ben's Dog!", title: "Dog", summary: "Max", text: "The dog is called Max.\n---\nTwo years old.", folder: "People"))
+        brain.save(MemoryPage(slug: "school", title: "School", summary: "Berlin", text: "Goes to school in Berlin.", folder: "Learning"))
         #expect(brain.pages.map(\.slug) == ["school", "ben-s-dog"])                        // safe file names, newest first
-        let file = try String(contentsOf: folder.appending(path: "ben-s-dog.md"), encoding: .utf8)
+        let file = try String(contentsOf: folder.appending(path: "people/ben-s-dog.md"), encoding: .utf8)
         #expect(file.hasPrefix("---\ntitle: Dog\n"))                                        // a Markdown page
         let again = Brain(folder: folder, caller: nil, key: "k")                              // after a restart
         #expect(again.page("ben-s-dog")?.text == "The dog is called Max.\n---\nTwo years old.")
-        #expect(again.index.contains("- school: School — Berlin"))
+        #expect(again.page("ben-s-dog")?.folder == "People")
+        #expect(again.page(matching: "people/dog")?.slug == "ben-s-dog")
+        #expect(again.page(matching: "SCHOOL")?.slug == "school")
+        #expect(again.index.contains("- school [Learning]: School — Berlin"))
         again.delete("school")
         #expect(Brain(folder: folder, caller: nil, key: "k").pages.map(\.slug) == ["ben-s-dog"])
         again.forgetAll()
         #expect(Brain(folder: folder, caller: nil, key: "k").pages.isEmpty)
+    }
+
+    @Test func migratesLegacyRootPagesIntoUnsortedFolder() throws {
+        let folder = tempFolder()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let legacy = folder.appending(path: "old-page.md")
+        try Data("---\ntitle: Old page\nsummary: Kept\nupdated: 2026-01-01T00:00:00Z\n---\nOriginal text\n".utf8)
+            .write(to: legacy)
+
+        let brain = Brain(folder: folder, caller: nil, key: "k")
+
+        #expect(brain.page("old-page")?.folder == "Unsorted")
+        #expect(brain.page("old-page")?.text == "Original text")
+        #expect(!FileManager.default.fileExists(atPath: legacy.path))
+        #expect(FileManager.default.fileExists(atPath: folder.appending(path: "unsorted/old-page.md").path))
     }
 }
 
@@ -559,7 +577,7 @@ struct CuriosityTests {
     @Test func picksPagesBeforeAndLearnsAfter() async throws {
         let helper = ScriptedClaude([
             [["type": "text", "text": #"{"pages":["dog"]}"#]],                                                    // pick
-            [["type": "text", "text": #"{"updates":[{"slug":"school","title":"School","summary":"Berlin","text":"Goes to school in Berlin."}]}"#]], // learn
+            [["type": "text", "text": #"{"updates":[{"slug":"school","folder":"Learning","title":"School","summary":"Berlin","text":"Goes to school in Berlin."}]}"#]], // learn
         ])
         let brain = Brain(folder: tempFolder(), caller: helper.call, key: "k")
         brain.save(MemoryPage(slug: "dog", title: "Dog", summary: "Max", text: "The dog is called Max."))
@@ -571,7 +589,7 @@ struct CuriosityTests {
         let id = store.newChat()
         store.ask("I go to school in Berlin. What's my dog called?", in: id)
         await until { brain.page("school") != nil }
-        #expect(said.system.contains("- dog: Dog — Max"))           // the index went along
+        #expect(said.system.contains("- dog [Unsorted]: Dog — Max")) // the index went along
         #expect(said.system.contains("The dog is called Max."))     // and the picked page
         #expect(brain.page("school")?.text == "Goes to school in Berlin.") // and he learned something new
         #expect((helper.sent.first?["model"] as? String) == "claude-haiku-5-5")

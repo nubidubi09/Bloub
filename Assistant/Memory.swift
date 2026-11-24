@@ -8,13 +8,14 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
     var title: String
     var summary: String // one line, for the index
     var text: String
+    var folder = "Unsorted"
     var updated = Date()
     var id: String { slug }
 }
 
 /// Bloub's brain: pages about you plus an index of one line per page, saved as Markdown files on this Mac
 /// (Application Support/Assistant/Brain). Before each answer a cheap helper (Haiku) picks the pages that matter;
-/// after it, the helper saves anything lasting it learned, on its own. Settings → Memory shows and deletes the pages.
+/// after it, the helper saves anything lasting it learned, on its own. Memory shows and deletes the pages.
 @Observable final class Brain {
     static let shared = Brain(folder: isTestRun ? URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-brain-\(UUID().uuidString)")
                                                  : URL.applicationSupportDirectory.appending(path: "Assistant/Brain"),
@@ -28,38 +29,68 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
         self.folder = folder
         self.caller = caller
         self.key = key
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        pages = files.filter { $0.pathExtension == "md" }.compactMap { Self.parse((try? String(contentsOf: $0, encoding: .utf8)) ?? "", slug: $0.deletingPathExtension().lastPathComponent) }
-            .sorted { $0.updated > $1.updated }
+        migrateLegacyPages()
+        loadPages()
     }
 
     /// One line per page: what Claude gets with every question.
-    var index: String { pages.map { "- \($0.slug): \($0.title) — \($0.summary)" }.joined(separator: "\n") }
+    var index: String { pages.map { "- \($0.slug) [\($0.folder)]: \($0.title) — \($0.summary)" }.joined(separator: "\n") }
 
     func page(_ slug: String) -> MemoryPage? { pages.first { $0.slug == slug } }
+
+    func page(matching link: String) -> MemoryPage? {
+        let target = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        return pages.first {
+            $0.slug.caseInsensitiveCompare(target) == .orderedSame ||
+                $0.title.caseInsensitiveCompare(target) == .orderedSame ||
+                "\($0.folder)/\($0.slug)".caseInsensitiveCompare(target) == .orderedSame ||
+                "\($0.folder)/\($0.title)".caseInsensitiveCompare(target) == .orderedSame
+        }
+    }
 
     func save(_ page: MemoryPage) {
         var page = page
         page.slug = Self.slug(page.slug)
+        page.folder = Self.folderName(page.folder)
         guard !page.slug.isEmpty else { return }
-        pages.removeAll { $0.slug == page.slug }
-        pages.insert(page, at: 0)
+        let previous = self.page(page.slug)
+        let previousURL = previous.map(existingURL(for:))
+        let destination = pageURL(for: page)
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try Data(Self.markdown(page).utf8).write(to: folder.appending(path: page.slug + ".md"), options: .atomic)
+            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(Self.markdown(page).utf8).write(to: destination, options: .atomic)
+            if let previousURL, previousURL != destination, FileManager.default.fileExists(atPath: previousURL.path) {
+                try FileManager.default.removeItem(at: previousURL)
+            }
+            let legacyURL = folder.appending(path: page.slug + ".md")
+            if legacyURL != destination, FileManager.default.fileExists(atPath: legacyURL.path) {
+                try FileManager.default.removeItem(at: legacyURL)
+            }
         } catch {
             notchLog.error("saving a memory page failed: \(error.localizedDescription, privacy: .public)")
+            return
         }
+        pages.removeAll { $0.slug == page.slug }
+        pages.insert(page, at: 0)
     }
 
     func delete(_ slug: String) {
-        pages.removeAll { $0.slug == slug }
-        try? FileManager.default.removeItem(at: folder.appending(path: slug + ".md"))
+        guard let page = page(slug) else { return }
+        let urls = [existingURL(for: page), folder.appending(path: slug + ".md")]
+        do {
+            for url in Set(urls) where FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+            pages.removeAll { $0.slug == slug }
+        } catch {
+            notchLog.error("deleting a memory page failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     func forgetAll() {
-        pages.forEach { try? FileManager.default.removeItem(at: folder.appending(path: $0.slug + ".md")) }
-        pages = []
+        for page in pages {
+            delete(page.slug)
+        }
     }
 
     // MARK: Using it
@@ -70,7 +101,9 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
         guard !pages.isEmpty else { return "" }
         let picked = await ask(Self.pickPrompt, "Memory index:\n\(index)\n\nThe user's new message:\n\(question)", schema: Self.pickSchema)
         let slugs = (picked?["pages"] as? [String]) ?? []
-        let texts = slugs.compactMap(page).map { "## \($0.title)\n\($0.text)" }.joined(separator: "\n\n")
+        let texts = slugs.compactMap { self.page($0) }
+            .map { "## \($0.title)\n\($0.text)" }
+            .joined(separator: "\n\n")
         return """
 
 
@@ -84,14 +117,15 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
     /// After an answer: saves whatever lasting it learned about you. Runs quietly; nothing changes when nothing new.
     func learn(question: String, answer: String) async {
         guard caller != nil else { return }
-        let current = pages.map { "## \($0.slug)\n\($0.text)" }.joined(separator: "\n\n")
+        let current = pages.map { "## \($0.folder)/\($0.slug)\n\($0.text)" }.joined(separator: "\n\n")
         let exchange = "User: \(question)\n\nBloub: \(answer.prefix(3000))"
         let result = await ask(Self.learnPrompt, "Memory index:\n\(index.isEmpty ? "(empty)" : index)\n\nCurrent pages:\n\(current.prefix(12000))\n\nLatest exchange:\n\(exchange)",
                                schema: Self.learnSchema)
         for update in (result?["updates"] as? [[String: Any]]) ?? [] {
             guard let slug = update["slug"] as? String, let title = update["title"] as? String,
-                  let summary = update["summary"] as? String, let text = update["text"] as? String else { continue }
-            save(MemoryPage(slug: slug, title: title, summary: summary, text: text))
+                  let summary = update["summary"] as? String, let text = update["text"] as? String,
+                  let folder = update["folder"] as? String else { continue }
+            save(MemoryPage(slug: slug, title: title, summary: summary, text: text, folder: folder))
         }
     }
 
@@ -122,8 +156,10 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
         You keep the memory of Bloub, a personal assistant, about its user. From the latest exchange, keep only lasting \
         facts about the user: who they are, people and pets in their life, projects, goals, likes, how they want answers. \
         Not one-off requests, not what Bloub said, never passwords, keys, card or bank numbers, health details or other \
-        secrets. Return the pages to create or update: slug (lowercase-kebab-case), title, a one-line summary, and the \
-        page's full new text (keep what was there, add or correct facts). Prefer updating an existing page over a new \
+        secrets. Return the pages to create or update: slug (lowercase-kebab-case), folder (a short name for a real \
+        folder; reuse an existing folder from the index when it fits, otherwise create a useful one), title, a one-line \
+        summary, and the page's full new text (keep what was there, add or correct facts). Use [[Page title]] to link \
+        to another existing memory page when useful; do not invent links. Prefer updating an existing page over a new \
         one. Return an empty list when nothing lasting was learned.
         """
 
@@ -135,8 +171,9 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
     static let learnSchema: [String: Any] = [
         "type": "object", "additionalProperties": false, "required": ["updates"],
         "properties": ["updates": ["type": "array", "items": [
-            "type": "object", "additionalProperties": false, "required": ["slug", "title", "summary", "text"],
-            "properties": ["slug": ["type": "string"], "title": ["type": "string"], "summary": ["type": "string"], "text": ["type": "string"]],
+            "type": "object", "additionalProperties": false, "required": ["slug", "folder", "title", "summary", "text"],
+            "properties": ["slug": ["type": "string"], "folder": ["type": "string"], "title": ["type": "string"],
+                           "summary": ["type": "string"], "text": ["type": "string"]],
         ]]],
     ]
 
@@ -148,11 +185,18 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
         return String(words.joined(separator: "-").prefix(60))
     }
 
-    static func markdown(_ page: MemoryPage) -> String {
-        "---\ntitle: \(page.title)\nsummary: \(page.summary)\nupdated: \(page.updated.ISO8601Format())\n---\n\(page.text)\n"
+    static func folderName(_ raw: String) -> String {
+        let cleaned = raw.split(whereSeparator: \.isNewline).joined(separator: " ")
+            .replacingOccurrences(of: "/", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Unsorted" : String(cleaned.prefix(60))
     }
 
-    static func parse(_ file: String, slug: String) -> MemoryPage? {
+    static func markdown(_ page: MemoryPage) -> String {
+        "---\ntitle: \(page.title)\nsummary: \(page.summary)\nfolder: \(folderName(page.folder))\nupdated: \(page.updated.ISO8601Format())\n---\n\(page.text)\n"
+    }
+
+    static func parse(_ file: String, slug: String, folder: String = "Unsorted") -> MemoryPage? {
         let parts = file.components(separatedBy: "\n---\n")
         guard file.hasPrefix("---\n"), parts.count >= 2 else { return nil }
         var head: [String: String] = [:]
@@ -163,6 +207,82 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
         }
         let text = parts.dropFirst().joined(separator: "\n---\n").trimmingCharacters(in: .newlines)
         return MemoryPage(slug: slug, title: head["title"] ?? slug, summary: head["summary"] ?? "", text: text,
+                          folder: folderName(head["folder"] ?? folder),
                           updated: (try? Date(head["updated"] ?? "", strategy: .iso8601)) ?? .distantPast)
+    }
+
+    private func migrateLegacyPages() {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: folder.path) else { return }
+        let files: [URL]
+        do {
+            files = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                                                    options: [.skipsHiddenFiles])
+        } catch {
+            notchLog.error("listing memory pages for migration failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        for source in files where source.pathExtension == "md" {
+            do {
+                let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true,
+                      let page = Self.parse(try String(contentsOf: source, encoding: .utf8),
+                                            slug: source.deletingPathExtension().lastPathComponent) else { continue }
+                let directory = folderURL(for: page.folder)
+                try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+                var name = page.slug
+                var suffix = 2
+                var destination = directory.appending(path: name + ".md")
+                while manager.fileExists(atPath: destination.path) {
+                    name = "\(page.slug)-\(suffix)"
+                    suffix += 1
+                    destination = directory.appending(path: name + ".md")
+                }
+                try manager.moveItem(at: source, to: destination)
+            } catch {
+                notchLog.error("migrating a memory page failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func loadPages() {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: folder.path),
+              let enumerator = manager.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                                                  options: [.skipsHiddenFiles]) else { return }
+        let root = folder.standardizedFileURL
+        while let url = enumerator.nextObject() as? URL {
+            guard url.pathExtension == "md" else { continue }
+            do {
+                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                let parent = url.deletingLastPathComponent().standardizedFileURL
+                let fallbackFolder = parent == root || parent.lastPathComponent == Self.slug("Unsorted")
+                    ? "Unsorted" : parent.lastPathComponent
+                let contents = try String(contentsOf: url, encoding: .utf8)
+                guard let page = Self.parse(contents, slug: url.deletingPathExtension().lastPathComponent,
+                                            folder: fallbackFolder) else { continue }
+                pages.append(page)
+            } catch {
+                notchLog.error("reading a memory page failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        pages = Dictionary(grouping: pages, by: \.slug).compactMap { $0.value.max { $0.updated < $1.updated } }
+            .sorted { $0.updated > $1.updated }
+    }
+
+    private func folderURL(for name: String) -> URL {
+        let component = Self.slug(Self.folderName(name))
+        return folder.appending(path: component.isEmpty ? "unsorted" : component, directoryHint: .isDirectory)
+    }
+
+    private func pageURL(for page: MemoryPage) -> URL {
+        folderURL(for: page.folder).appending(path: page.slug + ".md")
+    }
+
+    private func existingURL(for page: MemoryPage) -> URL {
+        let nested = pageURL(for: page)
+        if FileManager.default.fileExists(atPath: nested.path) { return nested }
+        return folder.appending(path: page.slug + ".md")
     }
 }

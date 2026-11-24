@@ -20,9 +20,11 @@ final class MainWindow: NSObject, NSWindowDelegate {
         if let chat {
             store.selected = chat
             overlays.settings = nil
+            overlays.memory = false
         }
         if settings {
             overlays.close() // no menu or dialog left floating over Settings
+            overlays.memory = false
             if overlays.settings == nil { overlays.settings = .profile }
         }
         if window == nil { make() }
@@ -92,7 +94,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
                 try? rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "\(name).png"))
             }
             let facts: [String: Any] = ["fullScreen": w.styleMask.contains(.fullScreen), "window": w.contentView?.bounds.height ?? 0,
-                                        "searchTop": WindowProbe.top() ?? -1,
+                                        "searchTop": WindowProbe.top(name: name == "memory" ? "memory-search" : "search") ?? -1,
                                         "layout": place.layoutHeight, "row": place.rowHeight, "band": place.band,
                                         "lightsMiddle": place.lightsMiddle]
             try? JSONSerialization.data(withJSONObject: facts).write(to: folder.appending(path: "\(name).json"))
@@ -132,12 +134,14 @@ final class MainWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Memory self-test: two sample pages in the test brain, Settings open on Memory.
+    /// Memory self-test: sample pages in the test brain, Memory open over the app.
     func demoMemory() {
-        Brain.shared.save(MemoryPage(slug: "dog", title: "Ben's dog", summary: "Ben has a dog called Max", text: "Ben's dog is called Max. He is two years old."))
-        Brain.shared.save(MemoryPage(slug: "answers", title: "How Ben likes answers", summary: "Short, plain, no jargon", text: "Ben likes short answers in plain words."))
-        show(settings: true)
-        overlays.settings = .memory
+        Brain.shared.save(MemoryPage(slug: "dog", title: "Ben's dog", summary: "Ben has a dog called Max",
+                                     text: "Ben's dog is called Max. He is two years old.", folder: "People"))
+        Brain.shared.save(MemoryPage(slug: "answers", title: "How Ben likes answers", summary: "Short, plain, no jargon",
+                                     text: "Ben likes short answers in plain words. See [[Ben's dog]].", folder: "Preferences"))
+        overlays.memory = true
+        show()
         if CommandLine.arguments.contains("-askDelete") { overlays.ask(.deleteMemory("dog")) } // the confirmation, for its picture
     }
 
@@ -232,7 +236,10 @@ struct MainView: View {
         ZStack {
             split
                 .overlay(alignment: .topLeading) { titleRow } // an overlay takes no room, so it can't push the layout
-            if overlays.settings == nil { FloatingBloub(place: place) } // over everything but the menus
+                .blur(radius: overlays.memory ? 12 : 0)
+                .allowsHitTesting(!overlays.memory)
+            if overlays.settings == nil && !overlays.memory { FloatingBloub(place: place) } // over everything but the menus
+            if overlays.memory { MemoryWindowView(brain: .shared, overlays: overlays) }
             OverlayLayer(store: store, overlays: overlays)
         }
         .onChange(of: store.selected) { history.visit(store.selected) }
@@ -597,5 +604,5 @@ struct WindowProbe: NSViewRepresentable {
         return CGRect(x: r.minX, y: content.isFlipped ? r.minY : content.bounds.height - r.maxY, width: r.width, height: r.height)
     }
 
-    static func top() -> CGFloat? { frame("search")?.minY }
+    static func top(name: String = "search") -> CGFloat? { frame(name)?.minY }
 }
