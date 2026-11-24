@@ -179,6 +179,7 @@ function icons() {
       list: C(5.5, 7, 2.2) + C(5.5, 16, 2.2) + C(5.5, 25, 2.2) + P('M12 7h16M12 16h16M12 25h16'), // dots and lines: Ben's header button, 24 Nov
       more: P(`${dot(8, 16)}${dot(16, 16)}${dot(24, 16)}`),
       plus: P('M16 5v22M5 16h22'),
+      return: P('M13 12l-6 7 6 7') + k(P('M26 6v9a4 4 0 0 1-4 4H7'), O([[26, 6], [26, 15], [22, 19], [7, 19]])), // the return arrow: queue a message (Ben, 24 Nov)
       minus: P('M5 16h22'),
       close: P('M7 7l18 18M25 7L7 25'),
       'chevron-down': P('M8 12l8 8 8-8'),
@@ -285,7 +286,7 @@ const ascii = {
   key: 'o-+', lock: '***', permissions: 'rwx', 'permissions-ok': '+x', review: '(o)', 'review-off': '(-)', link: '~>', skill: '/s',
   plan: '1.\n2.', task: '[x]', success: '[ok]', error: 'ERR', warning: '!', info: 'i', clock: '0:00', history: '^R', calendar: 'd/m',
   loop: 'for', undo: '^Z', redo: '^Y', fork: 'Y', notification: '(!)',
-  home: '~', sidebar: '[| ]', 'split-view': '[|]', settings: 'cfg', sliders: 'o=\n=o', menu: '=', list: ':=', more: '::', plus: '+', minus: '-',
+  home: '~', sidebar: '[| ]', 'split-view': '[|]', settings: 'cfg', sliders: 'o=\n=o', menu: '=', list: ':=', return: '<-', more: '::', plus: '+', minus: '-',
   close: 'x', 'chevron-down': 'v', 'chevron-right': '>', 'arrow-right': '->', 'chevron-left': '<', 'chevron-up': '^', 'chevrons-up-down': '^v', 'sidebar-right': '[ |]', help: '?!', laptop: 'mac', 'file-plus': 'f+', external: '[->', trash: 'rm', filter: 'grep',
   sort: 'a-z', expand: '<>', bookmark: '[*]', star: '<*>', user: 'usr', team: 'grp', 'sign-out': 'exit', shortcut: 'cmd',
   keyboard: 'kbd', light: 'O', dark: ')', mention: '@',

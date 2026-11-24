@@ -1159,6 +1159,82 @@ import PDFKit
     }
 }
 
+@MainActor struct BrowserFeaturesTests {
+    @Test func anHtmlFileOpensInTheBrowserAndFullScreenEndsWithIt() async throws {
+        let root = tempFolder()
+        try Data("<h1>Hi</h1>".utf8).write(to: root.appending(path: "index.html"))
+        let sessions = CodeSessions(file: tempFolder().appending(path: "s.json"))
+        let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .ask, model: .sonnet, key: "k")
+        sessions.adopt(task)
+        sessions.openInBrowser(task, root.appending(path: "index.html"))
+        #expect(sessions.browserOpen && sessions.shownTool == .browser && !sessions.environmentOpen) // the panel made room
+        #expect(task.browser.address.hasSuffix("/index.html") && task.browser.address.hasPrefix(root.lastPathComponent))
+        sessions.browserFull = true
+        sessions.toggle(.browser) // closing the browser also leaves full screen
+        #expect(!sessions.browserOpen && !sessions.browserFull && sessions.environmentOpen)
+    }
+
+    @Test func answersThatFinishedTypingAreRememberedSoTheyDontTypeAgain() {
+        let s = ChatStore(file: tempFolder().appending(path: "c.json")) { _, _, _, _ in AsyncThrowingStream { $0.finish() } }
+        let id = UUID()
+        #expect(!s.typedOut.contains(id))
+        s.markTyped(id)
+        #expect(s.typedOut.contains(id))
+    }
+}
+
+@MainActor struct StopAndQueueTests {
+    private func budget() -> Budget { Budget(file: tempFolder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "sq-\(UUID().uuidString)")!) }
+
+    @Test func stopEndsACodeTaskWaitingForYourOK() async {
+        let root = tempFolder()
+        let claude = ScriptedClaude([[["type": "tool_use", "id": "t1", "name": "run_command", "input": ["command": "touch should-not-exist"]]],
+                                     [["type": "text", "text": "never reached"]]])
+        let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .ask, model: .sonnet, key: "k", caller: claude.call)
+        task.budget = budget()
+        task.send("go")
+        await until { task.entries.contains { if case .action(let a) = $0.kind { a.state == .asking } else { false } } }
+        task.stop()
+        await until { !task.working }
+        #expect(!task.working && !FileManager.default.fileExists(atPath: root.appending(path: "should-not-exist").path))
+        #expect(task.entries.contains { if case .notice("Stopped.") = $0.kind { true } else { false } })
+    }
+
+    @Test func aQueuedMessageIsSentWhenHeIsDone() async {
+        let claude = ScriptedClaude([[["type": "text", "text": "one"]], [["type": "text", "text": "two"]]], pause: .zero)
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.budget = budget()
+        task.send("first")
+        task.queue("second")
+        task.queue("   ") // nothing to send
+        #expect(task.queued == ["second"])
+        await until { claude.sent.count == 2 && !task.working }
+        #expect(task.queued.isEmpty)
+        let said = task.entries.compactMap { if case .you(let t) = $0.kind { t } else { nil } }
+        #expect(said == ["first", "second"])
+        task.queue("third"); task.unqueue(0)
+        #expect(task.queued.isEmpty)
+    }
+
+    @Test func chatSendsQueuedMessagesOneByOne() async {
+        nonisolated(unsafe) var asked: [String] = []
+        let s = ChatStore(file: tempFolder().appending(path: "c.json")) { _, _, turns, _ in
+            asked.append(turns.last?.content ?? "")
+            return AsyncThrowingStream { go in
+                Task { try? await Task.sleep(for: .milliseconds(150)); go.yield(.text("ok")); go.yield(.usage(input: 5, output: 2)); go.finish() }
+            }
+        }
+        s.budget = budget()
+        let id = s.newChat()
+        s.ask("first", in: id)
+        s.queue("second", in: id)
+        s.queue("third", in: id)
+        for _ in 0..<300 where asked.count < 3 || s.isBusy(id) { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(asked == ["first", "second", "third"] && s.queued[id]?.isEmpty == true)
+        #expect(s.chat(id)?.messages.filter { $0.role == .user }.map(\.text) == ["first", "second", "third"])
+    }
+}
+
 @MainActor struct PolishTests {
     @Test func typingCountsTheLettersYouSeeNotTheMarkdownSymbols() {
         let text = "Use **bold** and `code` and [a link](https://example.com/very/long/address)."
@@ -1405,16 +1481,6 @@ import PDFKit
         #expect(s.match("/explain-code")?.rest == "")
         #expect(s.match("/explain-codes hi") == nil && s.match("hello /explain-code") == nil)
         #expect(s.chip(in: "/explain-code ")?.typed == "" && s.chip(in: "/explain-code hi ")?.typed == "hi ") // trailing space kept
-    }
-
-    @Test func aSentSkillIsLitUpLikeItsChip() {
-        let s = store([explain])
-        let lit = s.highlighted("/explain-code what is this?")
-        let tint = AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self
-        let marked = lit.runs.filter { $0[tint] != nil }.map { String(lit[$0.range].characters) }
-        #expect(marked == ["/explain-code"]) // the skill, not your words
-        #expect(s.highlighted("hello /explain-code").runs.allSatisfy { $0[tint] == nil })
-        #expect(String(s.highlighted("/nope hi").characters) == "/nope hi")
     }
 
     @Test func theMenuFiltersAndHidesWhatDoesntApply() {

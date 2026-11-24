@@ -10,6 +10,7 @@ import os
     var terminalOpen = false
     private(set) var browserOpen = false
     var tool = Tool.browser               // which one the column shows when both are open
+    var browserFull = false               // the browser fills everything but the sidebar of sessions
     private(set) var environmentOpen = true
     private var hidForBrowser = false     // the panel made room for the browser: it comes back when the browser closes
     var openCode = false                  // the self-test opens the app in Code mode
@@ -104,6 +105,13 @@ import os
         if which == .browser ? browserOpen : terminalOpen { tool = which }
     }
 
+    /// Opens a project file (an .html you made, for example) in the session's browser, in front.
+    func openInBrowser(_ task: CodeTask, _ url: URL) {
+        browser(true)
+        tool = .browser
+        task.browser.open(url, root: task.workspace.root)
+    }
+
     /// The header's button: you hide or show the Environment panel yourself.
     func toggleEnvironment() {
         environmentOpen.toggle()
@@ -114,6 +122,7 @@ import os
     private func browser(_ open: Bool) {
         guard open != browserOpen else { return }
         browserOpen = open
+        if !open { browserFull = false }
         if open, environmentOpen { environmentOpen = false; hidForBrowser = true }
         if !open, hidForBrowser { environmentOpen = true; hidForBrowser = false }
     }
@@ -225,10 +234,16 @@ struct CodeView: View {
     var body: some View {
         Group {
             if let task = sessions.current {
+                if sessions.browserFull && sessions.shownTool == .browser { // the browser over everything but the sidebar (Ben, 24 Nov)
+                    ToolColumn(sessions: sessions, task: task, tool: .browser, full: true,
+                               room: headerRoom.leading, top: place.fullScreen ? MainView.fullScreenTop : 0)
+                        .ignoresSafeArea(.container, edges: .top)
+                } else {
                 // A solid header over everything, with a line under it, like Claude's (Ben, 24 Nov); the columns below.
                 VStack(spacing: 0) {
                     SessionHeader(title: task.title, sessions: sessions, height: place.rowHeight,
                                   top: place.fullScreen ? MainView.fullScreenTop : 0, room: headerRoom)
+                        .zIndex(1) // above the messages: they scroll under it and must not show through (Ben, 24 Nov)
                     HStack(spacing: 0) {
                         SessionView(task: task, sessions: sessions)
                         if sessions.environmentOpen {
@@ -241,8 +256,10 @@ struct CodeView: View {
                                 .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
                     }
+                    .clipped() // nothing from the columns draws over the header
                 }
                 .ignoresSafeArea(.container, edges: .top) // the header sits in the title band, level with the traffic lights
+                }
             } else {
                 HStack(spacing: 0) { NewSession(sessions: sessions, place: place).padding(.top, top) }
             }
@@ -359,6 +376,7 @@ private struct SessionView: View {
     @State private var text = debugTyped
     @State private var seen: Set<UUID>? // what was already there when the session opened: shown, not typed again
     @State private var typedOut = Set<UUID>() // answers whose last letter is out: the sources under them wait for it
+    @State private var viewport: CGFloat = 0  // the message area's height, for the room under the newest message
 
     var body: some View {
         VStack(spacing: 0) {
@@ -400,16 +418,18 @@ private struct SessionView: View {
                     .frame(maxWidth: 720, alignment: .leading)
                     .padding(.horizontal, 28)
                     .padding(.vertical, 16)
+                    .padding(.bottom, viewport * 0.7) // room under the newest message: your message can sit at the top
                     .frame(maxWidth: .infinity)
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
                 .onChange(of: task.entries.count) {
-                    withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(task.entries.last?.id, anchor: .bottom) }
+                    guard let last = task.entries.last else { return }
+                    if case .you = last.kind { withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(last.id, anchor: .top) } }
                 }
             }
-            TypingRow(text: $text, prompt: "Type / for commands", busy: task.working, inCode: true, here: task.skills) {
-                task.send(text)
-                text = ""
-            }
+            TypingRow(text: $text, prompt: "Type / for commands", busy: task.working, inCode: true, here: task.skills,
+                      send: { task.send(text); text = "" }, stop: { task.stop() },
+                      queue: { task.queue($0) }, queued: task.queued, unqueue: { task.unqueue($0) })
             CodeBar(folder: task.workspace.root, model: task.model, mode: task.mode, used: Double(task.lastRead) / 1_000_000,
                     pickModel: { task.model = $0 }, pickMode: { task.mode = $0 })
         }
@@ -464,15 +484,14 @@ private struct SessionView: View {
         case .you(let said):
             HStack {
                 Spacer(minLength: 80)
-                Text(SkillStore.shared.highlighted(said, here: task.skills))
+                SentText(text: said, here: task.skills)
                     .font(.system(size: 17))
-                    .textSelection(.enabled)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 11)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
         case .bloub(let said): // a new answer types itself out, like in Chat
-            CodeAnswer(said: said, typing: seen.map { !$0.contains(entry.id) } ?? false, final: finals.contains(entry.id), date: entry.date,
+            CodeAnswer(said: said, typing: (seen.map { !$0.contains(entry.id) } ?? false) && !typedOut.contains(entry.id), final: finals.contains(entry.id), date: entry.date,
                        typed: Binding(get: { typedOut.contains(entry.id) },
                                       set: { if $0 { typedOut.insert(entry.id) } else { typedOut.remove(entry.id) } }))
         case .sources(let sources): // they wait until the answer above has typed its last letter
@@ -511,7 +530,9 @@ private struct SessionView: View {
             ActionRow(action: action,
                       allow: { task.answer(entry.id, yes: true) },
                       refuse: { task.answer(entry.id, yes: false) },
-                      undo: { task.undo(entry.id) })
+                      undo: { task.undo(entry.id) },
+                      open: action.state == .done && action.path.lowercased().hasSuffix(".html") && !action.words.hasPrefix("Delete")
+                          ? { if let url = try? task.workspace.resolve(action.path) { sessions.openInBrowser(task, url) } } : nil)
         }
     }
 }
@@ -565,8 +586,12 @@ struct TypingRow: View {
     let send: () -> Void
     var stop: (() -> Void)? = nil // while busy, Stop takes the send button's place
     var files: TypingFiles? = nil  // Chat: the + and the files waiting to go (P3); Code has none yet
+    var queue: ((String) -> Void)? = nil   // while he works: Return or ↵ puts your message in line
+    var queued: [String] = []              // what is in line
+    var unqueue: ((Int) -> Void)? = nil
     @FocusState private var typing: Bool
     @State private var slash = SlashController()
+    @State private var dictation = Dictation()
 
     var body: some View {
         let chip = SkillStore.shared.chip(in: text, here: here) // a picked skill sits in front, apart from what you type
@@ -579,6 +604,10 @@ struct TypingRow: View {
                 AttachTray(attachments: files.attachments, folder: files.folder, refused: files.refused, remove: files.remove)
                     .padding(.top, 4)
             }
+            if let unqueue { QueueTray(items: queued, remove: unqueue).padding(.top, 4) }
+            if let problem = dictation.problem {
+                Text(problem).font(.system(size: 13)).foregroundStyle(.red).padding(.horizontal, 6)
+            }
             HStack(alignment: .bottom, spacing: 10) {
                 if let files { AttachButton(action: files.attach) }
                 if let chip { SkillChip(name: chip.skill.name) { text = "" } }
@@ -588,9 +617,16 @@ struct TypingRow: View {
                     .lineLimit(1...8)
                     .focused($typing)
                     .slashKeys(slash, text: $text, inCode: inCode, here: here)
-                    .onSubmit { if !slash.pickSelected(text: &text, inCode: inCode, here: here), !empty { send() } }
+                    .onSubmit {
+                        if slash.pickSelected(text: &text, inCode: inCode, here: here) { return }
+                        if busy { if let queue, !nothing { queue(text); text = "" } } else if !empty { send() } // Return while he works: in line
+                    }
                     .padding(.vertical, 6)
-                if busy, let stop { StopButton(action: stop) } else { SendButton(empty: empty, action: send) }
+                MicButton(dictation: dictation, text: $text)
+                if busy {
+                    if let queue { QueueButton(empty: nothing) { queue(text); text = "" } }
+                    if let stop { StopButton(action: stop) }
+                } else { SendButton(empty: empty, action: send) }
             }
         }
         .background(WindowProbe(name: "input")) // floating Bloub watches you type here
@@ -635,6 +671,7 @@ struct SendButton: View {
         }
         .buttonStyle(.plain)
         .disabled(empty)
+        .growsOnHover()
         .help("Send")
         .accessibilityLabel("Send")
         .animation(.spring(duration: 0.3), value: empty)
@@ -761,8 +798,9 @@ private struct EnvironmentPanel: View {
                 heading("Outputs")
                 if made.isEmpty { EnvRow(title: "Nothing yet", quiet: true) }
                 ForEach(made, id: \.self) { path in
-                    EnvRow(icon: "file", title: path, help: "Open") {
-                        if let url = try? task.workspace.resolve(path) { NSWorkspace.shared.open(url) }
+                    EnvRow(icon: "file", title: path, help: path.lowercased().hasSuffix(".html") ? "Open in the browser" : "Open") {
+                        guard let url = try? task.workspace.resolve(path) else { return }
+                        if path.lowercased().hasSuffix(".html") { sessions.openInBrowser(task, url) } else { NSWorkspace.shared.open(url) }
                     }
                 }
                 separator
@@ -933,6 +971,9 @@ private struct ToolColumn: View {
     let sessions: CodeSessions
     let task: CodeTask
     let tool: CodeSessions.Tool
+    var full = false       // the browser over everything but the sidebar
+    var room: CGFloat = 0  // left room for the title row's buttons when the sidebar is hidden
+    var top: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -944,11 +985,16 @@ private struct ToolColumn: View {
                 Button { sessions.toggle(tool) } label: { InkIcon("close", size: 14).frame(width: 24, height: 24).contentShape(Rectangle()) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help(close).accessibilityLabel(close)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
+            .padding(.leading, 12 + room)
+            .padding(.trailing, 12)
+            .padding(.top, 10 + top)
             .padding(.bottom, 6)
             switch tool {
-            case .browser: BrowserPane(browser: task.browser, root: task.workspace.root).id(task.id) // each session has its own
+            case .browser:
+                BrowserPane(browser: task.browser, root: task.workspace.root, full: sessions.browserFull) {
+                    withAnimation(.spring(duration: 0.35)) { sessions.browserFull.toggle() }
+                }
+                .id(task.id) // each session has its own
             case .terminal: TerminalPane(shell: task.terminal.shell).id(task.id) // one shell per session
             }
         }
@@ -977,6 +1023,8 @@ private struct ToolColumn: View {
 private struct BrowserPane: View {
     @Bindable var browser: Browser
     let root: URL
+    var full = false
+    let toggleFull: () -> Void
     private static let prompt = "Address, project file or search"
 
     var body: some View {
@@ -1005,9 +1053,22 @@ private struct BrowserPane: View {
                 .frame(height: 28)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(0.06)))
                 .padding(.horizontal, 4)
-                button("external", "Open in your browser", enabled: browser.url != nil) {
-                    if let url = browser.url { NSWorkspace.shared.open(url) }
+                button("expand", full ? "Leave full screen (Esc)" : "Full screen", enabled: true, action: toggleFull)
+                    .keyboardShortcut(full ? .cancelAction : nil)
+                Menu {
+                    Button("Save a copy…") { browser.saveCopy() }.disabled(browser.url == nil)
+                    Button("Open in your default browser") { browser.openInDefaultBrowser() }.disabled(browser.url == nil)
+                    Divider()
+                    Button(full ? "Leave full screen" : "Full screen", action: toggleFull)
+                } label: {
+                    InkIcon("more", size: 14).frame(width: 26, height: 26).contentShape(Rectangle())
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .foregroundStyle(.secondary)
+                .help("More")
+                .accessibilityLabel("More")
             }
             .padding(.horizontal, 8)
             .padding(.bottom, 8)
@@ -1136,6 +1197,7 @@ private struct ActionRow: View {
     let allow: () -> Void
     let refuse: () -> Void
     let undo: () -> Void
+    var open: (() -> Void)? = nil // an .html file he wrote: a click shows it in the browser
 
     private var isCommand: Bool { action.words.hasPrefix("Run ") }
     private var isDelete: Bool { action.words.hasPrefix("Delete") }
@@ -1143,7 +1205,12 @@ private struct ActionRow: View {
     var body: some View {
         HStack(spacing: 10) {
             InkIcon(icon, size: 17).foregroundStyle(.secondary).frame(width: 18)
-            Text(action.words).font(.system(size: 15, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+            if let open {
+                Button(action: open) { Text(action.words).font(.system(size: 15, design: .monospaced)).lineLimit(1).truncationMode(.middle) }
+                    .buttonStyle(.plain).help("Open in the browser")
+            } else {
+                Text(action.words).font(.system(size: 15, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+            }
             Spacer(minLength: 8)
             switch action.state {
             case .asking:

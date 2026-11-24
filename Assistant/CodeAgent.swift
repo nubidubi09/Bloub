@@ -184,6 +184,9 @@ nonisolated struct Workspace: Sendable {
     private var memory = ""      // what he remembers that matters for this request
     private(set) var entries: [Entry] = []
     private(set) var working = false
+    private(set) var queued: [String] = [] // messages you wrote while he worked: sent one by one when he is done
+    private var runTask: Task<Void, Never>?
+    private var stopRequested = false
     private(set) var thinkingNow = "" // the summary of what he thinks right now, while he works (Ben, 24 Nov)
     private var asking: UUID?         // the request waiting for its answer: a late piece of an older one is dropped
     private(set) var planWaiting = false // plan first: Bloub showed his plan and waits for your OK
@@ -293,17 +296,39 @@ nonisolated struct Workspace: Sendable {
         }
         working = true
         planWaiting = false
-        Task {
+        stopRequested = false
+        runTask = Task {
             if let brain, !brain.pages.isEmpty { memory = await brain.context(for: text) }
             await run()
             asking = nil
             thinkingNow = ""
             working = false
             didChange?()
+            if !queued.isEmpty { send(queued.removeFirst()) } // the next message you queued
             let said = entries.last { if case .bloub = $0.kind { true } else { false } }
             if case .bloub(let answer) = said?.kind { await brain?.learn(question: text, answer: answer) }
         }
     }
+
+    /// Stop (Ben, 24 Nov): ends what he is doing after the step he is in. Anything waiting for your OK or your answer
+    /// counts as "no".
+    func stop() {
+        guard working else { return }
+        stopRequested = true
+        runTask?.cancel()
+        for (_, waiter) in waiting { waiter.resume(returning: false) }
+        waiting = [:]
+        for (_, waiter) in questions { waiter.resume(returning: "(stopped)") }
+        questions = [:]
+    }
+
+    /// A message for after he is done (the ↵ button, or Return while he works).
+    func queue(_ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty { queued.append(text) }
+    }
+
+    func unqueue(_ index: Int) { if queued.indices.contains(index) { queued.remove(at: index) } }
 
     /// "Add a skill…": reads the link and puts the review in this session, without asking Claude anything.
     func reviewSkill(_ link: String) {
@@ -353,12 +378,14 @@ nonisolated struct Workspace: Sendable {
         guard !working, let last = entries.last, case .failure = last.kind else { return }
         entries.removeLast()
         working = true
-        Task {
+        stopRequested = false
+        runTask = Task {
             await run()
             asking = nil
             thinkingNow = ""
             working = false
             didChange?()
+            if !queued.isEmpty { send(queued.removeFirst()) }
         }
     }
 
@@ -397,6 +424,10 @@ nonisolated struct Workspace: Sendable {
         var cited: [Source] = [], read: [Claude.Step] = [] // the pages behind his answer, for the sources line at the end
         do {
             for _ in 0..<40 { // a safety stop, not a plan: a task rarely needs this many rounds
+                if stopRequested || Task.isCancelled {
+                    entries.append(Entry(kind: .notice("Stopped.")))
+                    return
+                }
                 if budget.reached { // between his steps: nothing already done is cut off, nothing new is asked
                     entries.append(Entry(kind: .limit(budget.limitMessage)))
                     return
@@ -446,6 +477,10 @@ nonisolated struct Workspace: Sendable {
             }
             entries.append(Entry(kind: .notice("Bloub stopped after 40 rounds. Tell him to go on if the task isn't done.")))
         } catch {
+            if stopRequested || Task.isCancelled { // the stop cut the request short: not an error
+                entries.append(Entry(kind: .notice("Stopped.")))
+                return
+            }
             let failure = error as? Claude.Failure ?? .network
             ErrorLog.record(failure, where: "code")
             entries.append(Entry(kind: .failure(failure.message)))

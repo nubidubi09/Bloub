@@ -74,6 +74,28 @@ import WebKit
         if let url { address = Self.shown(url, root: root) }
     }
 
+    /// "Save a copy…": the page as a file you choose where to keep. A project file is copied as it is; a web page is saved
+    /// as it looks now (its HTML).
+    func saveCopy() {
+        guard let url else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = url.isFileURL ? url.lastPathComponent : ((title.isEmpty ? "page" : title) + ".html")
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let target = panel.url else { return }
+        if url.isFileURL {
+            try? FileManager.default.removeItem(at: target)
+            try? FileManager.default.copyItem(at: url, to: target)
+        } else {
+            Task {
+                let html = (try? await view.evaluateJavaScript("'<!doctype html>\\n' + document.documentElement.outerHTML") as? String) ?? ""
+                try? html.write(to: target, atomically: true, encoding: .utf8)
+            }
+        }
+    }
+
+    /// "Open in your default browser".
+    func openInDefaultBrowser() { if let url { NSWorkspace.shared.open(url) } }
+
     func back() { view.goBack() }
     func forward() { view.goForward() }
     func reload() { view.reload() }

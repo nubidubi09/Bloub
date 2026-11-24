@@ -276,6 +276,7 @@ struct StopButton: View {
                 .background(Circle().fill(.primary))
         }
         .buttonStyle(.plain)
+        .growsOnHover()
         .keyboardShortcut(.escape, modifiers: [])
         .help("Stop (Esc)")
         .accessibilityLabel("Stop answering")

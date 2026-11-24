@@ -234,20 +234,6 @@ extension SkillStore {
     }
 }
 
-extension SkillStore {
-    /// A sent message with its skill lit up like the chip it was before sending (Ben, 24 Nov): "/explain-code" on the
-    /// same soft tint, then your words. A message without a skill is just its text.
-    func highlighted(_ text: String, here: [Skill] = []) -> AttributedString {
-        var all = AttributedString(text)
-        guard let chip = chip(in: text, here: here) else { return all }
-        let length = min(text.count, chip.skill.name.count + 1) // the slash and the name
-        let end = all.index(all.startIndex, offsetByCharacters: length)
-        all[all.startIndex..<end].backgroundColor = bloubTint.opacity(0.22)
-        all[all.startIndex..<end].font = .system(size: 17, weight: .medium)
-        return all
-    }
-}
-
 /// What the menu does when a line is picked. The window sets these; the typing boxes only call them.
 @MainActor final class SlashActions {
     static let shared = SlashActions()
@@ -374,19 +360,38 @@ private struct SlashMenuHost: View {
 /// A picked skill, in front of what you type.
 struct SkillChip: View {
     let name: String
-    let remove: () -> Void
+    var remove: (() -> Void)? = nil // nil once the message is sent: the chip stays, without the ×
 
     var body: some View {
         HStack(spacing: 6) {
             InkIcon("bookmark", size: 14)
             Text(name).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
-            Button(action: remove) { InkIcon("close", size: 10) }
-                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove skill \(name)")
+            if let remove {
+                Button(action: remove) { InkIcon("close", size: 10) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove skill \(name)")
+            }
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bloubTint.opacity(0.22)))
-        .padding(.vertical, 6)
+        .padding(.vertical, remove == nil ? 0 : 6)
+    }
+}
+
+/// What you sent: the skill you used as the same blue chip with its icon (Ben, 24 Nov), then your words.
+struct SentText: View {
+    let text: String
+    var here: [Skill] = []
+
+    var body: some View {
+        if let chip = SkillStore.shared.chip(in: text, here: here) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                SkillChip(name: chip.skill.name)
+                Text(chip.typed.trimmingCharacters(in: .whitespacesAndNewlines)).textSelection(.enabled)
+            }
+        } else {
+            Text(text).textSelection(.enabled)
+        }
     }
 }
 

@@ -229,6 +229,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
         code.terminalOpen = true
         code.adopt(task)
         task.send("Build me a simple portfolio page and show it to me.")
+        if CommandLine.arguments.contains("-browserFull") { // the browser over everything but the sidebar, for its picture
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [code] in code.browserFull = true }
+        }
         if CommandLine.arguments.contains("-typeAddress") { // types a project file into the address bar, then Return
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 func field(in view: NSView) -> NSTextField? {
@@ -611,6 +614,7 @@ struct ChatView: View {
     @State private var pending: [Attachment] = [] // files waiting to go with your next question
     @State private var refused: String?          // why the last file couldn't be attached
     @State private var dropping = false
+    @State private var viewport: CGFloat = 0     // the message area's height, for the room under the newest message
     private let settings = SettingsStore.shared
 
     var body: some View {
@@ -667,13 +671,15 @@ struct ChatView: View {
                                 let busy = store.isBusy(chat.id)
                                 let last = message.id == chat.messages.last?.id
                                 let lastQuestion = message.id == chat.messages.last { $0.role == .user }?.id
-                                MessageRow(message: message, fresh: message.id == store.freshAnswer, home: message.id == home,
+                                MessageRow(message: message, fresh: message.id == store.freshAnswer && !store.typedOut.contains(message.id),
+                                           home: message.id == home,
                                            latest: (last || lastQuestion) && !busy,
                                            regenerate: last && message.role == .assistant && !busy ? { store.regenerate(chat.id) } : nil,
                                            edit: lastQuestion && !busy ? {
                                                if let back = store.takeBack(chat.id) { text = back.question; pending = back.attachments }
                                            } : nil,
                                            folder: store.attachmentsFolder, skills: chat.skills ?? [],
+                                           onTyped: { store.markTyped(message.id) },
                                            answer: { store.answerQuestion(chat.id, message: message.id, with: $0) },
                                            resolve: { store.resolveReview(chat.id, message: message.id, $0) })
                                     .id(message.id)
@@ -693,10 +699,14 @@ struct ChatView: View {
                         .frame(maxWidth: 720, alignment: .leading)
                         .padding(.horizontal, 28)
                         .padding(.vertical, 24)
+                        .padding(.bottom, viewport * 0.7) // room under the newest message: your question can sit at the top (Ben, 24 Nov)
                         .frame(maxWidth: .infinity)
                     }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
                     .onChange(of: chat.messages.count) {
-                        withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(chat.messages.last?.id, anchor: .bottom) }
+                        // Your question goes to the top, the answer writes itself below it, like Claude's.
+                        guard let last = chat.messages.last, last.role == .user else { return }
+                        withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(last.id, anchor: .top) }
                     }
                 }
             }
@@ -707,7 +717,10 @@ struct ChatView: View {
     private var input: some View {
         VStack(spacing: 0) {
             TypingRow(text: $text, prompt: "Ask Bloub", busy: store.isBusy(store.selected), here: store.selectedChat?.skills ?? [], send: send,
-                      stop: { if let id = store.selected { store.stop(id) } }, files: files)
+                      stop: { if let id = store.selected { store.stop(id) } }, files: files,
+                      queue: { if let id = store.selected { store.queue($0, in: id) } },
+                      queued: store.selected.flatMap { store.queued[$0] } ?? [],
+                      unqueue: { if let id = store.selected { store.unqueue($0, in: id) } })
             HStack(spacing: 12) { // under the typing row, like Code mode: model, effort, how full the memory is
                 Spacer()
                 ChipMenu(title: settings.model.name, options: AIModel.allCases.map { ($0, $0.name) }) { settings.model = $0 }
@@ -752,6 +765,7 @@ struct MessageRow: View {
     var edit: (() -> Void)? = nil       // only on your last question, when Bloub isn't busy
     var folder: URL? = nil              // where attached files are kept, to show them above your question
     var skills: [Skill] = []            // skills installed only for this chat: lit up when you used one
+    var onTyped: (() -> Void)? = nil                     // the answer finished typing itself out
     var answer: ((String) -> Void)? = nil                // your click on a question Bloub asked
     var resolve: ((ChatStore.SkillChoice) -> Void)? = nil // your answer about a skill he found
     @State private var hovering = false
@@ -772,9 +786,8 @@ struct MessageRow: View {
                 }
                 HStack {
                     Spacer(minLength: 80)
-                    Text(SkillStore.shared.highlighted(message.text, here: skills))
+                    SentText(text: message.text, here: skills)
                         .font(.system(size: 17))
-                        .textSelection(.enabled)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 11)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -852,6 +865,7 @@ struct MessageRow: View {
             .animation(.easeOut(duration: 0.25), value: settled)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
+            .onChange(of: typed) { if typed { onTyped?() } }
             .background { if home { WindowProbe(name: "home") } }
             .padding(.leading, Self.gutter)
         }

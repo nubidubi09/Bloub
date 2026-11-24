@@ -70,6 +70,7 @@ struct TypingBox: View {
     var files: TypingFiles? = nil
     @FocusState private var typing: Bool
     @State private var slash = SlashController()
+    @State private var dictation = Dictation()
 
     var body: some View {
         let chip = SkillStore.shared.chip(in: text)
@@ -90,6 +91,7 @@ struct TypingBox: View {
             HStack {
                 if let files { AttachButton(action: files.attach) }
                 Spacer()
+                MicButton(dictation: dictation, text: $text)
                 SendButton(empty: empty, action: send)
             }
         }
