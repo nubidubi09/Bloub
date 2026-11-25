@@ -699,7 +699,7 @@ struct CuriosityTests {
     }
 }
 
-@MainActor final class Said { var system = "" }
+@MainActor final class Said { var system = ""; var last = "" }
 
 @MainActor struct BrainTests {
     @Test func savesReadsAndForgets() throws {
@@ -749,13 +749,16 @@ struct CuriosityTests {
         let said = Said()
         let store = ChatStore(file: tempFolder().appending(path: "c.json"), asker: { model, system, turns, key in
             said.system = system
+            said.last = turns.last?.content ?? ""
             return fakeClaude(["Hi"])(model, system, turns, key)
         }, brain: brain)
         let id = store.newChat()
         store.ask("I go to school in Berlin. What's my dog called?", in: id)
         await until { brain.page("school") != nil }
-        #expect(said.system.contains("- dog [Unsorted]: Dog — Max")) // the index went along
-        #expect(said.system.contains("The dog is called Max."))     // and the picked page
+        #expect(said.last.contains("- dog [Unsorted]: Dog — Max")) // the index went along, in front of the question (caching)
+        #expect(said.last.contains("The dog is called Max."))      // and the picked page
+        #expect(said.last.hasSuffix("What's my dog called?"))
+        #expect(!said.system.contains("Max"))                      // the instructions stay the same from question to question
         #expect(brain.page("school")?.text == "Goes to school in Berlin.") // and he learned something new
         #expect((helper.sent.first?["model"] as? String) == "claude-haiku-5-5")
     }
@@ -1076,7 +1079,7 @@ import PDFKit
         #expect(c.thought == "Check the site first.\n\nThen answer.")
         #expect(c.blocks.first?["thinking"] as? String == "Check the site first." && c.blocks.first?["signature"] as? String == "sig")
         // Code mode gets it as one whole answer, as without streaming.
-        let whole = try JSONSerialization.jsonObject(with: c.answer(usage: (50, 20))) as? [String: Any]
+        let whole = try JSONSerialization.jsonObject(with: c.answer(usage: (50, 20, 0, 0))) as? [String: Any]
         #expect(whole?["stop_reason"] as? String == "end_turn")
         #expect((whole?["usage"] as? [String: Any])?["output_tokens"] as? Int == 20)
         #expect((whole?["content"] as? [[String: Any]])?.count == 2)
@@ -1595,8 +1598,8 @@ import PDFKit
         task.send("/explain-code look at hello.swift")
         await until { !task.working }
         let body = claude.sent.first
-        #expect((body?["system"] as? String)?.contains("Explain it in plain words.") == true)
-        let first = (body?["messages"] as? [[String: Any]])?.first?["content"] as? String
+        #expect(((body?["system"] as? [[String: Any]])?.first?["text"] as? String)?.contains("Explain it in plain words.") == true)
+        let first = ((body?["messages"] as? [[String: Any]])?.first?["content"] as? [[String: Any]])?.first?["text"] as? String
         #expect(first == "look at hello.swift")
     }
 }
@@ -1775,5 +1778,105 @@ import PDFKit
             #"{"type":"content_block_stop","index":0}"#,
         ] { got += try c.consume(JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]) }
         #expect(got == [.question("Which?", options: ["A", "B"])])
+    }
+}
+
+
+// MARK: Prompt caching (Ben, 25 Nov)
+
+@MainActor struct CacheTests {
+    private let cache: [String: Any] = ["type": "ephemeral"]
+
+    @Test func marksTheLastBlockOfAMessage() {
+        let text = Claude.marking([["role": "user", "content": "hello"]], at: 0)
+        let blocks = text[0]["content"] as? [[String: Any]]
+        #expect(blocks?.count == 1 && blocks?[0]["text"] as? String == "hello")
+        #expect((blocks?[0]["cache_control"] as? [String: String]) == ["type": "ephemeral"])
+
+        let results = Claude.marking([["role": "user", "content": [["type": "tool_result", "tool_use_id": "a", "content": "x"],
+                                                                     ["type": "tool_result", "tool_use_id": "b", "content": "y"]]]], at: 0)
+        let two = results[0]["content"] as? [[String: Any]]
+        #expect(two?[0]["cache_control"] == nil && two?[1]["cache_control"] != nil) // only the last one
+    }
+
+    @Test func leavesWhatCantCarryAMarkAlone() {
+        let messages: [[String: Any]] = [["role": "user", "content": ""], ["role": "assistant", "content": [["type": "thinking", "thinking": "hm"]]]]
+        let marked = Claude.marking(messages, at: 0)
+        #expect(marked[0]["content"] as? String == "")                                  // an empty text block can't be cached
+        let thought = Claude.marking(messages, at: 1)[1]["content"] as? [[String: Any]]
+        #expect(thought?[0]["cache_control"] == nil)                                    // nor a thinking block
+        #expect(Claude.marking(messages, at: -1).count == 2 && Claude.marking(messages, at: 5).count == 2) // no such message
+    }
+
+    @Test func oneHourAsksForOneHour() {
+        Claude.cacheHour = true
+        defer { Claude.cacheHour = false }
+        #expect((Claude.cachedSystem("x")[0]["cache_control"] as? [String: String]) == ["type": "ephemeral", "ttl": "1h"])
+        let blocks = Claude.marking([["role": "user", "content": "hi"]], at: 0)[0]["content"] as? [[String: Any]]
+        #expect((blocks?[0]["cache_control"] as? [String: String])?["ttl"] == "1h")
+    }
+
+    @Test func theMemoryNoteGoesInFrontOfTheQuestion() {
+        #expect(Claude.withMemory("", "Hi") == "Hi")
+        let with = Claude.withMemory("\n\nThe dog is Max.\n", "What is my dog called?")
+        #expect(with == "<memory>\nThe dog is Max.\n</memory>\n\nWhat is my dog called?")
+    }
+
+    @Test func readsTheCacheNumbersFromTheStream() throws {
+        var c = Claude.Collector()
+        let start = try c.consume(JSONSerialization.jsonObject(with: Data(
+            #"{"type":"message_start","message":{"usage":{"input_tokens":50,"cache_creation_input_tokens":200,"cache_read_input_tokens":1000,"output_tokens":1}}}"#.utf8)) as! [String: Any])
+        #expect(start == [.usage(input: 1250, output: 1), .cache(read: 1000, written: 200)]) // input is all of it
+        let end = try c.consume(JSONSerialization.jsonObject(with: Data(
+            #"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":40}}"#.utf8)) as! [String: Any])
+        #expect(end == [.usage(input: -1, output: 40)])                                    // nothing new about the input
+    }
+
+    @Test func costCountsCachedTokensAtTheirOwnPrice() {
+        // Sonnet: $2 in, $10 out. 100 fresh + 800 read (5%) + 100 written (125%) of 1,000 read in all.
+        let five = AIModel.sonnet.cost(input: 1000, output: 100, read: 800, written: 100, longCache: false)
+        let fiveWant: Double = (265.0 * 2.0 + 100.0 * 10.0) / 1_000_000.0
+        #expect(abs(five - fiveWant) < 1e-12)
+        let hour = AIModel.sonnet.cost(input: 1000, output: 100, read: 800, written: 100, longCache: true)
+        let hourWant: Double = (340.0 * 2.0 + 100.0 * 10.0) / 1_000_000.0
+        #expect(abs(hour - hourWant) < 1e-12)
+        let plain = AIModel.sonnet.cost(input: 1000, output: 100, longCache: false) // no cache: as before
+        let expected: Double = (1000.0 * 2.0 + 100.0 * 10.0) / 1_000_000.0
+        #expect(abs(plain - expected) < 1e-12)
+        let haiku = AIModel.haiku.cost(input: 1000, output: 0, read: 1000, longCache: false)  // Haiku reads at 10%
+        let haikuWant: Double = 100.0 * 0.10 / 1_000_000.0
+        #expect(abs(haiku - haikuWant) < 1e-12)
+    }
+
+    @Test func codeSendsACachedRequestAndPricesWhatCameBack() async {
+        let claude = ScriptedClaude([[["type": "text", "text": "ok"]]], usage: ["input_tokens": 100, "output_tokens": 10,
+                                                                                  "cache_read_input_tokens": 800, "cache_creation_input_tokens": 100])
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.budget = Budget(file: tempFolder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "cache-\(UUID().uuidString)")!)
+        task.send("hello")
+        await until { !task.working }
+        let body = claude.sent.first
+        let system = body?["system"] as? [[String: Any]]
+        #expect(system?.first?["cache_control"] != nil)                                   // tools and instructions
+        let last = ((body?["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.last
+        #expect(last?["cache_control"] != nil)                                            // and the conversation so far
+        #expect(task.lastRead == 1000)                                                    // all of it counts toward how full he is
+        #expect(abs(task.cost - AIModel.sonnet.cost(input: 1000, output: 10, read: 800, written: 100, longCache: false)) < 1e-12)
+    }
+
+    @Test func codeKeepsTheMemoryNoteInTheConversation() async {
+        let helper = ScriptedClaude([[["type": "text", "text": #"{"pages":["dog"]}"#]]])
+        let brain = Brain(folder: tempFolder(), caller: helper.call, key: "k")
+        brain.save(MemoryPage(slug: "dog", title: "Dog", summary: "Max", text: "The dog is called Max."))
+        let claude = ScriptedClaude([[["type": "text", "text": "ok"]], [["type": "text", "text": "ok"]]])
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.brain = brain
+        task.budget = Budget(file: tempFolder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "cache-\(UUID().uuidString)")!)
+        task.send("what is my dog called?")
+        await until { !task.working }
+        let instructions = ((claude.sent.first?["system"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+        #expect(!instructions.contains("Max"))                                            // not in the instructions
+        let first = ((claude.sent.first?["messages"] as? [[String: Any]])?.first?["content"] as? [[String: Any]])?.first?["text"] as? String
+        #expect(first?.contains("The dog is called Max.") == true && first?.hasSuffix("what is my dog called?") == true)
     }
 }

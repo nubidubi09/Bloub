@@ -25,6 +25,16 @@ nonisolated enum AIModel: String, CaseIterable, Codable {
         }
     }
 
+    /// What a request costs in dollars. `input` is everything Claude read; `read` of it came back from the cache
+    /// (a small part of the price: 5% on Opus and Sonnet, 10% on Haiku) and `written` was stored in it (125% for the
+    /// 5-minute cache, 200% for the 1-hour one). Docs read 25 Nov.
+    func cost(input: Int, output: Int, read: Int = 0, written: Int = 0, longCache: Bool = Claude.cacheHour) -> Double {
+        let fresh = Double(max(0, input - read - written))
+        let readRate = self == .haiku ? 0.10 : 0.05
+        let input = fresh + Double(read) * readRate + Double(written) * (longCache ? 2 : 1.25)
+        return (input * price.input + Double(output) * price.output) / 1_000_000
+    }
+
     var about: String {
         switch self {
         case .opus: "The most capable. $4 in / $20 out per million tokens."
@@ -86,6 +96,7 @@ enum ApprovalMode: String, CaseIterable, Codable {
     var model: AIModel { didSet { defaults.set(model.rawValue, forKey: "model") } }
     var approval: ApprovalMode { didSet { defaults.set(approval.rawValue, forKey: "approval") } }
     var typewriter: Bool { didSet { defaults.set(typewriter, forKey: "typewriter") } } // answers type themselves out
+    var cacheHour: Bool { didSet { defaults.set(cacheHour, forKey: "cacheHour"); Claude.cacheHour = cacheHour } } // prompt caching: 1 hour instead of 5 minutes
     var appearance: Appearance {
         didSet {
             defaults.set(appearance.rawValue, forKey: "appearance")
@@ -107,8 +118,10 @@ enum ApprovalMode: String, CaseIterable, Codable {
         approval = ApprovalMode(rawValue: defaults.string(forKey: "approval") ?? "") ?? .plan
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
         typewriter = defaults.object(forKey: "typewriter") as? Bool ?? true
+        cacheHour = defaults.bool(forKey: "cacheHour")
         key = isTestRun ? "" : Keychain.read(account: "ai-key") ?? "" // a rebuilt app makes macOS ask for your Mac password
         picture = NSImage(contentsOf: Self.pictureFile)
+        Claude.cacheHour = cacheHour
     }
 
     /// Lets you pick a picture (the Mac's own file picker), keeps a copy of it.
@@ -402,6 +415,11 @@ struct SettingsView: View {
             GlassPicker(selection: $settings.model, options: AIModel.allCases.map { ($0, $0.name) })
             Text(settings.model.about).font(.system(size: 14)).foregroundStyle(.secondary)
             LimitField(budget: .shared)
+            GlassPicker(selection: $settings.cacheHour, options: [(false, "Remember 5 minutes"), (true, "Remember 1 hour")])
+            Text(settings.cacheHour
+                 ? "Claude remembers the start of a conversation for an hour, so pauses cost nothing extra. Storing it costs twice the normal price, reading it back a twentieth to a tenth."
+                 : "Claude remembers the start of a conversation for 5 minutes. Storing it costs a quarter more than normal, reading it back a twentieth to a tenth. After a longer pause it is stored again.")
+                .font(.system(size: 14)).foregroundStyle(.secondary)
         case .usage:
             let budget = Budget.shared
             HStack(alignment: .top, spacing: 44) {

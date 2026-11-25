@@ -309,7 +309,11 @@ private nonisolated struct Saved: Codable {
         let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch) + Self.toolsGuidance + (skill?.skills.map(\.instructions).joined() ?? "")
         func start(_ memory: String) { // then he learns from the answer, quietly, after it arrived
             if stopping.remove(id) != nil { thinking.remove(id); return } // stopped while his memory was being read
-            let events = asker(model, system + memory, turns, key)
+            var asked = turns // the memory note goes in front of your newest question, not into the instructions (caching)
+            if !memory.isEmpty, let last = asked.last {
+                asked[asked.count - 1] = Claude.Turn(role: last.role, content: Claude.withMemory(memory, last.content), images: last.images, files: last.files)
+            }
+            let events = asker(model, system, asked, key)
             answering[id] = Task {
                 await receive(events, into: id, model: model)
                 answering[id] = nil
@@ -331,7 +335,7 @@ private nonisolated struct Saved: Codable {
 
     private func receive(_ events: AsyncThrowingStream<Claude.Event, Error>, into id: UUID, model: AIModel) async {
         var answer: UUID?, textAnswer: UUID? // the last message he wrote, and the last one that is words (a question comes after)
-        var input = 0, output = 0, searches = 0
+        var input = 0, output = 0, searches = 0, cacheRead = 0, cacheWritten = 0
         var steps: [Claude.Step] = [], sources: [Source] = []
         func say(_ text: String, notice: Bool = false, ask: Question? = nil, review: SkillReview? = nil) {
             var message = Message(role: .assistant, text: text, notice: notice ? true : nil)
@@ -366,6 +370,9 @@ private nonisolated struct Saved: Codable {
                 case .usage(let i, let o):
                     if i >= 0 { input = i }
                     output = o
+                case .cache(let r, let w):
+                    cacheRead = r
+                    cacheWritten = w
                 case .declined(let why): // throw away what came before; say why instead
                     if let answer { update(id) { $0.messages.removeAll { $0.id == answer } } }
                     answer = nil
@@ -408,7 +415,7 @@ private nonisolated struct Saved: Codable {
         if stopped, let answer = target, output == 0 { // stopped before Claude said how much he wrote: about 4 letters a token
             output = (chat(id)?.messages.first { $0.id == answer }?.text.count ?? 0) / 4
         }
-        let cost = Double(input) * model.price.input / 1_000_000 + Double(output) * model.price.output / 1_000_000
+        let cost = model.cost(input: input, output: output, read: cacheRead, written: cacheWritten)
             + Double(searches) * 0.01 // web search: $10 per 1,000
         liveSteps[id] = nil
         if sources.isEmpty { sources = Source.pagesRead(steps) } // no citations came: the pages he read are his sources

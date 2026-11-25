@@ -9,7 +9,8 @@ import Foundation
 nonisolated enum Claude {
     enum Event: Equatable {
         case text(String)
-        case usage(input: Int, output: Int)
+        case usage(input: Int, output: Int)      // input = everything Claude read, cached or not
+        case cache(read: Int, written: Int)      // of those input tokens: read back from the cache / stored in it
         case declined(String)
         case step(Step)                          // P4a: what Bloub does on the web, as it happens
         case source(title: String, url: String)  // a page a fact in the answer comes from
@@ -57,6 +58,38 @@ nonisolated enum Claude {
             case .reading(let url): "Read \(url.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "www.", with: ""))"
             }
         }
+    }
+
+    /// Prompt caching (Ben, 25 Nov): Claude remembers the unchanged start of a request for 5 minutes, or 1 hour if
+    /// Settings says so, and bills reading it back at a small part of the price. Set by `SettingsStore`.
+    nonisolated(unsafe) static var cacheHour = false
+    static var cache: [String: Any] { cacheHour ? ["type": "ephemeral", "ttl": "1h"] : ["type": "ephemeral"] }
+
+    /// The instructions as one cached block: with the tools before it, the part of a request that never changes.
+    static func cachedSystem(_ text: String) -> [[String: Any]] {
+        [["type": "text", "text": text, "cache_control": cache]]
+    }
+
+    /// The same messages with the last block of message `i` marked: everything up to it can be cached. A plain
+    /// string becomes one text block; an empty block can't carry the mark, so it is left alone.
+    static func marking(_ messages: [[String: Any]], at i: Int) -> [[String: Any]] {
+        guard messages.indices.contains(i) else { return messages }
+        var messages = messages
+        if let text = messages[i]["content"] as? String, !text.isEmpty {
+            messages[i]["content"] = [["type": "text", "text": text, "cache_control": cache]]
+        } else if var blocks = messages[i]["content"] as? [[String: Any]], !blocks.isEmpty,
+                  blocks[blocks.count - 1]["type"] as? String != "thinking" {
+            blocks[blocks.count - 1]["cache_control"] = cache
+            messages[i]["content"] = blocks
+        }
+        return messages
+    }
+
+    /// What Bloub remembers about you, as a note in front of your newest question rather than in his instructions:
+    /// the instructions stay the same from one question to the next, so the cache can keep the whole conversation.
+    static func withMemory(_ note: String, _ question: String) -> String {
+        let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return note.isEmpty ? question : "<memory>\n\(note)\n</memory>\n\n\(question)"
     }
 
     /// Claude's own web tools (docs read 24 Nov): the dynamic-filtering versions on Opus 5.5 and Sonnet 5.5, the basic
@@ -140,15 +173,18 @@ nonisolated enum Claude {
                     // A long search can pause (stop_reason "pause_turn" after 10 server rounds): then everything Bloub
                     // wrote so far goes back unchanged and Claude carries on by itself. At most three times.
                     var sofar: [[String: Any]] = []
-                    var used = (input: 0, output: 0, searches: 0)
+                    var used = (input: 0, output: 0, searches: 0, read: 0, written: 0)
                     var web = !webToolsRefused
                     var round = 0
                     while round < 4 {
+                        // Cached: tools and instructions, and the conversation up to your newest question (that one carries
+                        // this question's memory note, so the next request won't have it the same).
+                        let sent = turns.map(message) + (sofar.isEmpty ? [] : [["role": "assistant", "content": sofar]])
                         var body: [String: Any] = [
                             "model": model.rawValue,
                             "max_tokens": 16000,
-                            "system": system,
-                            "messages": turns.map(message) + (sofar.isEmpty ? [] : [["role": "assistant", "content": sofar]]),
+                            "system": cachedSystem(system),
+                            "messages": marking(sent, at: sent.count - 2),
                             "stream": true,
                         ]
                         body["tools"] = (web ? webTools(model) : []) + clientTools()
@@ -169,7 +205,7 @@ nonisolated enum Claude {
                             throw failure(status: status, body: Data(text.utf8))
                         }
                         var collector = Collector(numbering: sofar.isEmpty ? [] : nil)
-                        var now = (input: 0, output: 0)
+                        var now = (input: 0, output: 0, read: 0, written: 0)
                         for try await line in bytes.lines {
                             guard line.hasPrefix("data:"),
                                   let json = try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any]
@@ -180,6 +216,10 @@ nonisolated enum Claude {
                                     if i >= 0 { now.input = i }
                                     now.output = o
                                     continuation.yield(.usage(input: used.input + now.input, output: used.output + now.output))
+                                case .cache(let r, let w):
+                                    now.read = r
+                                    now.written = w
+                                    continuation.yield(.cache(read: used.read + r, written: used.written + w))
                                 case .searches(let n):
                                     continuation.yield(.searches(used.searches + n))
                                 default:
@@ -187,7 +227,8 @@ nonisolated enum Claude {
                                 }
                             }
                         }
-                        used = (used.input + now.input, used.output + now.output, used.searches + collector.searches)
+                        used = (used.input + now.input, used.output + now.output, used.searches + collector.searches,
+                                used.read + now.read, used.written + now.written)
                         guard collector.stop == "pause_turn" else { break }
                         sofar += collector.blocks
                         round += 1
@@ -223,13 +264,14 @@ nonisolated enum Claude {
             throw failure(status: status, body: Data(text.utf8))
         }
         var collector = Collector(numbering: nil) // no citation numbers: Code shows its sources as a line
-        var usage = (input: 0, output: 0)
+        var usage = (input: 0, output: 0, read: 0, written: 0)
         do {
             for try await line in bytes.lines {
                 guard line.hasPrefix("data:"),
                       let event = try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any] else { continue }
                 for got in try collector.consume(event) {
-                    if case .usage(let i, let o) = got { usage = (i >= 0 ? i : usage.input, o) }
+                    if case .usage(let i, let o) = got { usage.input = i >= 0 ? i : usage.input; usage.output = o }
+                    if case .cache(let r, let w) = got { usage.read = r; usage.written = w }
                     if case .thinking = got { thinking?(collector.thought) }
                 }
             }
@@ -261,6 +303,7 @@ nonisolated enum Claude {
         private var cited: [Int: [Int]] = [:]     // which numbered sources each text block cites
         private var urls: [String] = []           // numbered sources, in order
         private let numbers: Bool
+        private var uncached = 0, read = 0, written = 0 // this request's input, as the API splits it
 
         /// `numbering`: nil after a pause (the earlier round already numbered its sources; numbers would restart).
         init(numbering: [String]? = []) {
@@ -272,7 +315,7 @@ nonisolated enum Claude {
             switch event["type"] as? String {
             case "message_start":
                 let usage = (event["message"] as? [String: Any])?["usage"] as? [String: Any]
-                return [.usage(input: usage?["input_tokens"] as? Int ?? 0, output: usage?["output_tokens"] as? Int ?? 0)]
+                return counts(usage, output: usage?["output_tokens"] as? Int ?? 0, startOfRequest: true)
             case "content_block_start":
                 guard let block = event["content_block"] as? [String: Any] else { return [] }
                 blocks.append(block)
@@ -334,9 +377,7 @@ nonisolated enum Claude {
             case "message_delta":
                 var events: [Event] = []
                 if let usage = event["usage"] as? [String: Any] {
-                    if let output = usage["output_tokens"] as? Int {
-                        events.append(.usage(input: usage["input_tokens"] as? Int ?? -1, output: output))
-                    }
+                    if let output = usage["output_tokens"] as? Int { events += counts(usage, output: output, startOfRequest: false) }
                     if let server = usage["server_tool_use"] as? [String: Any], let n = server["web_search_requests"] as? Int, n > 0 {
                         searches = n
                         events.append(.searches(n))
@@ -357,11 +398,27 @@ nonisolated enum Claude {
             }
         }
 
+        /// Input is "uncached + read + written": the three numbers the API reports (the later ones, in message_delta,
+        /// only when they changed). `.cache` follows only when the API said anything about the cache.
+        private mutating func counts(_ usage: [String: Any]?, output: Int, startOfRequest: Bool) -> [Event] {
+            let fresh = usage?["input_tokens"] as? Int
+            let r = usage?["cache_read_input_tokens"] as? Int, w = usage?["cache_creation_input_tokens"] as? Int
+            if let fresh { uncached = fresh }
+            if let r { read = r }
+            if let w { written = w }
+            let known = fresh != nil || r != nil || w != nil
+            var events: [Event] = [.usage(input: known || startOfRequest ? uncached + read + written : -1, output: output)]
+            if r != nil || w != nil { events.append(.cache(read: read, written: written)) }
+            return events
+        }
+
         /// The whole answer as the API gives it without streaming: blocks, why it stopped, what it used.
-        func answer(usage: (input: Int, output: Int)) throws -> Data {
+        func answer(usage: (input: Int, output: Int, read: Int, written: Int)) throws -> Data {
             try JSONSerialization.data(withJSONObject: [
                 "content": blocks, "stop_reason": stop ?? "end_turn",
-                "usage": ["input_tokens": usage.input, "output_tokens": usage.output,
+                // as the API gives it: input_tokens is only the part that was not cached
+                "usage": ["input_tokens": usage.input - usage.read - usage.written, "output_tokens": usage.output,
+                          "cache_read_input_tokens": usage.read, "cache_creation_input_tokens": usage.written,
                           "server_tool_use": ["web_search_requests": searches]],
             ])
         }
