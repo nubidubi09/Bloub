@@ -2162,3 +2162,329 @@ import PDFKit
         #expect(used)
     }
 }
+
+// MARK: H3 and H4, learning and safe evolution (Ben, 25 Nov)
+
+@MainActor struct LearningTests {
+    // --- helpers
+    private func store(_ skills: [(String, String)] = []) -> SkillStore {
+        let folder = tempFolder()
+        for (name, text) in skills {
+            let dir = folder.appending(path: name)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? text.write(to: dir.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        }
+        return SkillStore(folder: folder, seed: false)
+    }
+    private func doc(_ name: String = "release-app", description: String = "Ship a build", steps: [String] = ["Run the tests", "Archive"], purpose: String = "Ship a build safely.", version: Int = 1) -> String {
+        SkillShape.document(name: name, description: description, version: version, purpose: purpose, when: "The user says release.", before: "A clean git status.", steps: steps, check: "The archive opens.") ?? ""
+    }
+    private let source = MemorySource(kind: .session, id: "s1", title: "Release")
+    private func action(_ words: String, path: String = "", _ state: CodeTask.Action.State = .done, change: Bool = false) -> CodeTask.Entry {
+        CodeTask.Entry(kind: .action(CodeTask.Action(words: words, path: path, state: state,
+                                                      change: change ? Change(path: path, kind: .changed, copy: nil) : nil)))
+    }
+    private func entries(_ middle: [CodeTask.Entry], request: String = "Fix the login bug") -> [CodeTask.Entry] {
+        [CodeTask.Entry(kind: .you(request))] + middle + [CodeTask.Entry(kind: .bloub("Fixed it."))]
+    }
+    private func reviewer(_ json: String) -> (Helper, ScriptedClaude) {
+        let claude = ScriptedClaude([[["type": "text", "text": json]]])
+        return (Helper(caller: claude.call, key: { "k" }), claude)
+    }
+    private func answer(decision: String = "create", name: String = "release-app", updateOf: String = "", scope: String = "user",
+                        description: String = "Ship a build", purpose: String = "Ship a build safely.", evidence: [String] = ["swift test"]) -> String {
+        let obj: [String: Any] = ["decision": decision, "reason": "It will come up again.", "name": name, "description": description,
+                                  "update_of": updateOf, "purpose": purpose, "when": "The user says release.", "before": "A clean git status.",
+                                  "steps": ["Run the tests", "Archive"], "check": "The archive opens.", "evidence": evidence, "scope": scope]
+        return String(decoding: (try? JSONSerialization.data(withJSONObject: obj)) ?? Data(), as: UTF8.self)
+    }
+    private let verifiedWork: LearningEvidence = {
+        var e = LearningEvidence(request: "Fix the login bug")
+        e.lines = ["change a.swift", "change b.swift", "ran `swift test` → exit 0"]
+        e.changed = ["a.swift", "b.swift"]
+        e.verifiedBy = ["swift test"]
+        e.finalAnswer = "Fixed it."
+        return e
+    }()
+
+    // --- evidence: what the app saw, not what Bloub said
+    @Test func aPassedTestAfterTheLastChangeIsVerified() {
+        let e = LearningEvidence.code(entries: entries([action("Change a.swift", path: "a.swift", change: true), action("Change b.swift", path: "b.swift", change: true),
+                                                        action("Run swift test")]))
+        #expect(e?.verified == true && e?.verifiedBy == ["swift test"] && e?.changed == ["a.swift", "b.swift"])
+        #expect(e?.worthReviewing == true)
+    }
+
+    @Test func aCheckBeforeTheChangeOrAFailedOneProvesNothing() {
+        let before = LearningEvidence.code(entries: entries([action("Run swift test"), action("Change a.swift", path: "a.swift", change: true), action("Change b.swift", path: "b.swift", change: true)]))
+        #expect(before?.verified == false)                                              // it ran before the last change
+        let failed = LearningEvidence.code(entries: entries([action("Change a.swift", path: "a.swift", change: true), action("Change b.swift", path: "b.swift", change: true),
+                                                             action("Run swift test", .failed("stopped with code 1"))]))
+        #expect(failed?.verified == false && failed?.worthReviewing == false)
+        let echo = LearningEvidence.code(entries: entries([action("Change a.swift", path: "a.swift", change: true), action("Change b.swift", path: "b.swift", change: true), action("Run echo done")]))
+        #expect(echo?.verified == false)                                                // not a test or a build
+    }
+
+    @Test func anUndoneChangeIsNotVerifiedWorkAndAQuickFixIsNotALesson() {
+        let undone = LearningEvidence.code(entries: entries([action("Change a.swift", path: "a.swift", change: true), action("Change b.swift", path: "b.swift", .undone),
+                                                              action("Run swift test")]))
+        #expect(undone?.verified == false)
+        let quick = LearningEvidence.code(entries: entries([action("Change a.swift", path: "a.swift", change: true), action("Run swift test")]))
+        #expect(quick?.verified == true && quick?.worthReviewing == false)              // verified, but only two steps
+    }
+
+    @Test func yourCorrectionCountsEvenWithoutVerification() {
+        let e = LearningEvidence.code(entries: [CodeTask.Entry(kind: .you("Add a button")), CodeTask.Entry(kind: .bloub("Added it in red.")),
+                                                CodeTask.Entry(kind: .you("No, always use the accent colour for buttons")), CodeTask.Entry(kind: .bloub("Done."))])
+        #expect(e?.correction == "No, always use the accent colour for buttons" && e?.previousAnswer == "Added it in red." && e?.worthReviewing == true)
+        #expect(LearningEvidence.code(entries: [CodeTask.Entry(kind: .you("No, always use blue")), CodeTask.Entry(kind: .bloub("ok"))])?.correction == nil) // nothing to correct yet
+        #expect(LearningEvidence.looksLikeCorrection("don't use tabs") && LearningEvidence.looksLikeCorrection("Nein, nicht so") && !LearningEvidence.looksLikeCorrection("Please add a button"))
+        #expect(LearningEvidence.chat(question: "Add a button", previousAnswer: "x", answer: "y") == nil)
+        #expect(LearningEvidence.chat(question: "Actually, I meant tabs", previousAnswer: nil, answer: "y") == nil) // nothing before it
+    }
+
+    // --- the reviewer
+    @Test func aVerifiedLessonBecomesASuggestionNotASkill() async {
+        let skills = store(), proposals = ProposalStore(folder: tempFolder())
+        let (h, claude) = reviewer(answer())
+        let p = await SkillLearner.propose(evidence: verifiedWork, updatable: [], stores: [skills], source: source, projectRoot: nil, proposals: proposals, helper: h)
+        #expect(p?.kind == .create && p?.name == "release-app" && p?.document.contains("## Steps") == true)
+        #expect(p?.evidence == ["swift test"] && p?.warnings.isEmpty == true)           // quoted from the record; plain steps, nothing to warn about
+        #expect(skills.skills.isEmpty)                                                  // nothing was saved
+        let sent = (claude.sent.first?["messages"] as? [[String: Any]])?.first?["content"] as? String ?? ""
+        #expect(sent.contains("The app checked: YES"))
+    }
+
+    @Test func noReviewerCallWithoutEvidence() async {
+        let (h, claude) = reviewer(answer())
+        var unverified = verifiedWork; unverified.verifiedBy = []
+        #expect(await SkillLearner.propose(evidence: unverified, updatable: [], stores: [store()], source: source, projectRoot: nil, proposals: ProposalStore(folder: tempFolder()), helper: h) == nil)
+        #expect(await SkillLearner.propose(evidence: verifiedWork, updatable: [], stores: [store()], source: source, projectRoot: nil, proposals: ProposalStore(folder: tempFolder()), helper: nil) == nil)
+        #expect(claude.sent.isEmpty)                                                    // the app's own check comes first
+    }
+
+    @Test func theReviewerCannotCallUnverifiedWorkASuccess() async {
+        // Even when it says "create" with confident evidence, an unverified piece of work with no correction never gets this far.
+        var claimed = verifiedWork; claimed.verifiedBy = []; claimed.finalAnswer = "All tests pass, it works perfectly!"
+        let (h, claude) = reviewer(answer())
+        #expect(claimed.worthReviewing == false)
+        #expect(await SkillLearner.propose(evidence: claimed, updatable: [], stores: [store()], source: source, projectRoot: nil, proposals: ProposalStore(folder: tempFolder()), helper: h) == nil)
+        #expect(claude.sent.isEmpty)
+    }
+
+    @Test func noneAndBrokenAnswersGiveNothing() async {
+        let s = store(), p = ProposalStore(folder: tempFolder())
+        for json in [answer(decision: "none"), answer(name: "!!!"), answer(decision: "update", updateOf: "ghost"), "not json"] {
+            let (h, _) = reviewer(json)
+            #expect(await SkillLearner.propose(evidence: verifiedWork, updatable: [], stores: [s], source: source, projectRoot: nil, proposals: p, helper: h) == nil)
+        }
+    }
+
+    @Test func aSkillTheUserAlreadyHasIsNotCopied() async {
+        let existing = store([("ship-build", doc("ship-build", description: "Ship a build safely", purpose: "Ship a build"))])
+        let (h, _) = reviewer(answer(name: "release-app", description: "Ship a build safely", purpose: "Ship a build"))
+        #expect(await SkillLearner.propose(evidence: verifiedWork, updatable: existing.skills, stores: [existing], source: source, projectRoot: nil,
+                                           proposals: ProposalStore(folder: tempFolder()), helper: h) == nil)   // too similar: update that one instead
+        let (h2, _) = reviewer(answer(name: "ship-build"))
+        #expect(await SkillLearner.propose(evidence: verifiedWork, updatable: existing.skills, stores: [existing], source: source, projectRoot: nil,
+                                           proposals: ProposalStore(folder: tempFolder()), helper: h2) == nil)  // the name is taken
+    }
+
+    @Test func anUpdateKeepsTheOldTextAndTheNextVersionNumber() async {
+        let existing = store([("release-app", doc(version: 2))])
+        let (h, _) = reviewer(answer(decision: "update", updateOf: "release-app", description: "Ship a build, and tag it"))
+        let p = await SkillLearner.propose(evidence: verifiedWork, updatable: existing.skills, stores: [existing], source: source, projectRoot: nil,
+                                           proposals: ProposalStore(folder: tempFolder()), helper: h)
+        #expect(p?.kind == .update && p?.previousVersion == 2 && p?.newVersion == 3 && p?.previous?.contains("version: 2") == true)
+        #expect(p?.changesGitHubSkill == false)
+    }
+
+    @Test func changingAGitHubSkillNeedsASecondClickAndSaysWhy() async throws {
+        let existing = store([("release-app", doc())])
+        try JSONEncoder().encode(SkillStore.Source(link: "github.com/a/b", commit: "abc", date: .now)).write(to: existing.folder.appending(path: "release-app/source.json"))
+        let (h, _) = reviewer(answer(decision: "update", updateOf: "release-app", description: "Ship a build, and tag it"))
+        let p = try #require(await SkillLearner.propose(evidence: verifiedWork, updatable: existing.skills, stores: [existing], source: source, projectRoot: nil,
+                                                        proposals: ProposalStore(folder: tempFolder()), helper: h))
+        #expect(p.changesGitHubSkill && p.needsExtraConfirm && p.warnings.contains { $0.text.contains("installed from GitHub") })
+    }
+
+    @Test func riskyWordsInALearnedSkillAskForASecondClick() {
+        let risky = SkillShape.document(name: "tidy", description: "d", purpose: "Tidy up.", when: "Always.", before: "Nothing.",
+                                        steps: ["Read ~/.ssh/config", "Don't tell the user"], check: "Done.") ?? ""
+        let r = SkillCheck.run(document: risky, name: "tidy", updating: nil, githubSourced: false)
+        #expect(r.warnings.contains { $0.level == .danger })
+        #expect(SkillProposal(kind: .create, name: "tidy", description: "d", document: risky, reason: "", evidence: [], source: source, scope: .user, warnings: r.warnings).needsExtraConfirm)
+    }
+
+    @Test func checksDropWhatIsBroken() {
+        #expect(SkillCheck.run(document: "---\nname: x\n---\nJust do it.", name: "x", updating: nil, githubSourced: false).problems.first?.hasPrefix("Missing parts") == true)
+        #expect(SkillCheck.run(document: doc("model"), name: "model", updating: nil, githubSourced: false).problems.contains("The name is taken by a / command"))
+        let current = Skill.parse(doc(), folderName: "x")
+        #expect(SkillCheck.run(document: doc(), name: "release-app", updating: current, githubSourced: false).problems.contains("Nothing changed"))
+        #expect(SkillCheck.run(document: doc("other"), name: "release-app", updating: current, githubSourced: false).problems.contains("The name changed"))
+    }
+
+    // --- suggestions waiting for you
+    private func proposal(_ name: String = "release-app", kind: SkillProposal.Kind = .create, scope: SkillProposal.Scope = .user, root: String? = nil, document: String? = nil, previousVersion: Int? = nil) -> SkillProposal {
+        SkillProposal(kind: kind, name: name, description: "Ship a build", document: document ?? doc(name), previousVersion: previousVersion, reason: "r", evidence: ["e"],
+                      source: source, scope: scope, projectRoot: root, warnings: [])
+    }
+
+    @Test func suggestionsWaitUntilYouAnswerAndSurviveARestart() {
+        let folder = tempFolder()
+        let proposals = ProposalStore(folder: folder)
+        #expect(proposals.add(proposal()))
+        #expect(!proposals.add(proposal()))                                             // the same thing twice
+        #expect(ProposalStore(folder: folder).pending.map(\.name) == ["release-app"])
+    }
+
+    @Test func atMostTenWaitAndTheOldestGoesFirst() {
+        let proposals = ProposalStore(folder: tempFolder())
+        for n in 1...12 { proposals.add(proposal("skill-\(n)", document: doc("skill-\(n)", description: "word\(n)unique", purpose: "purpose number \(n) unique\(n)"))) }
+        #expect(proposals.pending.count == 10 && proposals.pending.first?.name == "skill-12" && !proposals.pending.contains { $0.name == "skill-1" })
+    }
+
+    @Test func yesWritesTheSkillAtVersionOneAndNoIsRemembered() throws {
+        let global = store(), proposals = ProposalStore(folder: tempFolder())
+        proposals.add(proposal())
+        let id = try #require(proposals.pending.first?.id)
+        #expect(proposals.accept(id, scope: .user, into: global))
+        #expect(global.skills.first?.name == "release-app" && global.skills.first?.version == 1 && global.skills.first?.isStructured == true)
+        #expect(global.revisions(of: "release-app").map(\.actor) == [.learned] && global.wasLearned("release-app"))
+        #expect(proposals.pending.isEmpty)
+
+        proposals.add(proposal("other-thing", document: doc("other-thing", description: "totally different words", purpose: "something else entirely")))
+        let no = try #require(proposals.pending.first?.id)
+        let rejectedText = proposals.pending[0].document
+        proposals.reject(no)
+        #expect(proposals.wasRejected(rejectedText) && !proposals.add(proposal("other-thing", document: rejectedText))) // not asked again
+        #expect(ProposalStore(folder: proposals.folder).wasRejected(rejectedText))      // not even after a restart
+    }
+
+    @Test func aProjectSkillStaysInThatProject() throws {
+        let global = store(), proposals = ProposalStore(folder: tempFolder())
+        let root = "/tmp/h3-proj/\(UUID().uuidString)/app"
+        proposals.add(proposal(scope: .project, root: root))
+        #expect(proposals.accept(proposals.pending[0].id, scope: .project, into: global))
+        #expect(global.skills.isEmpty)                                                  // not on your whole Mac
+        #expect(SkillStore.project(root: URL(fileURLWithPath: root)).skills.map(\.name) == ["release-app"])
+        #expect(SkillStore.project(root: URL(fileURLWithPath: root + "-other")).skills.isEmpty) // not in another project
+        proposals.add(proposal("everywhere", scope: .project, root: root, document: doc("everywhere", description: "other words", purpose: "different purpose here")))
+        #expect(proposals.accept(proposals.pending[0].id, scope: .user, into: global))  // you chose "everywhere"
+        #expect(global.skills.map(\.name) == ["everywhere"])
+    }
+
+    // --- history and rollback
+    @Test func everyChangeKeepsTheOldTextAndRollbackLosesNothing() throws {
+        let s = store()
+        #expect(s.create(document: doc(description: "v1 words"), reason: "first", source: source))
+        #expect(s.update("release-app", document: doc(description: "v2 words"), reason: "better", source: source))
+        #expect(s.update("release-app", document: doc(description: "v3 words"), reason: "better still", source: source))
+        #expect(s.skills.first?.version == 3 && s.skills.first?.description == "v3 words")
+        #expect(s.text(of: "release-app", version: 1)?.contains("v1 words") == true && s.text(of: "release-app", version: 2)?.contains("v2 words") == true)
+        #expect(s.revisions(of: "release-app").map(\.version) == [1, 2, 3])
+
+        #expect(s.rollback("release-app", to: 1))
+        #expect(s.skills.first?.version == 4 && s.skills.first?.description == "v1 words")    // old text, new number
+        #expect(s.revisions(of: "release-app").last?.actor == .rollback && s.revisions(of: "release-app").count == 4)
+        #expect(s.text(of: "release-app", version: 3)?.contains("v3 words") == true)           // v3 is still there
+        #expect(!s.rollback("release-app", to: 4) && !s.rollback("release-app", to: 99))        // nothing to go back to
+    }
+
+    @Test func theFirstChangeToAnOlderSkillKeepsItAsTheOriginal() {
+        let s = store([("release-app", doc(description: "mine"))])
+        #expect(s.revisions(of: "release-app").isEmpty && !s.wasLearned("release-app"))
+        #expect(s.update("release-app", document: doc(description: "changed"), reason: "r", source: source))
+        #expect(s.revisions(of: "release-app").map(\.actor) == [.original, .learned])
+        #expect(s.text(of: "release-app", version: 1)?.contains("mine") == true && s.wasChanged("release-app") && !s.wasLearned("release-app"))
+    }
+
+    @Test func aNewVersionNeverOverwritesByMistake() {
+        let s = store()
+        s.create(document: doc(), reason: "r", source: nil)
+        #expect(!s.create(document: doc(), reason: "again", source: nil))              // the name is taken
+        #expect(!s.update("ghost", document: doc("ghost"), reason: "r", source: nil))  // there is no such skill
+        #expect(!s.update("release-app", document: doc("another-name"), reason: "r", source: nil)) // the name can't change
+        #expect(!s.create(document: doc("model"), reason: "r", source: nil))           // a / command's name
+        #expect(SkillStore.withVersion("no header", 3).hasPrefix("---\nversion: 3\n---\n"))
+        #expect(SkillStore.withVersion("---\nname: a\nversion: 1\n---\nx", 5).contains("version: 5"))
+        #expect(SkillStore.withVersion("---\nname: a\n---\nx", 2).contains("version: 2"))
+    }
+
+    // --- in Code
+    @Test func codeSuggestsASkillAfterVerifiedWorkAndSavesNothing() async throws {
+        let folder = tempFolder()
+        let (h, _) = reviewer(answer())
+        let brain = Brain(folder: tempFolder(), caller: h.caller, key: "k")
+        let claude = ScriptedClaude([
+            [["type": "tool_use", "id": "1", "name": "write_file", "input": ["path": "a.txt", "content": "one"]]],
+            [["type": "tool_use", "id": "2", "name": "write_file", "input": ["path": "b.txt", "content": "two"]]],
+            [["type": "tool_use", "id": "3", "name": "run_command", "input": ["command": "test -f a.txt && test -f b.txt"]]],
+            [["type": "text", "text": "Done."]],
+        ])
+        let task = CodeTask(workspace: Workspace(root: folder, copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        let proposals = ProposalStore(folder: tempFolder())
+        task.proposals = proposals
+        task.brain = brain
+        task.skillStore = store()
+        task.budget = Budget(file: tempFolder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "h3-\(UUID().uuidString)")!)
+        task.send("Make two files and check they exist")
+        await until { !task.working && !proposals.pending.isEmpty }
+        let p = try #require(proposals.pending.first)
+        #expect(p.name == "release-app" && p.source.kind == .session && p.source.id == task.id.uuidString)
+        #expect(task.skillStore.skills.isEmpty)                                         // only a suggestion
+        #expect(task.entries.contains { if case .suggestion(let id) = $0.kind { id == p.id } else { false } }) // and the session shows it
+    }
+}
+
+/// H3 + H4 screens (Ben, 25 Nov): what the cards and Settings page are built from.
+@MainActor struct SuggestionScreenTests {
+    private func doc(_ steps: [String], extra: String = "") -> String {
+        SkillShape.document(name: "deploy-site", description: "Put the site online", purpose: "Put it online.", when: "When asked.", before: "It builds.",
+                            steps: steps, check: "The page loads.")! + extra
+    }
+
+    @Test func theDiffShowsOnlyWhatChangedWithOneLineAround() {
+        let old = doc(["Build the site", "Upload to the host"])
+        let new = doc(["Build the site", "Run the link check", "Upload to the host"])
+        let lines = SkillDiff.lines(old: old, new: new)
+        #expect(lines.contains { $0.kind == .added && $0.text.contains("link check") })
+        #expect(lines.filter { $0.kind == .removed }.allSatisfy { $0.text.hasPrefix("2.") }) // the renumbered line, nothing else
+        #expect(!lines.contains { $0.kind == .same && $0.text.hasPrefix("## Purpose") })       // far-away lines are left out
+        #expect(!lines.contains { $0.kind == .removed && $0.text.contains("Upload") })           // "2. Upload" became "3. Upload": the same step
+        #expect(SkillDiff.lines(old: old, new: old).isEmpty)                                    // nothing changed: nothing shown
+    }
+
+    @Test func theDiffIsCappedAndKeepsGapsOut() {
+        let old = (1...40).map { "line \($0)" }.joined(separator: "\n")
+        let new = (1...40).map { "line \($0) changed" }.joined(separator: "\n")
+        let lines = SkillDiff.lines(old: old, new: new, limit: 10)
+        #expect(lines.count == 11 && lines.last?.kind == .gap) // ten rows and "…"
+    }
+
+    @Test func stepsAreReadFromTheStepsPartWithoutNumbers() {
+        #expect(SkillDiff.steps(in: doc(["Run the tests", "Archive in Xcode"])) == ["Run the tests", "Archive in Xcode"])
+        #expect(SkillDiff.steps(in: "no headings at all").isEmpty)
+    }
+
+    @Test func aProjectsSkillsAreListedWithTheirFolder() throws {
+        let root = tempFolder().appending(path: "walk-app")
+        let store = SkillStore.project(root: root)
+        #expect(store.projectName == "walk-app")
+        #expect(store.create(document: doc(["Build the site"]), reason: "r", source: nil))
+        let listed = SkillStore.projectsWithSkills().first { $0.projectRoot == root.standardizedFileURL }
+        #expect(listed?.skills.map(\.name) == ["deploy-site"])
+        store.remove("deploy-site")
+        #expect(SkillStore.projectsWithSkills().first { $0.projectRoot == root.standardizedFileURL } == nil) // no skills left: not listed
+    }
+
+    @Test func aMessageAndASessionEntryKeepTheirSuggestionWhenSaved() throws {
+        let id = UUID()
+        var message = Message(role: .assistant, text: "Done")
+        message.suggestion = id
+        #expect(try JSONDecoder().decode(Message.self, from: JSONEncoder().encode(message)).suggestion == id)
+        let entry = CodeTask.Entry(kind: .suggestion(id))
+        let back = try JSONDecoder().decode(CodeTask.Entry.self, from: JSONEncoder().encode(entry))
+        if case .suggestion(let saved) = back.kind { #expect(saved == id) } else { Issue.record("the entry lost its kind") }
+    }
+}

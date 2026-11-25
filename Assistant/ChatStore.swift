@@ -21,6 +21,7 @@ nonisolated struct Message: Codable, Identifiable, Equatable, Sendable {
     var searches: Int?             // web searches it took ($10 per 1,000)
     var ask: Question?             // Bloub asks you something, with quick answers (Ben, 24 Nov)
     var review: SkillReview?       // a skill from GitHub waiting for your answer (P7b)
+    var suggestion: UUID?          // a skill Bloub suggests after this answer, waiting for your answer (H3)
 }
 
 /// A web page a fact in an answer comes from.
@@ -144,6 +145,7 @@ private nonisolated struct Saved: Codable {
     private(set) var typedOut: Set<UUID> = []       // answers that finished typing themselves: a row built again doesn't type them again
     func markTyped(_ id: UUID) { typedOut.insert(id) }
     @ObservationIgnored var skillStore = SkillStore.shared
+    @ObservationIgnored var proposals = ProposalStore.shared // H3: what he learned, waiting for your answer
     @ObservationIgnored var skillFetch: SkillFetcher.Fetch = SkillFetcher.live // tests bring their own
     private(set) var thinking: Set<UUID> = []
     private(set) var liveSteps: [UUID: [Claude.Step]] = [:] // web steps while Bloub hasn't written anything yet
@@ -324,6 +326,18 @@ private nonisolated struct Saved: Codable {
                     ask(next, in: id)
                 }
                 if let reply = chat(id)?.messages.last, reply.role == .assistant, reply.notice != true, reply.stopped != true {
+                    if settings.learns, let evidence = LearningEvidence.chat(question: question, previousAnswer: turns.dropLast().last { $0.role == "assistant" }?.content, answer: reply.text) {
+                        let source = MemorySource(kind: .chat, id: id.uuidString, title: chat(id)?.title ?? "Chat")
+                        if let proposal = await SkillLearner.propose(evidence: evidence, updatable: skillStore.skills, stores: [skillStore], source: source,
+                                                                      projectRoot: nil, proposals: proposals, helper: brain?.helper), proposals.add(proposal) {
+                            update(id) { c in
+                                if let i = c.messages.firstIndex(where: { $0.id == reply.id }) { c.messages[i].suggestion = proposal.id }
+                            }
+                        }
+                    }
+                    if CommandLine.arguments.contains("-suggestionDemo"), let demo = proposals.pending.first(where: { $0.kind == .create }) { // for its picture
+                        update(id) { c in if let i = c.messages.firstIndex(where: { $0.id == reply.id }) { c.messages[i].suggestion = demo.id } }
+                    }
                     await brain?.learn(question: question, answer: reply.text,
                                        source: MemorySource(kind: .chat, id: id.uuidString, title: chat(id)?.title ?? "Chat"))
                 }

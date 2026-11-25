@@ -96,6 +96,7 @@ enum ApprovalMode: String, CaseIterable, Codable {
     var model: AIModel { didSet { defaults.set(model.rawValue, forKey: "model") } }
     var approval: ApprovalMode { didSet { defaults.set(approval.rawValue, forKey: "approval") } }
     var typewriter: Bool { didSet { defaults.set(typewriter, forKey: "typewriter") } } // answers type themselves out
+    var learns: Bool { didSet { defaults.set(learns, forKey: "learns") } } // H3: Bloub may suggest skills from verified work and your corrections
     var cacheHour: Bool { didSet { defaults.set(cacheHour, forKey: "cacheHour"); Claude.cacheHour = cacheHour } } // prompt caching: 1 hour instead of 5 minutes
     var appearance: Appearance {
         didSet {
@@ -119,6 +120,7 @@ enum ApprovalMode: String, CaseIterable, Codable {
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
         typewriter = defaults.object(forKey: "typewriter") as? Bool ?? true
         cacheHour = defaults.bool(forKey: "cacheHour")
+        learns = defaults.object(forKey: "learns") as? Bool ?? true
         key = isTestRun ? "" : Keychain.read(account: "ai-key") ?? "" // a rebuilt app makes macOS ask for your Mac password
         picture = NSImage(contentsOf: Self.pictureFile)
         Claude.cacheHour = cacheHour

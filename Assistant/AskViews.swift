@@ -203,29 +203,43 @@ struct SkillTextSheet: View {
     }
 }
 
-/// Settings → Skills: what is installed for every chat, where it came from, and how to remove it. A skill stays exactly
-/// as you reviewed it: nothing updates it by itself.
+/// Settings → Skills (H3 + H4, Ben 25 Nov): the switch for suggestions, the suggestions still waiting for your answer,
+/// every skill with its version and who made it, and each skill's history with "Roll back". Rolling back writes the old
+/// text as a new version, so nothing is ever lost. Nothing changes a skill without your yes.
 struct SkillsPage: View {
+    @Bindable var settings = SettingsStore.shared
     private let store = SkillStore.shared
+    private let proposals = ProposalStore.shared
+    @State private var reviewing: UUID? = CommandLine.arguments.contains("-suggestionOpen") && !CommandLine.arguments.contains("-historyOnly") ? ProposalStore.shared.pending.first?.id : nil
+    // (-suggestionOpen opens the first suggestion and a history, for pictures)
+    @State private var historyOf: String? = CommandLine.arguments.contains("-suggestionOpen") ? SkillStore.shared.folder.lastPathComponent + "/run-tests" : nil // "<folder>/<skill>": one history open at a time
+    @State private var viewing: Viewing?
+
+    private struct Viewing: Identifiable { let id = UUID(); let name: String; let text: String }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(store.skills) { skill in
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(skill.name).font(.system(size: 15, weight: .semibold))
-                        if !skill.description.isEmpty { Text(skill.description).font(.system(size: 14)).foregroundStyle(.secondary) }
-                        Text(store.source(of: skill.name).map { "From \($0.link) · \($0.commit) · installed \($0.date.formatted(.dateTime.day().month(.abbreviated)))" }
-                             ?? "Made on this Mac")
-                            .font(.system(size: 12.5)).foregroundStyle(.tertiary)
-                    }
-                    Spacer(minLength: 8)
-                    Button("Remove") { store.remove(skill.name) }.buttonStyle(SolidButtonStyle()).help("Delete this skill from this Mac")
+            Toggle(isOn: $settings.learns) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Let Bloub suggest skills").font(.system(size: 15, weight: .semibold))
+                    Text("After work that passed a test or build, and when you correct him. He never saves one without your yes. A small helper (Haiku) reads the record and costs a tiny amount each time.")
+                        .font(.system(size: 13.5)).foregroundStyle(.secondary)
                 }
-                .padding(12)
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.1)))
             }
+            .toggleStyle(.switch)
+            .padding(12)
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.1)))
+            if !proposals.pending.isEmpty {
+                label("Waiting for your answer · \(proposals.pending.count)")
+                ForEach(proposals.pending) { waiting($0) }
+            }
+            label("Your skills")
+            ForEach(store.skills) { skillRow($0, in: store) }
             if store.skills.isEmpty { Text("No skills yet.").foregroundStyle(.secondary) }
+            ForEach(SkillStore.projectsWithSkills(), id: \.folder) { project in
+                label("Only in the project “\(project.projectName)”")
+                ForEach(project.skills) { skillRow($0, in: project) }
+            }
             Button { SlashActions.shared.addSkill() } label: { Label("Add a skill from GitHub…", ink: "plus", size: 16) }
                 .buttonStyle(.plain).padding(.top, 4)
             Button { NSWorkspace.shared.open(store.folder) } label: { Label("Show the skills folder in Finder", ink: "folder", size: 16) }
@@ -234,5 +248,102 @@ struct SkillsPage: View {
                 .font(.system(size: 14)).foregroundStyle(.secondary)
         }
         .font(.system(size: 15))
+        .sheet(item: $viewing) { item in SkillTextPopup(name: item.name, text: item.text) { viewing = nil } }
+    }
+
+    private func label(_ words: String) -> some View {
+        Text(words.uppercased()).font(.system(size: 12.5)).foregroundStyle(.tertiary).padding(.top, 8).padding(.leading, 4)
+    }
+
+    private func waiting(_ p: SkillProposal) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Circle().fill(bloubTint).frame(width: 7, height: 7)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(p.name).font(.system(size: 15, weight: .semibold))
+                    Text((p.kind == .create ? "New skill" : "Update \(p.previousVersion ?? 1) → \(p.newVersion)")
+                         + " · from \(p.source.kind == .chat ? "chat" : "session") “\(p.source.title)”, \(p.date.formatted(.relative(presentation: .named)))")
+                        .font(.system(size: 13.5)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Button(reviewing == p.id ? "Close" : "Review") { withAnimation(.spring(duration: 0.3)) { reviewing = reviewing == p.id ? nil : p.id } }
+                    .buttonStyle(SolidButtonStyle())
+            }
+            if reviewing == p.id { SkillSuggestionView(id: p.id, alwaysOpen: true) }
+        }
+        .padding(12)
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.1)))
+    }
+
+    private func skillRow(_ skill: Skill, in store: SkillStore) -> some View {
+        let key = store.folder.lastPathComponent + "/" + skill.name
+        let revisions = store.revisions(of: skill.name)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(skill.name).font(.system(size: 15, weight: .semibold))
+                    if !skill.description.isEmpty { Text(skill.description).font(.system(size: 14)).foregroundStyle(.secondary) }
+                    meta(skill, in: store)
+                }
+                Spacer(minLength: 8)
+                if !revisions.isEmpty {
+                    Button { withAnimation(.spring(duration: 0.3)) { historyOf = historyOf == key ? nil : key } } label: {
+                        HStack(spacing: 6) { Text("History"); InkIcon("chevron-down", size: 11).rotationEffect(.degrees(historyOf == key ? 180 : 0)) }
+                    }
+                    .buttonStyle(SolidButtonStyle())
+                }
+                Button("Remove") { store.remove(skill.name) }.buttonStyle(SolidButtonStyle()).help("Delete this skill from this Mac")
+            }
+            if historyOf == key { history(revisions, of: skill, in: store) }
+        }
+        .padding(12)
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.1)))
+    }
+
+    private func meta(_ skill: Skill, in store: SkillStore) -> some View {
+        let version = " · version \(skill.version)"
+        let line: Text
+        if store.wasLearned(skill.name) { line = Text("Learned").foregroundStyle(bloubTint) + Text(version) }
+        else if let source = store.source(of: skill.name) {
+            line = Text("From \(source.link) · \(source.commit) · installed \(source.date.formatted(.dateTime.day().month(.abbreviated)))\(version)")
+        } else { line = Text("Made on this Mac\(version)") }
+        return line.font(.system(size: 12.5)).foregroundStyle(.secondary)
+    }
+
+    /// Newest first: each version with why it came to be and what taught it.
+    private func history(_ revisions: [SkillRevision], of skill: Skill, in store: SkillStore) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(revisions.reversed()) { revision in
+                let current = revision.version == skill.version
+                HStack(spacing: 12) {
+                    Circle().fill(current ? AnyShapeStyle(bloubTint) : AnyShapeStyle(.background)).frame(width: 9, height: 9)
+                        .overlay(Circle().strokeBorder(current ? bloubTint : Color.secondary, lineWidth: 2))
+                    Text("v\(revision.version)").fontWeight(.semibold).frame(width: 30, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(revision.reason).font(.system(size: 14))
+                        Text(source(of: revision) + (current ? " · current" : "")).font(.system(size: 12.5)).foregroundStyle(.tertiary)
+                    }
+                    Spacer(minLength: 8)
+                    Text(revision.date.formatted(.dateTime.day().month(.abbreviated))).font(.system(size: 12.5)).foregroundStyle(.tertiary)
+                    if !current {
+                        Button("View") { viewing = store.text(of: skill.name, version: revision.version).map { Viewing(name: "\(skill.name) · version \(revision.version)", text: $0) } }
+                            .buttonStyle(SolidButtonStyle())
+                        Button("Roll back") { store.rollback(skill.name, to: revision.version) }.buttonStyle(SolidButtonStyle())
+                            .help("Writes version \(revision.version) as a new version. Nothing is lost.")
+                    }
+                }
+                .padding(.vertical, 7)
+            }
+        }
+        .padding(.leading, 12)
+        .background(alignment: .leading) { Rectangle().fill(.primary.opacity(0.12)).frame(width: 2).padding(.leading, 16) }
+    }
+
+    private func source(of revision: SkillRevision) -> String {
+        switch revision.actor {
+        case .original: "Before Bloub's first change"
+        case .rollback: "You went back to an older version"
+        case .learned: revision.source.map { "Learned from \($0.kind == .chat ? "chat" : "session") “\($0.title)”" } ?? "Learned"
+        }
     }
 }

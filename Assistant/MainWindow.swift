@@ -873,6 +873,9 @@ struct MessageRow: View {
                 if let sources = message.sources, !sources.isEmpty {
                     SourcesLine(sources: sources).padding(.top, 2).opacity(settled ? 1 : 0).allowsHitTesting(settled)
                 }
+                if let suggestion = message.suggestion {
+                    SkillSuggestionView(id: suggestion).padding(.top, 4).opacity(settled ? 1 : 0).allowsHitTesting(settled)
+                }
                 HStack(spacing: 2) {
                     if message.stopped == true {
                         Text("Stopped").font(.system(size: 13)).foregroundStyle(.secondary).padding(.horizontal, 8)

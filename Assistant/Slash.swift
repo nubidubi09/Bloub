@@ -53,6 +53,7 @@ nonisolated struct Skill: Identifiable, Equatable, Sendable, Codable {
                                    seed: !isTestRun || CommandLine.arguments.contains("-typed") || CommandLine.arguments.contains("-ask") || CommandLine.arguments.contains("-layoutCustomize")) // pictures of the menu need skills
     let folder: URL
     private(set) var skills: [Skill] = []
+    private(set) var projectRoot: URL? // set for a project's own store: the folder its skills belong to
 
     /// Where an installed skill came from, kept next to its SKILL.md.
     struct Source: Codable, Equatable { var link: String; var commit: String; var date: Date }
@@ -63,6 +64,34 @@ nonisolated struct Skill: Identifiable, Equatable, Sendable, Codable {
         if seed, !FileManager.default.fileExists(atPath: folder.path) { Self.writeStarters(into: folder) }
         reload()
     }
+
+    /// The skills of one project folder (H3): learned there, for that folder only, apart from the ones on your whole Mac.
+    private static var projects: [String: SkillStore] = [:]
+    private static var projectBase: URL {
+        isTestRun ? URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-projectskills-\(shared.folder.lastPathComponent)")
+                  : URL.applicationSupportDirectory.appending(path: "Assistant/ProjectSkills")
+    }
+    static func project(root: URL) -> SkillStore {
+        let path = root.standardizedFileURL.path
+        if let known = projects[path] { return known }
+        let store = SkillStore(folder: projectBase.appending(path: Brain.projectFolderName(path)), seed: false)
+        store.projectRoot = root.standardizedFileURL
+        projects[path] = store
+        return store
+    }
+
+    /// The projects that have at least one learned skill, for Settings → Skills. Each keeps its folder's real path in a
+    /// small hidden file next to its skills.
+    static func projectsWithSkills() -> [SkillStore] {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: projectBase, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        return folders.compactMap { folder in
+            guard let path = try? String(contentsOf: folder.appending(path: ".project-root"), encoding: .utf8) else { return nil }
+            let store = project(root: URL(fileURLWithPath: path.trimmingCharacters(in: .whitespacesAndNewlines)))
+            return store.skills.isEmpty ? nil : store
+        }.sorted { $0.projectName.localizedCaseInsensitiveCompare($1.projectName) == .orderedAscending }
+    }
+
+    var projectName: String { projectRoot?.lastPathComponent ?? "" }
 
     func reload() {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []

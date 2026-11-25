@@ -125,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                     onHoldStart: { notch.startListening() },
                                     onHoldEnd: { notch.stopListening() })
         #if DEBUG
+        if CommandLine.arguments.contains("-suggestionDemo") { SuggestionDemo.seed() } // suggestions and a skill's history, for their pictures
         if CommandLine.arguments.contains("-cycleNotch") { // lets a test open and close the notch without a click
             notch.toggle()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { notch.toggle() }

@@ -159,6 +159,7 @@ nonisolated struct Workspace: Sendable {
             case limit(String)                 // the monthly limit is reached: with Change limit (P6)
             case ask(Question)                 // he asks you something, with quick answers (P7b)
             case review(SkillReview)           // a skill from GitHub waits for your answer (P7b)
+            case suggestion(UUID)              // a skill he suggests after verified work, waiting for your answer (H3)
         }
         var id = UUID()
         var kind: Kind
@@ -177,6 +178,8 @@ nonisolated struct Workspace: Sendable {
     var showBrowser: (() -> Void)? // opens the browser column when Bloub uses it
     @ObservationIgnored lazy var browser = Browser() // made the first time it is needed: a web view isn't free
     var brain: Brain?            // Bloub's memory of you
+    @ObservationIgnored var proposals = ProposalStore.shared // H3: what he learned, waiting for your answer
+    @ObservationIgnored var projectSkills: SkillStore { SkillStore.project(root: workspace.root) } // skills learned for this folder only
     @ObservationIgnored var projectBrain: Brain? { Brain.project(root: workspace.root) } // what he knows about this folder only (H1)
     @ObservationIgnored var budget = Budget.shared // tests bring their own
     @ObservationIgnored var skillStore = SkillStore.shared
@@ -303,7 +306,7 @@ nonisolated struct Workspace: Sendable {
             if let brain, !brain.pages.isEmpty { note += await brain.context(for: text) }
             if let project = projectBrain, !project.pages.isEmpty { note += await project.context(for: text, about: "this project folder") }
             // H2: skills he picks himself, unless you named one; they go in front of your message too
-            let chosen = skillsInUse.isEmpty ? await skillStore.pick(for: text, here: skills, helper: brain?.helper) : []
+            let chosen = skillsInUse.isEmpty ? await skillStore.pick(for: text, here: skills + projectSkills.skills, helper: brain?.helper) : []
             if let i = messages.lastIndex(where: { $0["role"] as? String == "user" }), var said = messages[i]["content"] as? String {
                 said = Claude.withMemory(note, said)
                 if !chosen.isEmpty { said = Claude.withSkills(SkillStore.block(chosen), said) }
@@ -317,7 +320,22 @@ nonisolated struct Workspace: Sendable {
             didChange?()
             if !queued.isEmpty { send(queued.removeFirst()) } // the next message you queued
             let said = entries.last { if case .bloub = $0.kind { true } else { false } }
+            if SettingsStore.shared.learns, let evidence = LearningEvidence.code(entries: entries), evidence.worthReviewing {
+                await learnSkill(from: evidence)
+            }
             if case .bloub(let answer) = said?.kind { await brain?.learn(question: text, answer: answer, source: MemorySource(kind: .session, id: id.uuidString, title: title), project: projectBrain) }
+        }
+    }
+
+    /// H3: after verified work, or a correction from you, the reviewer may suggest a skill. It waits for your answer.
+    private func learnSkill(from evidence: LearningEvidence) async {
+        let stores = [skillStore, projectSkills]
+        let source = MemorySource(kind: .session, id: id.uuidString, title: title)
+        if let proposal = await SkillLearner.propose(evidence: evidence, updatable: stores.flatMap(\.skills), stores: stores, source: source,
+                                                      projectRoot: workspace.root, proposals: proposals, helper: brain?.helper),
+           proposals.add(proposal) {
+            entries.append(Entry(kind: .suggestion(proposal.id)))
+            didChange?()
         }
     }
 

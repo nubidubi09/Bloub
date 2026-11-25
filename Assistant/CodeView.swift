@@ -516,6 +516,8 @@ private struct SessionView: View {
             QuestionBox(text: question.text, options: question.options, answer: question.answer) { task.answerQuestion(entry.id, with: $0) }
         case .review(let review):
             SkillReviewView(review: review) { task.resolveReview(entry.id, $0) }
+        case .suggestion(let id):
+            SkillSuggestionView(id: id)
         case .limit(let said):
             VStack(alignment: .leading, spacing: 6) {
                 Label(said, ink: "warning", size: 19).font(.system(size: 16)).foregroundStyle(.secondary)
