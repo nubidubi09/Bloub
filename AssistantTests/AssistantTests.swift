@@ -2678,7 +2678,18 @@ import PDFKit
     @Test func linksOnTheSameSiteRunFreelyAndOtherSitesAsk() {
         #expect(PageRules.clickRisk(link("Docs", "https://docs.example.com/docs"), current: here) == .free)
         #expect(PageRules.clickRisk(link("Pay now", "https://paypal.com/x"), current: here) == .asks(why: "Different site", host: "paypal.com"))
-        #expect(PageRules.clickRisk(link("Mail", "mailto:a@b.c"), current: here) == .free)   // not a web address: nothing to leave for
+        #expect(PageRules.clickRisk(link("Mail", "mailto:a@b.c"), current: here) != .free)   // not a normal address: asks
+        let local = URL(string: "file:///work/site/index.html")
+        #expect(PageRules.clickRisk(link("Next page", "file:///work/site/two.html"), current: local) == .free)
+    }
+
+    @Test func everyButtonAsksWhateverItIsCalled() {
+        let weiter = PageElement(id: 1, tag: "button", label: "Weiter")                    // not in a form, no risky word: it still asks
+        #expect(PageRules.clickRisk(weiter, current: here) == .asks(why: "Button", host: nil))
+        let scripted = PageElement(id: 2, tag: "a", label: "Weiter", href: "https://docs.example.com/search#", scripted: true)
+        #expect(PageRules.clickRisk(scripted, current: here) == .asks(why: "A link that runs something", host: nil))
+        #expect(PageRules.clickRisk(PageElement(id: 3, tag: "div", role: "button", label: ""), current: here) == .asks(why: "Button", host: nil))
+        #expect(PageRules.clickRisk(PageElement(id: 4, tag: "input", type: "checkbox", label: "Agree"), current: here) == .asks(why: "Click", host: nil))
     }
 
     @Test func submittingAndRiskyWordsAsk() {
@@ -2688,7 +2699,6 @@ import PDFKit
         #expect(PageRules.clickRisk(buy, current: here) == .asks(why: "Looks like “buy”", host: nil))
         let german = PageElement(id: 4, tag: "button", label: "Jetzt bestellen")
         #expect(PageRules.clickRisk(german, current: here) == .asks(why: "Looks like “bestellen”", host: nil))
-        #expect(PageRules.clickRisk(PageElement(id: 5, tag: "button", label: "Show more"), current: here) == .free)
         #expect(PageRules.clickRisk(PageElement(id: 6, tag: "input", type: "file", label: "Upload"), current: here) != .free) // never
     }
 
@@ -2840,6 +2850,7 @@ import PDFKit
         <form><input id="q" type="text" placeholder="Search" value="private-draft"><input type="password" name="pw" value="s3cret">
         <button type="submit">Go</button></form>
         <button id="b" onclick="document.getElementById('out').textContent='clicked'">Show more</button><div id="out"></div>
+        <a href="#" onclick="return false">Weiter</a> <a href="#h">Jump</a>
         <h2 id="h">Which chore?</h2><p>Hand over <span id="ce" contenteditable="true" role="textbox" data-ph="the chore" aria-labelledby="h"></span>.</p>
         </body></html>
         """
@@ -2854,6 +2865,8 @@ import PDFKit
         let go = try #require(list.first { $0.label == "Go" })
         #expect(go.submits && go.inForm)
         #expect(list.first { $0.label == "Partner" }?.href == "https://example.org/p")
+        #expect(list.first { $0.label == "Weiter" }?.scripted == true)                    // a link that is really a button
+        #expect(list.first { $0.label == "Jump" }?.scripted == false && list.first { $0.label == "Docs" }?.scripted == false)
     }
 
     @Test func itTypesAndClicksAndScrollsInThePage() async throws {

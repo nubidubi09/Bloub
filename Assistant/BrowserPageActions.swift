@@ -143,7 +143,8 @@ extension Browser {
             const label = (el.getAttribute('aria-label') || text || placeholder || by || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
             const submits = (tag === 'button' && type === 'submit' && !!form) || (tag === 'input' && (type === 'submit' || type === 'image'));
             out.push({ id: id, tag: tag, type: type, role: el.getAttribute('role') || '', label: label, name: el.getAttribute('name') || '',
-                       href: tag === 'a' ? el.href : null, inForm: !!form, submits: submits, autocomplete: el.getAttribute('autocomplete') || '', editable: editable });
+                       href: tag === 'a' ? el.href : null, inForm: !!form, submits: submits, autocomplete: el.getAttribute('autocomplete') || '', editable: editable,
+                       scripted: tag === 'a' && (['', '#'].includes((el.getAttribute('href') || '').trim()) || /^\s*javascript:/i.test(el.getAttribute('href') || '') || el.getAttribute('role') === 'button' || el.hasAttribute('onclick')) });
           }
           return JSON.stringify(out);
         })()

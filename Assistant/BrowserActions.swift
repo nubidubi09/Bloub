@@ -13,6 +13,7 @@ nonisolated struct PageElement: Codable, Equatable, Sendable {
     var submits = false       // a button or input that sends its form
     var autocomplete = ""
     var editable = false      // a contenteditable element (a "fill in the blank" span): typed into differently from an input
+    var scripted = false      // a link that is really a button: href "#" or javascript:, role=button or an onclick
 
     var isLink: Bool { tag == "a" || role == "link" }
     var isTextField: Bool {
@@ -25,8 +26,9 @@ nonisolated struct PageElement: Codable, Equatable, Sendable {
     var shortLabel: String { label.isEmpty ? (name.isEmpty ? tag : name) : label }
 }
 
-/// What the app decides before Bloub clicks or types (P4c, Ben 25 Nov: only risky actions ask). The app looks at the
-/// element; Bloub's own opinion about it never counts.
+/// What the app decides before Bloub clicks or types (P4c, Ben 25 Nov). Typing and every click ask; only scrolling and a
+/// plain link to a page on the same site run freely (a "Weiter" button can place an order, so no list of words is enough).
+/// The app looks at the element; Bloub's own opinion about it never counts.
 nonisolated enum PageRisk: Equatable, Sendable {
     case free                                  // runs without asking
     case asks(why: String, host: String?)      // waits for Allow; `host` when it is a move to another site
@@ -34,8 +36,7 @@ nonisolated enum PageRisk: Equatable, Sendable {
 }
 
 nonisolated enum PageRules {
-    /// A rule of thumb, not a guarantee: a button with an odd name can slip through (which is why you see a frame while
-    /// he works, and Stop). English and German.
+    /// Only used to say why a click asks ("Looks like pay"): every button asks anyway. English and German.
     static let riskyWords = ["buy", "pay", "order", "purchase", "checkout", "check out", "send", "post", "publish", "delete", "remove",
                              "sign in", "log in", "login", "sign up", "subscribe", "confirm", "submit", "transfer", "donate",
                              "kaufen", "bestellen", "bezahlen", "zahlen", "senden", "absenden", "veröffentlichen", "löschen",
@@ -52,7 +53,10 @@ nonisolated enum PageRules {
         if e.submits { return .asks(why: "Submits a form", host: nil) }
         let words = [e.label, e.name].joined(separator: " ").lowercased()
         if let word = riskyWords.first(where: { words.contains($0) }) { return .asks(why: "Looks like “\(word)”", host: nil) }
-        return .free
+        // shortcut: a plain-looking link can still have a script attached that the page does not show; ask for every link if that matters
+        if e.isLink, !e.scripted, let href = e.href, let url = URL(string: href), ["http", "https", "file"].contains(url.scheme?.lowercased() ?? ""),
+           url.host?.lowercased() == current?.host?.lowercased() { return .free }
+        return .asks(why: e.isLink ? "A link that runs something" : e.tag == "button" || e.role == "button" ? "Button" : "Click", host: nil)
     }
 
     static func typeRisk(_ e: PageElement) -> PageRisk {
