@@ -94,10 +94,15 @@ import os
         return HistoryIndex.docs(of: sessions, inFolder: folder, excluding: id) + (chatDocs?() ?? [])
     }
 
-    /// Your search in Code: where your words are in this folder's sessions and in your chats.
+    /// Your search in Code: where your words are in this folder's sessions and in your chats, and, by name only, the sessions
+    /// of other folders (Ben, 25 Nov). Their messages are never looked into.
     func historyHits(_ query: String) -> [HistoryHit] {
         guard let folder = (current?.workspace.root ?? self.folder)?.path else { return HistoryIndex.search(query, in: chatDocs?() ?? []) }
-        return HistoryIndex.search(query, in: historyDocs(folder: folder))
+        let here = URL(fileURLWithPath: folder).standardizedFileURL.path
+        let elsewhere = all.filter { $0.workspace.root.standardizedFileURL.path != here }.map {
+            HistoryDoc(kind: .session, id: $0.id.uuidString, title: $0.title, date: $0.entries.last?.date ?? .distantPast, texts: [], folder: $0.workspace.root.path)
+        }
+        return HistoryIndex.search(query, in: historyDocs(folder: folder) + elsewhere)
     }
 
     private func watch(_ task: CodeTask) {

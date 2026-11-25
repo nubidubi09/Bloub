@@ -2561,6 +2561,24 @@ import PDFKit
         #expect(use["name"] as? String == "search_history" && (use["input"] as? [String: Any])?["query"] as? String == "token refresh")
     }
 
+    @Test func codeSearchFindsOtherFoldersByNameOnlyAndNeverTheirMessages() {
+        let sessions = CodeSessions(file: tempFolder().appending(path: "s.json"))
+        sessions.chatDocs = { [] }
+        func task(_ first: String, _ more: String) -> CodeTask {
+            CodeTask(saved: CodeTask.Saved(id: UUID(), folder: tempFolder(), copies: tempFolder(), mode: .auto, model: .sonnet,
+                                           entries: [CodeTask.Entry(kind: .you(first)), CodeTask.Entry(kind: .bloub(more))],
+                                           messages: Data("[]".utf8), cost: 0, planApproved: false, lastRead: 0), key: "k")
+        }
+        let here = task("Add the token refresh", "done with the refresh")
+        let elsewhere = task("Fix the login", "the secret token refresh lives here")
+        sessions.adopt(elsewhere)
+        sessions.adopt(here) // the newest one is the one you are in
+        #expect(sessions.historyHits("login").map(\.title) == ["Fix the login"])                 // found by its name
+        #expect(sessions.historyHits("login").first?.snippet == "")                               // with nothing of its messages
+        #expect(sessions.historyHits("secret").isEmpty)                                          // its messages are never searched
+        #expect(sessions.historyHits("refresh").map(\.title) == ["Add the token refresh"])       // here: names and messages
+    }
+
     @Test func theToolIsOfferedOnlyWhenLookingBackIsOn() {
         func names(_ history: Bool) -> [String] { Claude.clientTools(history: history).compactMap { $0["name"] as? String } }
         #expect(names(true).contains("search_history") && !names(false).contains("search_history"))
