@@ -73,15 +73,12 @@ struct TypingBox: View {
     @State private var dictation = Dictation()
 
     var body: some View {
-        let chip = SkillStore.shared.chip(in: text)
-        let typed = Binding(get: { chip?.typed ?? text }, set: { new in text = chip.map { "/\($0.skill.name) " + new } ?? new })
         let empty = (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (files?.attachments.isEmpty ?? true)) || busy
         VStack(alignment: .leading, spacing: 10) {
             if let files, !files.attachments.isEmpty || files.refused != nil {
                 AttachTray(attachments: files.attachments, folder: files.folder, refused: files.refused, remove: files.remove)
             }
-            if let chip { SkillChip(name: chip.skill.name) { text = "" } }
-            TextField("Ask Bloub anything", text: typed, axis: .vertical)
+            TextField("Ask Bloub anything", text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 17))
                 .lineLimit(2...10)

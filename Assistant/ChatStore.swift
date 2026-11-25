@@ -49,6 +49,7 @@ nonisolated struct Chat: Codable, Identifiable, Equatable, Sendable {
     var unread = false
     var section: UUID?    // the section it was moved into; nil = Recent
     var skills: [Skill]?  // skills installed only for this chat
+    var draft: String?    // what you typed here and didn't send: it is still there when you come back (Ben, 24 Nov)
 
     init() {}
 
@@ -64,6 +65,7 @@ nonisolated struct Chat: Codable, Identifiable, Equatable, Sendable {
         unread = try c.decodeIfPresent(Bool.self, forKey: .unread) ?? false
         section = try c.decodeIfPresent(UUID.self, forKey: .section)
         skills = try c.decodeIfPresent([Skill].self, forKey: .skills)
+        draft = try c.decodeIfPresent(String.self, forKey: .draft)
     }
 
     var title: String {
@@ -123,6 +125,17 @@ private nonisolated struct Saved: Codable {
     private(set) var sections: [ChatSection] = []
     @ObservationIgnored var budget = Budget.shared // tests bring their own
     private(set) var queued: [UUID: [String]] = [:]  // messages written while he answers: sent one by one when he is done (Ben, 24 Nov)
+    /// The unsent text of a chat (or of the home screen, id nil). Kept apart from the chat's own change time.
+    func draft(_ id: UUID?) -> String {
+        guard let id else { return homeDraft }
+        return chat(id)?.draft ?? ""
+    }
+    func setDraft(_ id: UUID?, _ text: String) {
+        guard let id else { homeDraft = text; return }
+        if let i = chats.firstIndex(where: { $0.id == id }), chats[i].draft != (text.isEmpty ? nil : text) { chats[i].draft = text.isEmpty ? nil : text }
+    }
+    private(set) var homeDraft = ""
+
     func queue(_ text: String, in id: UUID) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.isEmpty { queued[id, default: []].append(text) }
@@ -288,12 +301,12 @@ private nonisolated struct Saved: Codable {
             turns[turns.count - 1] = Claude.Turn(role: "user", content: question, images: images, files: turns[turns.count - 1].files)
         }
         // A skill at the start of your question: Bloub follows it for this request, and sees the question without it.
-        let skill = skillStore.match(question, here: chat(id)?.skills ?? [])
+        let skill = skillStore.uses(question, here: chat(id)?.skills ?? [])
         if let skill, let last = turns.indices.last {
             turns[last] = Claude.Turn(role: "user", content: skill.rest.isEmpty ? "Please use this skill." : skill.rest,
                                       images: turns[last].images, files: turns[last].files)
         }
-        let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch) + Self.toolsGuidance + (skill?.skill.instructions ?? "")
+        let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch) + Self.toolsGuidance + (skill?.skills.map(\.instructions).joined() ?? "")
         func start(_ memory: String) { // then he learns from the answer, quietly, after it arrived
             if stopping.remove(id) != nil { thinking.remove(id); return } // stopped while his memory was being read
             let events = asker(model, system + memory, turns, key)
@@ -497,6 +510,18 @@ private nonisolated struct Saved: Codable {
             $0.pinned = false
         }
     }
+
+    /// Every chat as one Markdown text (Settings → Data → Export): newest first, your words and his, without the notices.
+    func exportMarkdown() -> String {
+        chats.sorted { $0.updated > $1.updated }.map { chat in
+            let lines = chat.messages.filter { $0.notice != true && $0.review == nil }.map { message in
+                (message.role == .user ? "**You:** " : "**Bloub:** ") + message.text
+            }
+            return "# \(chat.title)\n_\(chat.created.formatted(.dateTime.day().month(.wide).year()))_\n\n" + lines.joined(separator: "\n\n")
+        }.joined(separator: "\n\n---\n\n") + "\n"
+    }
+
+    func deleteAll() { for chat in chats { delete(chat.id) } }
 
     func delete(_ id: UUID) {
         answering[id]?.cancel()

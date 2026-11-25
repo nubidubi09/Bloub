@@ -276,6 +276,12 @@ final class MainWindow: NSObject, NSWindowDelegate {
         sidebarPreferences.position = .right
     }
 
+    func demoCustomize() {
+        code.openCode = true
+        overlays.customize = true
+        show()
+    }
+
     func demoSettings(_ page: SettingsPage) {
         overlays.settings = page
         show()
@@ -422,7 +428,7 @@ struct MainView: View {
                 .overlay(alignment: .topTrailing) {
                     if sidebarPreferences.position == .right { rightModePicker }
                 }
-            if overlays.settings == nil && !overlays.memory { FloatingBloub(place: place) } // over everything but the menus
+            if overlays.settings == nil && !overlays.memory && !overlays.customize { FloatingBloub(place: place) } // over everything but the menus
             OverlayLayer(store: store, code: code, overlays: overlays)
         }
         .onChange(of: store.selected) { history.visit(store.selected) }
@@ -439,7 +445,7 @@ struct MainView: View {
             slash.toggleTerminal = { if code.current != nil { code.toggle(.terminal) } }
             slash.addSkill = { overlays.ask(.addSkill, text: "") }
             slash.reviewLink = { link in // shows the review where you are: this session in Code, else this chat (a new one if none)
-                withAnimation(.spring(duration: 0.35)) { overlays.settings = nil; overlays.memory = false }
+                withAnimation(.spring(duration: 0.35)) { overlays.settings = nil; overlays.memory = false; overlays.customize = false }
                 if mode == .code, let task = code.current { task.reviewSkill(link) }
                 else { let id = store.selected ?? store.newChat(); mode = .chat; store.selected = id; store.reviewSkill(link, in: id) }
             }
@@ -489,6 +495,7 @@ struct MainView: View {
             withAnimation(.spring(duration: 0.35)) {
                 overlays.settings = nil
                 overlays.memory = false
+                overlays.customize = false
                 mode = new
             }
         })
@@ -555,7 +562,9 @@ struct MainView: View {
             ZStack {
                 Backdrop()
                 Group {
-                    if overlays.memory {
+                    if overlays.customize {
+                        CustomizeView(overlays: overlays)
+                    } else if overlays.memory {
                         MemoryPageView(brain: .shared, overlays: overlays)
                     } else if let page = overlays.settings {
                         SettingsView(settings: .shared, chats: store,
@@ -567,7 +576,7 @@ struct MainView: View {
                         }
                     }
                 }
-                .padding(.top, mode == .code && overlays.settings == nil && !overlays.memory ? 0 : rowRoom)
+                .padding(.top, mode == .code && overlays.settings == nil && !overlays.memory && !overlays.customize ? 0 : rowRoom)
                 .environment(\.layoutDirection, .leftToRight)
             }
         }
@@ -627,6 +636,9 @@ struct ChatView: View {
         }
         .acceptsAttachments(dropping: $dropping, urls: addFiles, image: addImage)
         .background(PasteCatcher(image: addImage))
+        .onAppear { if text.isEmpty { text = store.draft(store.selected) } }
+        .onChange(of: text) { store.setDraft(store.selected, text) } // your unsent words stay with this chat
+        .onChange(of: store.selected) { text = store.draft(store.selected); pending = []; refused = nil }
         #if DEBUG
         .onAppear { if !Self.debugFiles.isEmpty { addFiles(Self.debugFiles); Self.debugFiles = [] } }
         #endif
@@ -741,6 +753,7 @@ struct ChatView: View {
         guard !question.isEmpty || !pending.isEmpty, !store.isBusy(store.selected) else { return } // one question at a time
         let id = store.selected ?? store.newChat()
         let attachments = pending
+        store.setDraft(store.selected, "") // sent: the draft of where you were (the home screen, or this chat) is gone
         withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
             store.selected = id
             store.ask(question.isEmpty ? "Have a look at this." : question, in: id, attachments: attachments)

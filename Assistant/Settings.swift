@@ -85,6 +85,7 @@ enum ApprovalMode: String, CaseIterable, Codable {
     var bloubColor: Int { didSet { defaults.set(bloubColor, forKey: "bloubColor") } } // index into avatarColors
     var model: AIModel { didSet { defaults.set(model.rawValue, forKey: "model") } }
     var approval: ApprovalMode { didSet { defaults.set(approval.rawValue, forKey: "approval") } }
+    var typewriter: Bool { didSet { defaults.set(typewriter, forKey: "typewriter") } } // answers type themselves out
     var appearance: Appearance {
         didSet {
             defaults.set(appearance.rawValue, forKey: "appearance")
@@ -105,6 +106,7 @@ enum ApprovalMode: String, CaseIterable, Codable {
         model = AIModel(rawValue: defaults.string(forKey: "model") ?? "") ?? .opus
         approval = ApprovalMode(rawValue: defaults.string(forKey: "approval") ?? "") ?? .plan
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
+        typewriter = defaults.object(forKey: "typewriter") as? Bool ?? true
         key = isTestRun ? "" : Keychain.read(account: "ai-key") ?? "" // a rebuilt app makes macOS ask for your Mac password
         picture = NSImage(contentsOf: Self.pictureFile)
     }
@@ -288,12 +290,15 @@ struct Avatar: View {
 
 /// The pages of Settings, listed where your chats usually are.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case profile = "Profile", ai = "AI", usage = "Usage", skills = "Skills", code = "Code mode", shortcut = "Shortcut", sidebar = "Sidebar"
+    case profile = "Profile", general = "General", ai = "AI", usage = "Usage", skills = "Skills", code = "Code mode", shortcut = "Shortcut",
+         sidebar = "Sidebar", data = "Data"
     var id: Self { self }
 
     var icon: String {
         switch self {
         case .profile: "user"
+        case .general: "settings"
+        case .data: "folder"
         case .ai: "sparkle"
         case .usage: "usage"
         case .skills: "bookmark"
@@ -423,6 +428,10 @@ struct SettingsView: View {
             Button { ErrorLog.show() } label: { Label("Show error log in Finder", ink: "file", size: 16) }
                 .buttonStyle(.plain)
                 .padding(.top, 4)
+        case .general:
+            GeneralSettings(settings: settings)
+        case .data:
+            DataSettings(chats: chats, overlays: overlays)
         case .skills:
             SkillsPage()
         case .code:

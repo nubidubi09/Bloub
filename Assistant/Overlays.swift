@@ -8,6 +8,7 @@ import SwiftUI
         case renameChat(UUID), renameSection(UUID), newSection(moving: UUID?), deleteChat(UUID), deleteMemory(String?) // nil: everything
         case renameSession(UUID), deleteSession(UUID) // Code mode's sessions
         case addSkill // a GitHub link to a skill
+        case deleteAllChats
     }
 
     var hovered: Target?           // set by the sidebar rows as the pointer moves over them
@@ -15,10 +16,13 @@ import SwiftUI
     var dialog: Ask?
     var text = ""                  // what is typed into a dialog
     var settings: SettingsPage? {  // Settings open in the window on this page; nil = the chats
-        didSet { if settings != nil { memory = false } }
+        didSet { if settings != nil { memory = false; customize = false } }
     }
     var memory = false {           // Memory open in the window, like Settings: its folders on the left, a page on the right
-        didSet { if memory { settings = nil } }
+        didSet { if memory { settings = nil; customize = false } }
+    }
+    var customize = false {        // the Customize page: skills, connectors and plugins
+        didSet { if customize { settings = nil; memory = false } }
     }
     var memoryQuery = ""           // Memory's search
     var memoryPage: String?        // the page Memory shows (its slug); nil = the first one
@@ -246,7 +250,7 @@ struct GlassDialog: View {
 
     private var isDelete: Bool {
         switch ask {
-        case .deleteChat, .deleteMemory, .deleteSession: true
+        case .deleteChat, .deleteMemory, .deleteSession, .deleteAllChats: true
         default: false
         }
     }
@@ -259,6 +263,7 @@ struct GlassDialog: View {
         case .renameSection: "Rename section"
         case .renameSession: "Rename session"
         case .addSkill: "Add a skill"
+        case .deleteAllChats: "Delete all your chats?"
         case .deleteSession: "Delete this session?"
         case .newSection: "New section"
         case .deleteChat: "Delete this chat?"
@@ -270,6 +275,7 @@ struct GlassDialog: View {
     private var confirmTitle: String {
         switch ask {
         case .deleteChat, .deleteMemory(_?), .deleteSession: "Delete"
+        case .deleteAllChats: "Delete all"
         case .deleteMemory(nil): "Forget everything"
         case .newSection: "Create"
         case .addSkill: "Read it"
@@ -289,6 +295,7 @@ struct GlassDialog: View {
                 let section = store.addSection(name)
                 if let moving { store.move(moving, to: section) }
             case .addSkill: if !name.isEmpty { SlashActions.shared.reviewLink(name) }
+            case .deleteAllChats: store.deleteAll()
             case .deleteChat(let id): store.delete(id)
             case .renameSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.rename(task, to: name) }
             case .deleteSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.delete(task) }

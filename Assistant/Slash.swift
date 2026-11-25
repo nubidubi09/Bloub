@@ -47,7 +47,7 @@ nonisolated struct Skill: Identifiable, Equatable, Sendable, Codable {
 @MainActor @Observable final class SkillStore {
     static let shared = SkillStore(folder: isTestRun ? URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-skills-\(UUID().uuidString)")
                                                      : URL.applicationSupportDirectory.appending(path: "Assistant/Skills"),
-                                   seed: !isTestRun || CommandLine.arguments.contains("-typed") || CommandLine.arguments.contains("-ask")) // pictures of the menu need skills
+                                   seed: !isTestRun || CommandLine.arguments.contains("-typed") || CommandLine.arguments.contains("-ask") || CommandLine.arguments.contains("-layoutCustomize")) // pictures of the menu need skills
     let folder: URL
     private(set) var skills: [Skill] = []
 
@@ -74,13 +74,34 @@ nonisolated struct Skill: Identifiable, Equatable, Sendable, Codable {
     /// The skills for this chat or session: the ones on this Mac, and the ones installed only here.
     func available(_ here: [Skill]) -> [Skill] { skills + here.filter { h in !skills.contains { $0.name == h.name } } }
 
-    /// "/explain-code what does this do?" → that skill and "what does this do?"; nil if it doesn't start with a skill.
-    func match(_ text: String, here: [Skill] = []) -> (skill: Skill, rest: String)? {
-        guard text.hasPrefix("/") else { return nil }
-        let word = text.dropFirst().prefix { !$0.isWhitespace }
-        guard text.dropFirst(1 + word.count).first?.isWhitespace == true || text.count == 1 + word.count,
-              let skill = available(here).first(where: { $0.name == word.lowercased() }) else { return nil }
-        return (skill, String(text.dropFirst(1 + word.count)).trimmingCharacters(in: .whitespacesAndNewlines))
+    /// Every "/name" in what you typed that is one of your skills, anywhere in the text (Ben, 24 Nov), with where it sits.
+    func tokenRanges(in text: String, here: [Skill] = []) -> [(range: Range<String.Index>, skill: Skill)] {
+        let all = available(here)
+        var found: [(Range<String.Index>, Skill)] = []
+        var start: String.Index?
+        func close(at end: String.Index) {
+            guard let from = start else { return }
+            start = nil
+            let token = text[from..<end]
+            guard token.hasPrefix("/"), let skill = all.first(where: { $0.name == token.dropFirst().lowercased() }) else { return }
+            found.append((from..<end, skill))
+        }
+        for index in text.indices {
+            if text[index].isWhitespace { close(at: index) } else if start == nil { start = index }
+        }
+        close(at: text.endIndex)
+        return found
+    }
+
+    /// The skills you used in a message and your words without them: "explain /explain-code this" → explain-code, "explain this".
+    func uses(_ text: String, here: [Skill] = []) -> (skills: [Skill], rest: String)? {
+        let tokens = tokenRanges(in: text, here: here)
+        guard !tokens.isEmpty else { return nil }
+        var rest = text
+        for token in tokens.reversed() { rest.removeSubrange(token.range) }
+        rest = rest.replacingOccurrences(of: "[ \\t]{2,}", with: " ", options: .regularExpression)
+        var seen = Set<String>()
+        return (tokens.map(\.skill).filter { seen.insert($0.name).inserted }, rest.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// Saves a reviewed skill for every chat and session: its SKILL.md and where it came from. Only the text is kept.
@@ -190,15 +211,37 @@ nonisolated struct SlashItem: Identifiable, Equatable, Sendable {
     var id: String { title }
 }
 
+/// The "/word" you are typing, anywhere in the prompt (Ben, 24 Nov): the last word when it starts with "/", or the second
+/// step after "/model " or "/mode ". `before` is everything in front of it, so picking can swap just that part.
+nonisolated struct SlashToken: Equatable {
+    var before: String
+    var word: String       // first step: what follows the "/"
+    var command: String?   // second step: "model" or "mode"; `word` is then what you typed after it
+    var secondStep: Bool { command != nil }
+
+    static func active(in text: String) -> SlashToken? {
+        if let match = text.range(of: #"(^|\s)/(model|mode)[ \t]+\S*$"#, options: [.regularExpression, .caseInsensitive]) {
+            let found = text[match]
+            let slash = found.firstIndex(of: "/")!
+            let words = found[found.index(after: slash)...].split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            return SlashToken(before: String(text[..<slash]), word: words.count > 1 ? String(words[1]).trimmingCharacters(in: .whitespaces) : "",
+                              command: words.first.map { $0.lowercased() })
+        }
+        guard let last = text.last, !last.isWhitespace else { return nil }
+        let start = text.lastIndex(where: { $0.isWhitespace }).map { text.index(after: $0) } ?? text.startIndex
+        guard text[start] == "/" else { return nil }
+        return SlashToken(before: String(text[..<start]), word: String(text[text.index(after: start)...]), command: nil)
+    }
+}
+
 /// What the menu shows for what you typed: pure, so it can be tested.
 nonisolated enum SlashMenu {
     static func items(for text: String, inCode: Bool, skills: [Skill]) -> [SlashItem] {
-        guard text.hasPrefix("/"), !text.contains("\n") else { return [] }
-        let body = String(text.dropFirst())
+        guard let token = SlashToken.active(in: text) else { return [] }
         // Second step: "/model so" lists the models that match.
-        if let space = body.firstIndex(of: " ") {
-            let first = body[..<space].lowercased(), query = body[body.index(after: space)...].trimmingCharacters(in: .whitespaces).lowercased()
-            switch first {
+        if let command = token.command {
+            let query = token.word.lowercased()
+            switch command {
             case "model":
                 return AIModel.allCases.filter { query.isEmpty || $0.name.lowercased().contains(query) }
                     .map { SlashItem(kind: .model($0), icon: "sparkle", title: $0.name, detail: $0.about) }
@@ -209,7 +252,7 @@ nonisolated enum SlashMenu {
                 return []
             }
         }
-        let query = body.lowercased()
+        let query = token.word.lowercased()
         func rank(_ name: String) -> Int? { name.hasPrefix(query) ? 0 : name.contains(query) ? 1 : nil }
         // Names that start with what you typed first, then names that contain it; each group in its own order.
         let commands = SlashCommand.allCases.filter { inCode || !$0.codeOnly }.enumerated()
@@ -225,14 +268,6 @@ nonisolated enum SlashMenu {
 }
 
 // MARK: Typing
-
-extension SkillStore {
-    /// A skill at the start of what you typed, and what you typed after it (not trimmed: it is what the field shows).
-    func chip(in text: String, here: [Skill] = []) -> (skill: Skill, typed: String)? {
-        guard text.hasPrefix("/"), let (skill, _) = match(text, here: here) else { return nil }
-        return (skill, String(text.dropFirst(min(text.count, skill.name.count + 2))))
-    }
-}
 
 /// What the menu does when a line is picked. The window sets these; the typing boxes only call them.
 @MainActor final class SlashActions {
@@ -271,16 +306,18 @@ extension SkillStore {
 
     func move(_ by: Int, in count: Int) { if count > 0 { selected = (selected + by + count) % count } }
 
-    /// Does what a line says: a command acts and clears the box; a command that needs a second pick, and a skill, put
-    /// their name in the box (the skill as a chip). Returns false when there was nothing to pick.
+    /// Does what a line says. Only the "/word" you were typing is swapped, the rest of your prompt stays: a command acts
+    /// and its word goes; a command that needs a second pick, and a skill, put their name in the text (a skill is plain
+    /// text, "/name"). Returns false when there was nothing to pick.
     @discardableResult func pick(_ item: SlashItem, text: inout String) -> Bool {
+        let before = SlashToken.active(in: text)?.before ?? text
         switch item.kind {
         case .command(let command):
-            if command.asksFurther { text = "/\(command.rawValue) " } else { SlashActions.shared.run(command); text = "" }
-        case .model(let model): SlashActions.shared.setModel(model); text = ""
-        case .mode(let mode): SlashActions.shared.setMode(mode); text = ""
-        case .skill(let name): text = "/\(name) "
-        case .addSkill: SlashActions.shared.addSkill(); text = ""
+            if command.asksFurther { text = before + "/\(command.rawValue) " } else { SlashActions.shared.run(command); text = before }
+        case .model(let model): SlashActions.shared.setModel(model); text = before
+        case .mode(let mode): SlashActions.shared.setMode(mode); text = before
+        case .skill(let name): text = before + "/\(name) "
+        case .addSkill: SlashActions.shared.addSkill(); text = before
         }
         selected = 0
         return true
@@ -357,47 +394,26 @@ private struct SlashMenuHost: View {
     }
 }
 
-/// A picked skill, in front of what you type.
-struct SkillChip: View {
-    let name: String
-    var remove: (() -> Void)? = nil // nil once the message is sent: the chip stays, without the ×
-
-    var body: some View {
-        HStack(spacing: 6) {
-            InkIcon("bookmark", size: 14)
-            Text(name).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
-            if let remove {
-                Button(action: remove) { InkIcon("close", size: 10) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove skill \(name)")
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bloubTint.opacity(0.22)))
-        .padding(.vertical, remove == nil ? 0 : 6)
-    }
-}
-
-/// What you sent: the skill you used as the same blue chip with its icon (Ben, 24 Nov), then your words.
+/// What you sent: your words, with each skill you used as plain text in the accent colour (Ben, 24 Nov: text, no bubble).
 struct SentText: View {
     let text: String
     var here: [Skill] = []
 
     var body: some View {
-        if let chip = SkillStore.shared.chip(in: text, here: here) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                SkillChip(name: chip.skill.name)
-                Text(chip.typed.trimmingCharacters(in: .whitespacesAndNewlines)).textSelection(.enabled)
-            }
-        } else {
-            Text(text).textSelection(.enabled)
+        var all = AttributedString(text)
+        for token in SkillStore.shared.tokenRanges(in: text, here: here) {
+            let from = all.index(all.startIndex, offsetByCharacters: text.distance(from: text.startIndex, to: token.range.lowerBound))
+            let to = all.index(from, offsetByCharacters: text.distance(from: token.range.lowerBound, to: token.range.upperBound))
+            all[from..<to].foregroundColor = bloubTint
+            all[from..<to].font = .system(size: 17, weight: .medium)
         }
+        return Text(all).textSelection(.enabled)
     }
 }
 
 extension View {
-    /// The "/" menu above this typing box, and the keys that drive it: arrows, Esc, Delete (removes a skill chip when
-    /// nothing is typed after it). Return is handled by the box's own `onSubmit` through `pickSelected`.
+    /// The "/" menu above this typing box, and the keys that drive it: arrows and Esc. Return is handled by the box's own
+    /// `onSubmit` through `pickSelected`.
     func slashMenu(_ slash: SlashController, text: Binding<String>, inCode: Bool, here: [Skill] = []) -> some View {
         let items = slash.items(text.wrappedValue, inCode: inCode, here: here)
         return self
@@ -430,10 +446,6 @@ extension View {
             .onKeyPress(.escape) {
                 guard !slash.items(text.wrappedValue, inCode: inCode, here: here).isEmpty else { return .ignored }
                 slash.close(text.wrappedValue); return .handled
-            }
-            .onKeyPress(.delete) {
-                guard let chip = SkillStore.shared.chip(in: text.wrappedValue, here: here), chip.typed.isEmpty else { return .ignored }
-                text.wrappedValue = ""; return .handled
             }
     }
 }

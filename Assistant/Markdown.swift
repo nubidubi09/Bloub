@@ -118,7 +118,8 @@ struct AnswerView: View {
     var body: some View {
         let blocks = Markdown.blocks(text)
         let starts = blocks.reduce(into: [0]) { $0.append($0.last! + $1.length) }
-        let out = typing && !reduceMotion ? shown : .infinity
+        let animate = typing && !reduceMotion && SettingsStore.shared.typewriter // Settings → General can switch the typing off
+        let out = animate ? shown : .infinity
         VStack(alignment: .leading, spacing: 10) {
             ForEach(blocks.indices, id: \.self) { i in
                 block(blocks[i], out: out - Double(starts[i]))
@@ -127,8 +128,8 @@ struct AnswerView: View {
         }
         .tint(bloubTint) // links
         .task(id: typing ? text : "") {
-            typed?.wrappedValue = !typing || reduceMotion
-            guard typing else { return }
+            typed?.wrappedValue = !typing || reduceMotion || !SettingsStore.shared.typewriter
+            guard typing, SettingsStore.shared.typewriter else { return }
             let total = Double(starts.last ?? 0) + 4 // 4 past the end, so the last letters finish fading in
             while !reduceMotion, shown < total, !Task.isCancelled { // about 100 letters a second, faster when far behind
                 shown = min(total, shown + max(100, (total - shown) / 3) / 60)

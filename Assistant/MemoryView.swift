@@ -52,7 +52,7 @@ struct MemorySidebar: View {
                     .padding(.top, 6)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(folders) { folder in
                             folderRow(folder)
                             if isOpen(folder) {
@@ -98,7 +98,7 @@ struct MemorySidebar: View {
                 Text("\(folder.pages.count)").font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
             }
         }
-        .padding(.top, 4)
+        .padding(.vertical, 4)
         .accessibilityLabel("\(folder.name), \(folder.pages.count) \(folder.pages.count == 1 ? "page" : "pages")")
         .accessibilityValue(open ? "open" : "folded")
     }
@@ -106,12 +106,17 @@ struct MemorySidebar: View {
     private func pageRow(_ page: MemoryPage) -> some View {
         let selected = overlays.shownPage(in: brain)?.slug == page.slug
         return Button { overlays.memoryPage = page.slug } label: {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(page.title).font(.system(size: 14, weight: .medium)).lineLimit(1)
                 Text(page.summary).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
             }
-            .padding(.leading, 24)
+            .padding(.vertical, 6)
+            .padding(.leading, 51) // lines up with the folder name; the text sits inside its highlight, not on its edge (Ben, 24 Nov)
+            .padding(.trailing, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain) // GlassMenuRow is a fixed 32 pt high; a page row has two lines
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bloubTint.opacity(selected ? 0.22 : 0)))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -126,7 +131,7 @@ struct MemoryPageView: View {
         Group {
             if let page = overlays.shownPage(in: brain) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 16) {
                         HStack(spacing: 7) {
                             InkIcon("folder", size: 15)
                             Text(page.folder)
@@ -144,10 +149,10 @@ struct MemoryPageView: View {
                         if !page.summary.isEmpty {
                             Text(page.summary).font(.system(size: 16)).foregroundStyle(.secondary)
                         }
-                        Divider().padding(.vertical, 4)
+                        Divider().padding(.vertical, 6)
                         Text(linkedText(page.text))
                             .font(.system(size: 16))
-                            .lineSpacing(5)
+                            .lineSpacing(7)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }

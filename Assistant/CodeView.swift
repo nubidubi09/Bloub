@@ -146,6 +146,7 @@ struct SessionSidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) { // the rows close together (Ben, 24 Nov)
             ForEach(preferences.ordered([
                 SidebarItemID.codeNewSession, SidebarItemID.codeSearch, SidebarItemID.codeArtifacts,
                 SidebarItemID.codeScheduled, SidebarItemID.codeCustomize
@@ -155,9 +156,10 @@ struct SessionSidebar: View {
                         Label("New session", ink: "plus").frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(SolidButtonStyle())
+                    .padding(.bottom, 6)
                     .background(WindowProbe()) // lets the self-test check that the title row doesn't cover the top of the sidebar
                 } else if control == SidebarItemID.codeSearch {
-                    SearchField(text: $query, prompt: "Search sessions")
+                    SearchField(text: $query, prompt: "Search sessions").padding(.bottom, 6)
                 } else if control == SidebarItemID.codeArtifacts {
                     Button {} label: { Label("Artifacts", ink: "copy") }.help("Coming later")
                         .buttonStyle(GlassMenuRow())
@@ -165,12 +167,13 @@ struct SessionSidebar: View {
                     Button {} label: { Label("Scheduled", ink: "clock") }.help("Coming later")
                         .buttonStyle(GlassMenuRow())
                 } else {
-                    Button { overlays.settings = .sidebar } label: {
+                    Button { overlays.customize = true } label: {
                         Label("Customize", ink: "sliders")
                     }
-                    .help("Customize sidebars")
+                    .help("Skills, connectors and plugins")
                     .buttonStyle(GlassMenuRow())
                 }
+            }
             }
             .padding(.vertical, 4)
             List {
@@ -434,8 +437,9 @@ private struct SessionView: View {
                     pickModel: { task.model = $0 }, pickMode: { task.mode = $0 })
         }
         .frame(minWidth: CodeView.chatMin)
-        .onAppear { seen = Set(task.entries.map(\.id)) }
-        .onChange(of: task.id) { seen = Set(task.entries.map(\.id)) }
+        .onAppear { seen = Set(task.entries.map(\.id)); if text.isEmpty { text = task.draft } }
+        .onChange(of: text) { task.draft = text } // your unsent words stay with this session
+        .onChange(of: task.id) { seen = Set(task.entries.map(\.id)); text = task.draft }
     }
 
     /// What the list shows: the entries, with each run of web steps gathered into one block.
@@ -594,9 +598,6 @@ struct TypingRow: View {
     @State private var dictation = Dictation()
 
     var body: some View {
-        let chip = SkillStore.shared.chip(in: text, here: here) // a picked skill sits in front, apart from what you type
-        let typed = Binding(get: { chip?.typed ?? text },
-                            set: { new in text = chip.map { "/\($0.skill.name) " + new } ?? new })
         let nothing = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (files?.attachments.isEmpty ?? true)
         let empty = nothing || busy
         VStack(alignment: .leading, spacing: 8) {
@@ -610,8 +611,7 @@ struct TypingRow: View {
             }
             HStack(alignment: .bottom, spacing: 10) {
                 if let files { AttachButton(action: files.attach) }
-                if let chip { SkillChip(name: chip.skill.name) { text = "" } }
-                TextField(prompt, text: typed, axis: .vertical)
+                TextField(prompt, text: $text, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: 17))
                     .lineLimit(1...8)

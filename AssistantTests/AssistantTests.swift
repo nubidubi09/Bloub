@@ -1235,6 +1235,35 @@ import PDFKit
     }
 }
 
+@MainActor struct DraftTests {
+    @Test func unsentTextStaysWithItsChatAndIsKept() {
+        let file = tempFolder().appending(path: "c.json")
+        let s = ChatStore(file: file) { _, _, _, _ in AsyncThrowingStream { $0.finish() } }
+        let a = s.newChat(), b = s.newChat()
+        s.setDraft(a, "half a thought")
+        s.setDraft(b, "another one")
+        s.setDraft(nil, "on the home screen")
+        #expect(s.draft(a) == "half a thought" && s.draft(b) == "another one" && s.draft(nil) == "on the home screen")
+        s.setDraft(a, "")
+        #expect(s.draft(a) == "")
+        s.ask("hi", in: b) // saves the chats file, drafts included
+        #expect(ChatStore(file: file) { _, _, _, _ in AsyncThrowingStream { $0.finish() } }.draft(b) == "another one")
+    }
+}
+
+@MainActor struct DataTests {
+    @Test func chatsExportAsMarkdownAndCanAllBeDeleted() {
+        let s = ChatStore(file: tempFolder().appending(path: "c.json")) { _, _, _, _ in AsyncThrowingStream { $0.finish() } }
+        let id = s.newChat()
+        s.setDraft(id, "x")
+        s.ask("How are you?", in: id)
+        let text = s.exportMarkdown()
+        #expect(text.contains("# How are you?") && text.contains("**You:** How are you?"))
+        s.deleteAll()
+        #expect(s.chats.isEmpty && s.exportMarkdown() == "\n")
+    }
+}
+
 @MainActor struct PolishTests {
     @Test func typingCountsTheLettersYouSeeNotTheMarkdownSymbols() {
         let text = "Use **bold** and `code` and [a link](https://example.com/very/long/address)."
@@ -1475,12 +1504,32 @@ import PDFKit
         #expect(Set(first.skills.map(\.name)) == ["explain-code", "commit-message"]) // starters, first time only
     }
 
-    @Test func aSkillAtTheStartOfWhatYouTypeIsFound() {
+    @Test func aSkillIsFoundAnywhereInWhatYouTypeAndTakenOutOfYourWords() {
         let s = store([explain])
-        #expect(s.match("/explain-code what is this?")?.rest == "what is this?")
-        #expect(s.match("/explain-code")?.rest == "")
-        #expect(s.match("/explain-codes hi") == nil && s.match("hello /explain-code") == nil)
-        #expect(s.chip(in: "/explain-code ")?.typed == "" && s.chip(in: "/explain-code hi ")?.typed == "hi ") // trailing space kept
+        #expect(s.uses("/explain-code what is this?")?.rest == "what is this?")
+        #expect(s.uses("explain /explain-code this function please")?.rest == "explain this function please") // anywhere (Ben, 24 Nov)
+        #expect(s.uses("what is this? /explain-code")?.rest == "what is this?" && s.uses("/explain-code")?.rest == "")
+        #expect(s.uses("/explain-code a and /explain-code b")?.skills.map(\.name) == ["explain-code"]) // each skill once
+        #expect(s.uses("/explain-codes hi") == nil && s.uses("a/explain-code b") == nil && s.uses("no slash here") == nil)
+    }
+
+    @Test func theMenuOpensForTheWordBeingTypedAnywhere() {
+        #expect(SlashToken.active(in: "build a page /mo") == SlashToken(before: "build a page ", word: "mo", command: nil))
+        #expect(SlashToken.active(in: "/") == SlashToken(before: "", word: "", command: nil))
+        #expect(SlashToken.active(in: "build a page /mo ") == nil && SlashToken.active(in: "see https://x.com/a") == nil) // a finished word, or a link
+        #expect(SlashToken.active(in: "and /model so") == SlashToken(before: "and ", word: "so", command: "model"))
+        let skills = store([explain]).skills
+        #expect(SlashMenu.items(for: "tidy this /ex", inCode: false, skills: skills).map(\.title) == ["/explain-code"])
+        let slash = SlashController()
+        var text = "tidy this /ex"
+        slash.pickSelected(text: &text, inCode: false, here: skills)
+        #expect(text == "tidy this /explain-code ") // only the word is swapped
+        text = "do it /limit"
+        let actions = SlashActions.shared
+        nonisolated(unsafe) var opened: SettingsPage?
+        actions.openSettings = { opened = $0 }
+        slash.pickSelected(text: &text, inCode: false)
+        #expect(opened == .ai && text == "do it ") // the command acted and its word went; your words stayed
     }
 
     @Test func theMenuFiltersAndHidesWhatDoesntApply() {
@@ -1673,7 +1722,7 @@ import PDFKit
         s.resolveReview(id, message: review!.id, .here)
         #expect(s.chat(id)?.skills?.map(\.name) == ["explain-code"] && store.skills.isEmpty) // only this chat
         #expect(s.chat(id)?.messages.last?.review?.state == .installedHere)
-        #expect(store.match("/explain-code hi", here: s.chat(id)?.skills ?? [])?.rest == "hi" && store.match("/explain-code hi") == nil)
+        #expect(store.uses("/explain-code hi", here: s.chat(id)?.skills ?? [])?.rest == "hi" && store.uses("/explain-code hi") == nil)
         s.resolveReview(id, message: review!.id, .everywhere) // already answered: nothing changes
         #expect(store.skills.isEmpty)
     }
