@@ -2141,7 +2141,9 @@ import PDFKit
         let id = s.newChat()
         s.ask("/explain-code \(long)", in: id)
         await until { s.chat(id)?.messages.count == 2 }
-        #expect(claude.sent.isEmpty)                                                     // no helper call: you chose
+        // no call to pick a skill: you chose. (His memory helper may already be running after the answer: that one is fine.)
+        let asked = claude.sent.compactMap { ($0["messages"] as? [[String: Any]])?.first?["content"] as? String }
+        #expect(!asked.contains { $0.hasPrefix("Skills:\n") })
         #expect(s.chat(id)?.messages.last?.steps == nil)
     }
 
@@ -2560,6 +2562,21 @@ import PDFKit
         #expect(collector.stop == "tool_use")
         let use = try #require(collector.blocks.first)
         #expect(use["name"] as? String == "search_history" && (use["input"] as? [String: Any])?["query"] as? String == "token refresh")
+    }
+
+    @Test func returnAloneSendsShiftReturnStartsALineAndNothingElseDoesAnything() {
+        #expect(ReturnKey.with([]) == .send && ReturnKey.with(.capsLock) == .send)
+        #expect(ReturnKey.with(.shift) == .newLine)
+        for held: EventModifiers in [.option, .command, .control, [.shift, .command], [.shift, .option]] { #expect(ReturnKey.with(held) == .nothing) }
+    }
+
+    @Test func theHelpersCostCountsTowardTheMonth() async {
+        let budget = Budget(file: tempFolder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "helper-\(UUID().uuidString)")!)
+        let claude = ScriptedClaude([[["type": "text", "text": "{\"ok\":true}"]]], usage: ["input_tokens": 1_000_000, "output_tokens": 0])
+        var helper = Helper(caller: claude.call, key: { "k" })
+        helper.budget = budget
+        _ = await helper.ask("s", "c", schema: [:])
+        #expect(abs(budget.spentThisMonth - AIModel.haiku.cost(input: 1_000_000, output: 0)) < 0.000001 && budget.spentThisMonth > 0)
     }
 
     @Test func synonymsFindAChatThatUsedAnotherWordOrLanguage() { // what the hint relies on (Ben chose it over meaning search)

@@ -226,6 +226,45 @@ final class MainWindow: NSObject, NSWindowDelegate {
         task.send("Find the page about token refresh in the docs")
     }
 
+    /// Self-test of the typing box (`-enterDemo`, `-enterDemo chat` for the box under a chat): real key presses. It writes what
+    /// the box holds and how many chats have messages to `bloub-layout/enter.json`, then quits. Test mode: no real Claude.
+    func demoEnter() {
+        show()
+        if CommandLine.arguments.contains("chat") { store.ask("Hello", in: store.newChat()) } // the box under a chat
+        Task { @MainActor in
+            func pause() async { try? await Task.sleep(for: .milliseconds(500)) }
+            try? await Task.sleep(for: .seconds(2))
+            guard let window else { NSApp.terminate(nil); return }
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+            await pause()
+            var seen: [String: String] = [:]
+            var editor: NSTextView? { window.firstResponder as? NSTextView }
+            func press(_ flags: NSEvent.ModifierFlags) async {
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                                                    isARepeat: false, keyCode: 36) { NSApp.postEvent(event, atStart: false) } // through the event queue, like a real key
+                }
+                await pause()
+            }
+            func note(_ key: String) { seen[key] = (editor?.string ?? "(no box)").replacingOccurrences(of: "\n", with: "|") + " [messages \(store.chats.flatMap(\.messages).count)]" }
+            editor?.insertText("a", replacementRange: editor?.selectedRange() ?? NSRange()); await pause()
+            note("1 typed")
+            await press(.shift); note("2 shift")
+            editor?.insertText("b", replacementRange: editor?.selectedRange() ?? NSRange()); await pause()
+            await press(.option); note("3 option")
+            await press(.command); note("4 command")
+            await press(.control); note("5 control")
+            await press([.shift, .command]); note("6 shift+command")
+            await press([]); note("7 return")
+            let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? JSONSerialization.data(withJSONObject: seen, options: [.sortedKeys, .prettyPrinted]).write(to: folder.appending(path: "enter.json"))
+            NSApp.terminate(nil)
+        }
+    }
+
     func demoBrowser() {
         if CommandLine.arguments.contains("-pageActions") { demoPageActions(); return }
         let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-browser-demo-\(UUID().uuidString)")

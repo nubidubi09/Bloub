@@ -54,6 +54,7 @@ struct Sidebar: View {
                 }
             }
             .listStyle(.sidebar)
+            .foregroundStyle(Color(nsColor: .secondaryLabelColor)) // the group headings, readable in dark mode too
             .font(.system(size: 15))
             .scrollContentBackground(.hidden)
             .padding(.horizontal, -12)
@@ -108,6 +109,7 @@ struct Sidebar: View {
                         Text(chat.title)
                             .lineLimit(1)
                             .fontWeight(selected ? .medium : .regular)
+                            .foregroundStyle(Color(nsColor: .labelColor)) // .primary came out black on black in dark mode
                         Spacer(minLength: 4)
                         if chat.unread && !dots { UnreadDot() }
                     }

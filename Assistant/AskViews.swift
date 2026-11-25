@@ -282,7 +282,7 @@ struct SkillsPage: View {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(skill.name).font(.system(size: 15, weight: .semibold))
-                    if !skill.description.isEmpty { Text(skill.description).font(.system(size: 14)).foregroundStyle(.secondary) }
+                    if !skill.description.isEmpty { Text(skill.description).font(.system(size: 14)).foregroundStyle(.secondary).lineLimit(3).help(skill.description) }
                     meta(skill, in: store)
                 }
                 Spacer(minLength: 8)

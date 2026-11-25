@@ -11,7 +11,7 @@ import os
 
 /// Tests and the debug launch switches never touch your key or ask for permissions.
 nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutBrowser", "-layoutCommands", "-layoutCustomize", "-browserDemo", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar", "-attachDemo"].contains($0) }
+    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutBrowser", "-layoutCommands", "-layoutCustomize", "-browserDemo", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar", "-attachDemo", "-enterDemo"].contains($0) }
 
 @main
 struct AssistantApp: App {
@@ -140,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { notch.toggle() }
         }
         if CommandLine.arguments.contains("-openApp") { mainWindow.show() } // lets a test open the app window
+        if CommandLine.arguments.contains("-enterDemo") { mainWindow.demoEnter() } // presses Return, alone and with other keys, in the typing box
         if CommandLine.arguments.contains("-openSettings") { showSettings() } // lets a test open the settings
         if CommandLine.arguments.contains("-openSidebarSettings") { mainWindow.demoSidebarSettings() }
         if CommandLine.arguments.contains("-flipSidebar") { mainWindow.demoFlipSidebar() }

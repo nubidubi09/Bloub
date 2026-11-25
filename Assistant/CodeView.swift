@@ -225,7 +225,7 @@ struct SessionSidebar: View {
                         let dots = overlays.hovered == .session(task.id) || overlays.menu?.target == .session(task.id)
                         HStack(spacing: 4) {
                             Button { overlays.customize = false; sessions.current = task } label: { // picking a session leaves the Customize page
-                                Text(task.title).lineLimit(1).fontWeight(selected ? .medium : .regular)
+                                Text(task.title).lineLimit(1).fontWeight(selected ? .medium : .regular).foregroundStyle(Color(nsColor: .labelColor))
                                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -246,6 +246,7 @@ struct SessionSidebar: View {
                 }
             }
             .listStyle(.sidebar)
+            .foregroundStyle(Color(nsColor: .secondaryLabelColor))
             .font(.system(size: 15))
             .scrollContentBackground(.hidden)
             .padding(.horizontal, -12)

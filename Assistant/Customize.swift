@@ -61,7 +61,7 @@ struct CustomizeView: View {
                         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(bloubTint.opacity(0.18)))
                     VStack(alignment: .leading, spacing: 3) {
                         Text("/" + skill.name).font(.system(size: 16, weight: .semibold))
-                        if !skill.description.isEmpty { Text(skill.description).font(.system(size: 14.5)).foregroundStyle(.secondary) }
+                        if !skill.description.isEmpty { Text(skill.description).font(.system(size: 14.5)).foregroundStyle(.secondary).lineLimit(3).help(skill.description) }
                         Text(store.source(of: skill.name).map { "From \($0.link) · \($0.commit) · installed \($0.date.formatted(.dateTime.day().month(.abbreviated)))" }
                              ?? "Made on this Mac")
                             .font(.system(size: 12.5)).foregroundStyle(.tertiary)

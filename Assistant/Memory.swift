@@ -10,14 +10,21 @@ nonisolated private let sourceDecoder: JSONDecoder = { let d = JSONDecoder(); d.
 struct Helper {
     let caller: CodeTask.Caller
     let key: () -> String
+    var budget = Budget.shared
 
     func ask(_ system: String, _ content: String, schema: [String: Any]) async -> [String: Any]? {
         let body: [String: Any] = ["model": AIModel.haiku.rawValue, "max_tokens": 4000, "system": system,
                                    "messages": [["role": "user", "content": content]],
                                    "output_config": ["effort": "low", "format": ["type": "json_schema", "schema": schema]]]
         guard let data = try? JSONSerialization.data(withJSONObject: body), let answer = try? await caller(data, key(), nil),
-              let json = try? JSONSerialization.jsonObject(with: answer) as? [String: Any],
-              json["stop_reason"] as? String != "refusal",
+              let json = try? JSONSerialization.jsonObject(with: answer) as? [String: Any]
+        else { return nil }
+        if let usage = json["usage"] as? [String: Any] { // counts toward the monthly limit, like every other request (25 Nov)
+            let read = usage["cache_read_input_tokens"] as? Int ?? 0, written = usage["cache_creation_input_tokens"] as? Int ?? 0
+            budget.record(AIModel.haiku.cost(input: (usage["input_tokens"] as? Int ?? 0) + read + written,
+                                             output: usage["output_tokens"] as? Int ?? 0, read: read, written: written))
+        }
+        guard json["stop_reason"] as? String != "refusal",
               let text = (json["content"] as? [[String: Any]])?.first(where: { $0["type"] as? String == "text" })?["text"] as? String
         else { return nil }
         return (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]

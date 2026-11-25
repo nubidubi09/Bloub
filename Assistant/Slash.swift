@@ -443,6 +443,17 @@ struct SentText: View {
     }
 }
 
+/// What Return does in a typing box (Ben, 25 Nov): alone it sends, with exactly Shift it starts a new line, with anything
+/// else it does nothing.
+nonisolated enum ReturnKey: Equatable {
+    case send, newLine, nothing
+
+    static func with(_ modifiers: EventModifiers) -> ReturnKey {
+        let held = modifiers.intersection([.shift, .option, .command, .control])
+        return held.isEmpty ? .send : held == .shift ? .newLine : .nothing
+    }
+}
+
 extension View {
     /// The "/" menu above this typing box, and the keys that drive it: arrows and Esc. Return is handled by the box's own
     /// `onSubmit` through `pickSelected`.
@@ -465,6 +476,16 @@ extension View {
 
     func slashKeys(_ slash: SlashController, text: Binding<String>, inCode: Bool, here: [Skill] = []) -> some View {
         self
+            .onKeyPress(keys: [.return], phases: .down) { press in
+                switch ReturnKey.with(press.modifiers) {
+                case .send: return .ignored // the box's own onSubmit
+                case .newLine:
+                    // the window the key was pressed in; its text box puts the new line where your cursor is
+                    ((NSApp.currentEvent?.window ?? NSApp.keyWindow)?.firstResponder as? NSTextView)?.insertNewlineIgnoringFieldEditor(nil)
+                    return .handled
+                case .nothing: return .handled
+                }
+            }
             .onKeyPress(.upArrow) {
                 let count = slash.items(text.wrappedValue, inCode: inCode, here: here).count
                 guard count > 0 else { return .ignored }

@@ -5,39 +5,33 @@
 //  Created by Ben on 22.11.26.
 //
 
+import AppKit
 import XCTest
 
 final class AssistantUITests: XCTestCase {
 
     override func setUpWithError() throws {
-        // Put setup code here. This method is called before the invocation of each test method in the class.
-
-        // In UI tests it is usually best to stop immediately when a failure occurs.
         continueAfterFailure = false
-
-        // In UI tests it’s important to set the initial state - such as interface orientation - required for your tests before they run. The setUp method is a good place to do this.
+        // A second copy fails to start, and launching would close the Bloub you have open: skip instead (25 Nov).
+        try XCTSkipUnless(NSRunningApplication.runningApplications(withBundleIdentifier: "com.notchassistant.Assistant").isEmpty,
+                          "Bloub is already open: quit it to run the UI tests")
     }
 
-    override func tearDownWithError() throws {
-        // Put teardown code here. This method is called after the invocation of each test method in the class.
+    /// Test mode: temporary data and no real Claude.
+    @MainActor private func testApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-openApp"]
+        return app
     }
 
     @MainActor
     func testExample() throws {
-        // UI tests must launch the application that they test.
-        let app = XCUIApplication()
-        app.launch()
-
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
-        // XCUIAutomation Documentation
-        // https://developer.apple.com/documentation/xcuiautomation
+        testApp().launch()
     }
 
     @MainActor
     func testLaunchPerformance() throws {
-        // This measures how long it takes to launch your application.
-        measure(metrics: [XCTApplicationLaunchMetric()]) {
-            XCUIApplication().launch()
-        }
+        let app = testApp()
+        measure(metrics: [XCTApplicationLaunchMetric()]) { app.launch() }
     }
 }
