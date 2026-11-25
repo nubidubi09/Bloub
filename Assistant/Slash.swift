@@ -7,13 +7,15 @@ nonisolated struct Skill: Identifiable, Equatable, Sendable, Codable {
     var name: String        // lowercase letters, digits and hyphens: what you type after "/"
     var description: String // one line: when to use it
     var body: String        // the instructions
+    var version = 1         // H2: starts at 1; a changed skill gets the next number (H4 keeps the old ones)
     var id: String { name }
+    var isStructured: Bool { SkillShape.isStructured(body) } // H2: has the five fixed parts, or is "classic"
 
     static let maxBody = 20_000 // letters: a longer skill is cut, so one skill can't fill Bloub's memory
 
     /// Reads a SKILL.md: optional "---" header with `name:` and `description:`, then the instructions.
     static func parse(_ text: String, folderName: String) -> Skill? {
-        var name = "", description = "", body = text
+        var name = "", description = "", body = text, version = 1
         let lines = text.components(separatedBy: "\n")
         if lines.first?.trimmingCharacters(in: .whitespaces) == "---", let end = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) {
             for line in lines[1..<end] {
@@ -21,13 +23,14 @@ nonisolated struct Skill: Identifiable, Equatable, Sendable, Codable {
                 let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
                 let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
                 if key == "name" { name = value } else if key == "description" { description = value }
+                else if key == "version", let number = Int(value), number >= 1 { version = number }
             }
             body = lines[(end + 1)...].joined(separator: "\n")
         }
         name = slug(name.isEmpty ? folderName : name)
         body = String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxBody))
         guard !name.isEmpty, !body.isEmpty else { return nil }
-        return Skill(name: name, description: description, body: body)
+        return Skill(name: name, description: description, body: body, version: version)
     }
 
     /// "Explain Code" becomes "explain-code".

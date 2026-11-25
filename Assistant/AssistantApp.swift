@@ -54,6 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     go.yield(.question("Should I plan it with you first, or just start building?", options: ["Plan first", "Just build it"]))
                     go.yield(.usage(input: 50, output: 20)); go.finish(); return
                 }
+                if args.contains("-usedSkillDemo") { // a skill he picked by himself (H2), for its picture
+                    go.yield(.step(.usedSkill("explain-code")))
+                    go.yield(.text("This function adds two numbers and returns the sum."))
+                    go.yield(.usage(input: 50, output: 20)); go.finish(); return
+                }
                 if skillDemo != nil { go.yield(.installSkill("github.com/acme/skills/tree/main/skills/explain-code")); go.yield(.usage(input: 50, output: 5)); go.finish(); return }
                 if search || live { // a web search answer (P4a), finished or caught halfway, for its pictures
                     go.yield(.thinking("The question is about today's height, which changed when new antennas were added. "))

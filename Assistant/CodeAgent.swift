@@ -302,8 +302,14 @@ nonisolated struct Workspace: Sendable {
             var note = "" // what he remembers goes into your message, so the instructions stay the same (caching)
             if let brain, !brain.pages.isEmpty { note += await brain.context(for: text) }
             if let project = projectBrain, !project.pages.isEmpty { note += await project.context(for: text, about: "this project folder") }
-            if !note.isEmpty, let i = messages.lastIndex(where: { $0["role"] as? String == "user" }),
-               let said = messages[i]["content"] as? String { messages[i]["content"] = Claude.withMemory(note, said) }
+            // H2: skills he picks himself, unless you named one; they go in front of your message too
+            let chosen = skillsInUse.isEmpty ? await skillStore.pick(for: text, here: skills, helper: brain?.helper) : []
+            if let i = messages.lastIndex(where: { $0["role"] as? String == "user" }), var said = messages[i]["content"] as? String {
+                said = Claude.withMemory(note, said)
+                if !chosen.isEmpty { said = Claude.withSkills(SkillStore.block(chosen), said) }
+                messages[i]["content"] = said
+            }
+            for skill in chosen { entries.append(Entry(kind: .web(.usedSkill(skill.name)))) }
             await run()
             asking = nil
             thinkingNow = ""

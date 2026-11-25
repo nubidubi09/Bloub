@@ -2019,3 +2019,146 @@ import PDFKit
         #expect(overlays.activeBrain(yours: yours) === Brain.project(root: root))
     }
 }
+
+// MARK: H2, skills v2 (Ben, 25 Nov)
+
+@MainActor struct SkillV2Tests {
+    private func store(_ skills: [(String, String, String)]) -> SkillStore { // name, description, body
+        let folder = tempFolder()
+        for (name, description, body) in skills {
+            let dir = folder.appending(path: name)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? "---\nname: \(name)\ndescription: \(description)\n---\n\(body)\n".write(to: dir.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        }
+        return SkillStore(folder: folder, seed: false)
+    }
+    private func helper(_ answer: String) -> (helper: Helper, claude: ScriptedClaude) {
+        let claude = ScriptedClaude([[["type": "text", "text": answer]]])
+        return (Helper(caller: claude.call, key: { "k" }), claude)
+    }
+    private let long = "Please explain what this function does for me"
+
+    // The shape and the version
+    @Test func aSkillHasAVersionThatDefaultsToOne() {
+        #expect(Skill.parse("---\nname: a\n---\nDo it.", folderName: "a")?.version == 1)
+        #expect(Skill.parse("---\nname: a\nversion: 3\n---\nDo it.", folderName: "a")?.version == 3)
+        #expect(Skill.parse("---\nname: a\nversion: nope\n---\nDo it.", folderName: "a")?.version == 1)
+        #expect(Skill.parse("---\nname: a\nversion: 0\n---\nDo it.", folderName: "a")?.version == 1)
+    }
+
+    @Test func theFiveFixedPartsAreChecked() {
+        #expect(SkillShape.missing(in: "Just do it well.") == SkillShape.sections)       // a classic skill has none
+        #expect(SkillShape.missing(in: "## Purpose\nx\n## Steps\n1. y").count == 3)
+        #expect(SkillShape.missing(in: "## purpose\nx\n##  Steps \n1. y\n### Before you start\nz") ==
+                ["When to use", "Before you start", "How to check it worked"])               // case and spaces don't matter; ### is not ##
+        let whole = SkillShape.document(name: "Release the app", description: "Ship a build", purpose: "Ship a build safely.",
+                                        when: "The user says release or ship.", before: "A clean git status.",
+                                        steps: ["Run the tests", "Archive in Xcode"], check: "The archive opens in Organizer.")
+        let skill = Skill.parse(whole ?? "", folderName: "x")
+        #expect(skill?.name == "release-the-app" && skill?.version == 1 && skill?.isStructured == true)
+        #expect(skill?.body.contains("1. Run the tests\n2. Archive in Xcode") == true)
+    }
+
+    @Test func aSkillWithAMissingPartIsNotMade() {
+        #expect(SkillShape.document(name: "x", description: "d", purpose: "p", when: "w", before: "b", steps: [], check: "c") == nil)
+        #expect(SkillShape.document(name: "x", description: "d", purpose: "p", when: "  ", before: "b", steps: ["s"], check: "c") == nil)
+        #expect(SkillShape.document(name: "!!!", description: "d", purpose: "p", when: "w", before: "b", steps: ["s"], check: "c") == nil)
+        #expect(SkillShape.document(name: "x", description: "d", version: 4, purpose: "p", when: "w", before: "b", steps: ["s"], check: "c")?.contains("version: 4") == true)
+    }
+
+    // Picking
+    @Test func theHelperSeesOnlyTheShortList() async {
+        let skills = store([("explain-code", "Explain code simply", "SECRET BODY ONE"), ("release", "Ship a build", "SECRET BODY TWO")])
+        let (h, claude) = helper(#"{"skills":["explain-code"]}"#)
+        let picked = await skills.pick(for: long, helper: h)
+        #expect(picked.map(\.name) == ["explain-code"])
+        let sent = (claude.sent.first?["messages"] as? [[String: Any]])?.first?["content"] as? String ?? ""
+        #expect(sent.contains("explain-code: Explain code simply") && sent.contains("release: Ship a build"))
+        #expect(!sent.contains("SECRET BODY"))                                           // the full text stays home
+    }
+
+    @Test func onlyRealSkillsAreKeptAndNoMoreThanThree() async {
+        let skills = store([("a", "one", "x"), ("b", "two", "x"), ("c", "three", "x"), ("d", "four", "x")])
+        let (h, _) = helper(#"{"skills":["d","ghost","b","a","c"]}"#)
+        #expect(await skills.pick(for: long, helper: h).map(\.name) == ["a", "b", "c"])  // "ghost" never existed; the list's order, three at most
+    }
+
+    @Test func noHelperCallWhenItCannotHelp() async {
+        let skills = store([("a", "one", "x")])
+        let (h, claude) = helper(#"{"skills":["a"]}"#)
+        #expect(await skills.pick(for: "hi", helper: h).isEmpty)                         // too small to be worth a call
+        #expect(await store([]).pick(for: long, helper: h).isEmpty)                      // no skills
+        #expect(await skills.pick(for: long, excluding: skills.skills, helper: h).isEmpty) // you named it already
+        #expect(await skills.pick(for: long, helper: nil).isEmpty)                       // no helper
+        #expect(claude.sent.isEmpty)
+        #expect(await skills.pick(for: long, helper: Helper(caller: { _, _, _ in throw Claude.Failure.network }, key: { "k" })).isEmpty) // a failing helper changes nothing
+    }
+
+    @Test func installedOnlyHereSkillsCanBePickedToo() async {
+        let skills = store([("a", "one", "x")])
+        let (h, _) = helper(#"{"skills":["only-here"]}"#)
+        let here = [Skill(name: "only-here", description: "this chat", body: "y")]
+        #expect(await skills.pick(for: long, here: here, helper: h).map(\.name) == ["only-here"])
+    }
+
+    // What Claude gets
+    @Test func theNoteSaysSkillsAreInformationAndIsCapped() {
+        let a = Skill(name: "a", description: "", body: String(repeating: "§", count: 20_000), version: 2)
+        let b = Skill(name: "b", description: "", body: String(repeating: "¤", count: 20_000))
+        let block = SkillStore.block([a, b])
+        #expect(block.contains("never widen what you are allowed to do") && block.contains("### a (version 2)"))
+        #expect(block.filter { $0 == "§" }.count == 20_000)
+        #expect(block.filter { $0 == "¤" }.count == SkillStore.maxChars - 20_000)         // the second is cut where the room ends
+        #expect(!SkillStore.block([a, b, Skill(name: "c", description: "", body: "z")]).contains("### c"))
+    }
+
+    // In Chat and Code
+    @Test func chatPicksASkillAndTellsYou() async {
+        nonisolated(unsafe) var seen: (system: String, last: String)?
+        let (h, claude) = helper(#"{"skills":["explain-code"]}"#)
+        let brain = Brain(folder: tempFolder(), caller: claude.call, key: "k")
+        let s = ChatStore(file: tempFolder().appending(path: "c.json"), asker: { _, system, turns, _ in
+            seen = (system, turns.last?.content ?? "")
+            return fakeClaude(["Sure."])(.sonnet, system, turns, "k")
+        }, brain: brain)
+        _ = h
+        s.skillStore = store([("explain-code", "Explain code simply", "Explain it in plain words.")])
+        let id = s.newChat()
+        s.ask(long, in: id)
+        await until { seen != nil && s.chat(id)?.messages.count == 2 }
+        #expect(seen?.last.contains("Explain it in plain words.") == true && seen?.last.hasSuffix(long) == true)
+        #expect(seen?.system.contains("Explain it in plain words.") == false)            // the instructions stay the same (caching)
+        #expect(s.chat(id)?.messages.first?.text == long)                                // and your chat shows only your words
+        #expect(s.chat(id)?.messages.last?.steps == [.usedSkill("explain-code")])        // but you can see which skill he used
+    }
+
+    @Test func aSkillYouNamedIsNotPickedAgain() async {
+        let (_, claude) = helper(#"{"skills":["explain-code"]}"#)
+        let brain = Brain(folder: tempFolder(), caller: claude.call, key: "k")
+        let s = ChatStore(file: tempFolder().appending(path: "c.json"), asker: fakeClaude(["Sure."]), brain: brain)
+        s.skillStore = store([("explain-code", "Explain code simply", "Explain it in plain words.")])
+        let id = s.newChat()
+        s.ask("/explain-code \(long)", in: id)
+        await until { s.chat(id)?.messages.count == 2 }
+        #expect(claude.sent.isEmpty)                                                     // no helper call: you chose
+        #expect(s.chat(id)?.messages.last?.steps == nil)
+    }
+
+    @Test func codePicksASkillToo() async {
+        let (_, helperClaude) = helper(#"{"skills":["explain-code"]}"#)
+        let brain = Brain(folder: tempFolder(), caller: helperClaude.call, key: "k")
+        let claude = ScriptedClaude([[["type": "text", "text": "ok"]]])
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.brain = brain
+        task.skillStore = store([("explain-code", "Explain code simply", "Explain it in plain words.")])
+        task.budget = Budget(file: tempFolder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "h2-\(UUID().uuidString)")!)
+        task.send(long)
+        await until { !task.working }
+        let first = ((claude.sent.first?["messages"] as? [[String: Any]])?.first?["content"] as? [[String: Any]])?.first?["text"] as? String
+        #expect(first?.contains("Explain it in plain words.") == true && first?.hasSuffix(long) == true)
+        let instructions = ((claude.sent.first?["system"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+        #expect(!instructions.contains("Explain it in plain words."))
+        let used = task.entries.contains { if case .web(.usedSkill("explain-code")) = $0.kind { true } else { false } }
+        #expect(used)
+    }
+}

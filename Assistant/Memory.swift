@@ -5,6 +5,25 @@ import os
 nonisolated private let sourceEncoder: JSONEncoder = { let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; return e }()
 nonisolated private let sourceDecoder: JSONDecoder = { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }()
 
+/// One small Haiku request with a JSON answer that follows `schema`. Nil when it fails (memory and skills are a bonus,
+/// never a reason for an answer to fail).
+struct Helper {
+    let caller: CodeTask.Caller
+    let key: () -> String
+
+    func ask(_ system: String, _ content: String, schema: [String: Any]) async -> [String: Any]? {
+        let body: [String: Any] = ["model": AIModel.haiku.rawValue, "max_tokens": 4000, "system": system,
+                                   "messages": [["role": "user", "content": content]],
+                                   "output_config": ["effort": "low", "format": ["type": "json_schema", "schema": schema]]]
+        guard let data = try? JSONSerialization.data(withJSONObject: body), let answer = try? await caller(data, key(), nil),
+              let json = try? JSONSerialization.jsonObject(with: answer) as? [String: Any],
+              json["stop_reason"] as? String != "refusal",
+              let text = (json["content"] as? [[String: Any]])?.first(where: { $0["type"] as? String == "text" })?["text"] as? String
+        else { return nil }
+        return (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+    }
+}
+
 /// One page of what Bloub knows about you, like a page in Ben-Brain: a topic ("dog", "school", "how-ben-likes-answers").
 nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
     var slug: String
@@ -211,19 +230,11 @@ nonisolated struct MemorySource: Codable, Equatable, Sendable {
         }
     }
 
-    /// One small Haiku request with a JSON answer that follows `schema`. Nil when it fails (memory is a bonus, never
-    /// a reason for an answer to fail).
+    /// The small Haiku helper for memory and for picking skills (H2); nil in tests without one.
+    var helper: Helper? { caller.map { Helper(caller: $0, key: key) } }
+
     private func ask(_ system: String, _ content: String, schema: [String: Any]) async -> [String: Any]? {
-        guard let caller else { return nil }
-        let body: [String: Any] = ["model": AIModel.haiku.rawValue, "max_tokens": 4000, "system": system,
-                                   "messages": [["role": "user", "content": content]],
-                                   "output_config": ["effort": "low", "format": ["type": "json_schema", "schema": schema]]]
-        guard let data = try? JSONSerialization.data(withJSONObject: body), let answer = try? await caller(data, key(), nil),
-              let json = try? JSONSerialization.jsonObject(with: answer) as? [String: Any],
-              json["stop_reason"] as? String != "refusal",
-              let text = (json["content"] as? [[String: Any]])?.first(where: { $0["type"] as? String == "text" })?["text"] as? String
-        else { return nil }
-        return (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+        await helper?.ask(system, content, schema: schema)
     }
 
     // MARK: The helper's instructions

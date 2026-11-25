@@ -19,6 +19,7 @@ struct WebSteps: View {
             case .searching: lines.append(("search", step.line, nil))
             case .reading: lines.append(("web", step.line, nil))
             case .thinking: lines.append(("sparkle", step.line, nil))
+            case .usedSkill: lines.append(("bookmark", step.line, nil))
             }
         }
         return lines
@@ -30,7 +31,7 @@ struct WebSteps: View {
             if !live {
                 Button { withAnimation(.spring(duration: 0.3)) { open.toggle() } } label: {
                     HStack(spacing: 6) {
-                        InkIcon(lines.contains { $0.icon != "sparkle" } ? "web" : "sparkle", size: 13)
+                        InkIcon(lines.contains { $0.icon == "search" || $0.icon == "web" } ? "web" : lines.contains { $0.icon == "bookmark" } ? "bookmark" : "sparkle", size: 13)
                         Text(summary)
                         InkIcon("chevron-right", size: 10).rotationEffect(.degrees(open ? 90 : 0))
                     }
@@ -99,7 +100,9 @@ struct WebSteps: View {
         let thought = steps.contains { if case .thinking = $0 { true } else { false } }
         let searched = steps.filter { if case .searching = $0 { true } else { false } }.count
         let read = steps.filter { if case .reading = $0 { true } else { false } }.count
+        let skills = steps.compactMap { step -> String? in if case .usedSkill(let name) = step { name } else { nil } }
         let line = [thought ? "thought" : nil,
+                    skills.isEmpty ? nil : skills.count == 1 ? "used the skill “\(skills[0])”" : "used \(skills.count) skills",
                     searched > 0 ? "searched the web\(searched > 1 ? " \(searched) times" : "")" : nil,
                     read > 0 ? "read \(read) \(read == 1 ? "page" : "pages")" : nil].compactMap { $0 }.joined(separator: ", ")
         return line.prefix(1).uppercased() + line.dropFirst() // "Read 1 page", not "read 1 page"

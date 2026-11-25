@@ -307,15 +307,17 @@ private nonisolated struct Saved: Codable {
                                       images: turns[last].images, files: turns[last].files)
         }
         let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch) + Self.toolsGuidance + (skill?.skills.map(\.instructions).joined() ?? "")
-        func start(_ memory: String) { // then he learns from the answer, quietly, after it arrived
+        func start(_ memory: String, _ chosen: [Skill]) { // then he learns from the answer, quietly, after it arrived
             if stopping.remove(id) != nil { thinking.remove(id); return } // stopped while his memory was being read
-            var asked = turns // the memory note goes in front of your newest question, not into the instructions (caching)
-            if !memory.isEmpty, let last = asked.last {
-                asked[asked.count - 1] = Claude.Turn(role: last.role, content: Claude.withMemory(memory, last.content), images: last.images, files: last.files)
+            var asked = turns // notes go in front of your newest question, not into the instructions (caching)
+            if let last = asked.last {
+                var content = Claude.withMemory(memory, last.content)
+                if !chosen.isEmpty { content = Claude.withSkills(SkillStore.block(chosen), content) }
+                asked[asked.count - 1] = Claude.Turn(role: last.role, content: content, images: last.images, files: last.files)
             }
             let events = asker(model, system, asked, key)
             answering[id] = Task {
-                await receive(events, into: id, model: model)
+                await receive(events, into: id, model: model, usedSkills: chosen.map(\.name))
                 answering[id] = nil
                 if let next = queued[id]?.first { // the next message you queued
                     queued[id]?.removeFirst()
@@ -327,17 +329,24 @@ private nonisolated struct Saved: Codable {
                 }
             }
         }
-        if let brain, !brain.pages.isEmpty { // he remembers something: the helper picks what matters first
-            Task { start(await brain.context(for: question)) }
+        let here = chat(id)?.skills ?? []
+        let picksSkills = skill == nil && brain?.helper != nil && !skillStore.available(here).isEmpty // H2: he may pick skills himself
+        if (brain?.pages.isEmpty == false) || picksSkills { // the helper picks what matters first: memory and skills
+            Task {
+                let memory = brain?.pages.isEmpty == false ? await brain?.context(for: question) ?? "" : ""
+                let chosen = picksSkills ? await skillStore.pick(for: question, here: here, helper: brain?.helper) : []
+                start(memory, chosen)
+            }
         } else {
-            start("")
+            start("", [])
         }
     }
 
-    private func receive(_ events: AsyncThrowingStream<Claude.Event, Error>, into id: UUID, model: AIModel) async {
+    private func receive(_ events: AsyncThrowingStream<Claude.Event, Error>, into id: UUID, model: AIModel, usedSkills: [String] = []) async {
         var answer: UUID?, textAnswer: UUID? // the last message he wrote, and the last one that is words (a question comes after)
         var input = 0, output = 0, searches = 0, cacheRead = 0, cacheWritten = 0
-        var steps: [Claude.Step] = [], sources: [Source] = []
+        var steps: [Claude.Step] = usedSkills.map { .usedSkill($0) }, sources: [Source] = []
+        if !steps.isEmpty { liveSteps[id] = steps }
         func say(_ text: String, notice: Bool = false, ask: Question? = nil, review: SkillReview? = nil) {
             var message = Message(role: .assistant, text: text, notice: notice ? true : nil)
             message.ask = ask

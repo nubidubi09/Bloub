@@ -48,6 +48,7 @@ nonisolated enum Claude {
     enum Step: Equatable, Codable, Sendable {
         case searching(String), found(Int), reading(String)
         case thinking(String) // what he thought, as Claude summarises it
+        case usedSkill(String) // H2: a skill he picked up by himself for this answer
 
         /// The line shown above the answer.
         var line: String {
@@ -55,6 +56,7 @@ nonisolated enum Claude {
             case .thinking(let summary): summary
             case .searching(let query): "Searched the web for “\(query)”"
             case .found(let count): "\(count) \(count == 1 ? "result" : "results")"
+            case .usedSkill(let name): "Used the skill “\(name)”"
             case .reading(let url): "Read \(url.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "www.", with: ""))"
             }
         }
@@ -90,6 +92,11 @@ nonisolated enum Claude {
     static func withMemory(_ note: String, _ question: String) -> String {
         let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
         return note.isEmpty ? question : "<memory>\n\(note)\n</memory>\n\n\(question)"
+    }
+
+    /// Skills the app picked for this message, in front of your question like the memory note (H2).
+    static func withSkills(_ block: String, _ question: String) -> String {
+        "<skills>\n\(block)\n</skills>\n\n\(question)"
     }
 
     /// Claude's own web tools (docs read 24 Nov): the dynamic-filtering versions on Opus 5.5 and Sonnet 5.5, the basic
