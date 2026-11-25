@@ -5,7 +5,10 @@ import os
 /// Code mode's sessions: their own list, saved on this Mac, never mixed with Chat's chats.
 @Observable final class CodeSessions {
     private(set) var all: [CodeTask] = [] // newest first
-    var current: CodeTask?                // nil = the new-session screen
+    var current: CodeTask? {              // nil = the new-session screen
+        didSet { if let current, current.unread { current.unread = false; save() } }
+    }
+    private(set) var sections: [ChatSection] = [] // your own groups of sessions (25 Nov), kept beside the sessions file
     var folder: URL?                      // the folder the next new session works in
     var terminalOpen = false
     private(set) var browserOpen = false
@@ -23,7 +26,89 @@ import os
             all = saved.map { CodeTask(saved: $0, key: SettingsStore.shared.key) }
             all.forEach(watch)
         }
+        sections = (try? JSONDecoder().decode([ChatSection].self, from: Data(contentsOf: sectionsFile))) ?? []
         folder = recentFolders.first
+    }
+
+    private var sectionsFile: URL { file.deletingPathExtension().appendingPathExtension("sections.json") }
+
+    // MARK: Where a session sits (the same rules as for chats)
+
+    var pinned: [CodeTask] { Nesting.top(all).filter(\.pinned) }
+    func sessions(in section: UUID?) -> [CodeTask] { Nesting.top(all).filter { !$0.pinned && $0.section == section } }
+    func children(of id: UUID) -> [CodeTask] { Nesting.children(of: id, in: all) }
+    var archived: [CodeTask] { all.filter(\.archived) }
+    func nestingParents(for id: UUID) -> [CodeTask] { Nesting.parents(for: id, in: all) }
+
+    func togglePin(_ task: CodeTask) { task.pinned.toggle(); if task.pinned { task.parent = nil }; save() }
+    func setUnread(_ task: CodeTask, _ unread: Bool) { task.unread = unread; save() }
+    func setFolded(_ task: CodeTask, _ folded: Bool) { task.folded = folded; save() }
+    func move(_ task: CodeTask, to section: UUID?) { task.section = section; task.pinned = false; task.parent = nil; save() }
+
+    func nest(_ task: CodeTask, under parent: UUID?) {
+        guard parent == nil || nestingParents(for: task.id).contains(where: { $0.id == parent }) else { return }
+        task.parent = parent
+        if let parent, let above = all.first(where: { $0.id == parent }) { task.pinned = false; above.folded = false }
+        save()
+    }
+
+    func archive(_ task: CodeTask, _ on: Bool) {
+        if on { for child in children(of: task.id) { child.parent = nil } } // what was under it moves back up
+        task.archived = on
+        task.parent = nil
+        if on { task.pinned = false; task.unread = false; if current === task { current = nil } }
+        save()
+    }
+
+    /// A copy of the session up to now, under the original, and opened. It works in the same folder, on the same files.
+    /// The copy can't undo the original's changes (that stays with the original). Not while it is working.
+    @discardableResult func fork(_ task: CodeTask) -> CodeTask? {
+        guard !task.working else { return nil }
+        var copy = task.saved
+        copy.id = UUID()
+        copy.copies = task.workspace.copies.deletingLastPathComponent().appending(path: copy.id.uuidString)
+        copy.entries = copy.entries.map { entry in
+            guard case .action(var action) = entry.kind else { return entry }
+            action.change = nil
+            return CodeTask.Entry(id: entry.id, kind: .action(action), date: entry.date)
+        }
+        copy.cost = 0
+        copy.customTitle = task.title + " (fork)"
+        copy.parent = task.archived ? nil : task.parent ?? task.id
+        copy.pinned = false
+        copy.unread = false
+        copy.folded = false
+        copy.archived = false
+        let new = CodeTask(saved: copy, key: SettingsStore.shared.key)
+        if let parent = copy.parent { all.first { $0.id == parent }?.folded = false }
+        adopt(new)
+        return new
+    }
+
+    func addSection(_ name: String) -> UUID {
+        let section = ChatSection(name: name.trimmingCharacters(in: .whitespacesAndNewlines))
+        sections.append(section)
+        save()
+        return section.id
+    }
+
+    func renameSection(_ id: UUID, to name: String) {
+        guard let i = sections.firstIndex(where: { $0.id == id }) else { return }
+        sections[i].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        save()
+    }
+
+    func setSectionFolded(_ id: UUID, _ folded: Bool) {
+        guard let i = sections.firstIndex(where: { $0.id == id }) else { return }
+        sections[i].folded = folded
+        save()
+    }
+
+    /// Removes the section; its sessions go back to the list.
+    func deleteSection(_ id: UUID) {
+        sections.removeAll { $0.id == id }
+        for task in all where task.section == id { task.section = nil }
+        save()
     }
 
     nonisolated static var defaultFile: URL { URL.applicationSupportDirectory.appending(path: "Assistant/sessions.json") }
@@ -45,6 +130,7 @@ import os
     func delete(_ task: CodeTask) {
         guard !task.working else { return }
         all.removeAll { $0 === task }
+        for child in all where child.parent == task.id { child.parent = nil } // what was under it stays
         if current === task { current = nil }
         try? FileManager.default.removeItem(at: task.workspace.copies)
         task.terminal.shell.stop()
@@ -115,6 +201,10 @@ import os
             return self.historyDocs(folder: task.workspace.root.path, excluding: task.id)
         }
         task.didChange = { [weak self] in self?.save() }
+        task.didFinish = { [weak self, weak task] in // done while you were elsewhere: a dot, like a chat
+            guard let self, let task, self.current !== task else { return }
+            task.unread = true
+        }
         task.showBrowser = { [weak self, weak task] in // Bloub opened or looks at a page: you see it at once
             guard let self, self.current === task else { return }
             self.browser(true)
@@ -161,6 +251,7 @@ import os
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(all.map(\.saved)).write(to: file, options: .atomic)
+            try JSONEncoder().encode(sections).write(to: sectionsFile, options: .atomic)
         } catch {
             notchLog.error("saving sessions failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -173,6 +264,7 @@ struct SessionSidebar: View {
     let overlays: Overlays
     @Bindable var preferences: SidebarPreferences
     @State private var query = demoSearch
+    @State private var showArchived = CommandLine.arguments.contains("-menuDemo") // for pictures
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -219,30 +311,22 @@ struct SessionSidebar: View {
                         }
                     }
                 } else {
-                Section("Sessions") {
-                    ForEach(sessions.all) { task in
-                        let selected = sessions.current === task
-                        let dots = overlays.hovered == .session(task.id) || overlays.menu?.target == .session(task.id)
-                        HStack(spacing: 4) {
-                            Button { overlays.customize = false; sessions.current = task } label: { // picking a session leaves the Customize page
-                                Text(task.title).lineLimit(1).fontWeight(selected ? .medium : .regular).foregroundStyle(Color(nsColor: .labelColor))
-                                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    if !sessions.pinned.isEmpty {
+                        Section("Pinned") { rows(sessions.pinned) }
+                    }
+                    ForEach(sessions.sections) { section in
+                        Section(isExpanded: Binding(get: { !section.folded }, set: { sessions.setSectionFolded(section.id, !$0) })) {
+                            rows(sessions.sessions(in: section.id))
+                        } header: {
+                            Text(section.name).onHover { inside in
+                                if inside { overlays.hovered = .sessionSection(section.id) } else if overlays.hovered == .sessionSection(section.id) { overlays.hovered = nil }
                             }
-                            .buttonStyle(.plain)
-                            MoreButton(overlays: overlays, target: .session(task.id), visible: dots) // the same "…" as in Chat
-                        }
-                        .listRowBackground(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(bloubTint.opacity(selected ? 0.22 : 0)).padding(.horizontal, 8))
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .onHover { inside in
-                            if inside { overlays.hovered = .session(task.id) } else if overlays.hovered == .session(task.id) { overlays.hovered = nil }
-                        }
-                        .accessibilityActions {
-                            Button("Rename") { overlays.ask(.renameSession(task.id), text: task.title) }
-                            Button("Delete") { overlays.ask(.deleteSession(task.id)) }
                         }
                     }
-                }
+                    Section("Sessions") { rows(sessions.sessions(in: nil)) }
+                    if !sessions.archived.isEmpty {
+                        Section(isExpanded: $showArchived) { rows(sessions.archived) } header: { Text("Archived · \(sessions.archived.count)") }
+                    }
                 }
             }
             .listStyle(.sidebar)
@@ -255,6 +339,21 @@ struct SessionSidebar: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
         .background(SidebarFill()) // solid, apart from the chat side
+    }
+
+    /// Each session, with what is nested under it.
+    private func rows(_ tasks: [CodeTask]) -> some View {
+        ForEach(tasks.flatMap { task in [(task, false)] + (task.folded || task.archived ? [] : sessions.children(of: task.id).map { ($0, true) }) }, id: \.0.id) { task, child in
+            ListRow(item: task, selected: sessions.current === task, child: child, hasChildren: !child && !sessions.children(of: task.id).isEmpty,
+                    overlays: overlays, target: .session(task.id),
+                    open: { overlays.customize = false; sessions.current = task }, // picking a session leaves the Customize page
+                    toggleFold: { sessions.setFolded(task, !task.folded) })
+                .accessibilityActions {
+                    Button(task.archived ? "Restore" : "Archive") { sessions.archive(task, !task.archived) }
+                    Button("Rename") { overlays.ask(.renameSession(task.id), text: task.title) }
+                    Button("Delete") { overlays.ask(.deleteSession(task.id)) }
+                }
+        }
     }
 }
 
@@ -1314,8 +1413,8 @@ private struct ActionRow: View {
                 Button(isDelete ? "Delete" : isCommand ? "Run" : "Allow", action: allow)
                     .buttonStyle(SolidButtonStyle(prominent: true, destructive: isDelete)).fixedSize()
             case .done:
-                if !isCommand { Button("Undo", action: undo).buttonStyle(SolidButtonStyle()).fixedSize() } // a command can't be undone
-                else { Text("Ran").font(.system(size: 14)).foregroundStyle(.secondary) }
+                if isCommand { Text("Ran").font(.system(size: 14)).foregroundStyle(.secondary) } // a command can't be undone
+                else if action.change != nil { Button("Undo", action: undo).buttonStyle(SolidButtonStyle()).fixedSize() } // a fork has none for old changes
             case .undone:
                 Text("Undone").font(.system(size: 14)).foregroundStyle(.secondary)
             case .refused(let why):

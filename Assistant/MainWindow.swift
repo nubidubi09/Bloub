@@ -226,6 +226,131 @@ final class MainWindow: NSObject, NSWindowDelegate {
         task.send("Find the page about token refresh in the docs")
     }
 
+    /// For pictures of the menu (`-menuDemo`, with `-layoutChat` or `-layoutCode`): a few items, one nested, one archived, and
+    /// the menu open on one of them. Only ever on test data.
+    func demoMenu() {
+        guard isTestRun else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [self] in
+            if code.openCode, let first = code.current {
+                if let fork = code.fork(first) { code.archive(code.fork(fork) ?? fork, true) }
+                overlays.open(.session(first.id), at: CGPoint(x: 232, y: 330))
+                return
+            }
+            store.deleteAll()
+            let ids = ["Old shopping list", "Website uploads", "Trip planning", "Icon colours", "AI app icon designs"].map { title -> UUID in
+                let id = store.newChat()
+                store.ask(title, in: id)
+                return id
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+                store.fork(ids[4])
+                store.nest(ids[3], under: ids[4])
+                store.archive(ids[0], true)
+                store.togglePin(ids[2])
+                overlays.open(.chat(ids[1]), at: CGPoint(x: 232, y: 300))
+                if CommandLine.arguments.contains("-menuKeys") { pressMenuKeys(on: ids[1]) }
+                if CommandLine.arguments.contains("-menuClicks") { overlays.close(); clickRows(ids) }
+            }
+        }
+    }
+
+    /// Self-test of the menu's letters (`-menuDemo -menuKeys`): real key presses with the menu open. Writes what happened to
+    /// `bloub-layout/menu.json`, then quits.
+    private func pressMenuKeys(on id: UUID) {
+        Task { @MainActor in
+            func pause() async { try? await Task.sleep(for: .milliseconds(700)) }
+            guard let window else { NSApp.terminate(nil); return }
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+            await pause()
+            var seen: [String: String] = [:]
+            func press(_ letter: String) async {
+                overlays.open(.chat(id), at: CGPoint(x: 232, y: 300))
+                await pause()
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: window.windowNumber, context: nil, characters: letter, charactersIgnoringModifiers: letter,
+                                                    isARepeat: false, keyCode: 0) { NSApp.postEvent(event, atStart: false) }
+                }
+                await pause()
+                let chat = store.chat(id)
+                seen[letter] = "pinned \(chat?.pinned == true), unread \(chat?.unread == true), archived \(chat?.archived == true), chats \(store.chats.count), dialog \(overlays.dialog != nil)"
+                overlays.close()
+            }
+            for letter in ["p", "u", "f", "r", "d", "a"] { await press(letter) }
+            let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? JSONSerialization.data(withJSONObject: seen, options: [.sortedKeys, .prettyPrinted]).write(to: folder.appending(path: "menu.json"))
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// Self-test with real mouse clicks (`-menuDemo -menuClicks`): fork from the menu (opened with the "…" button), then click
+    /// other rows. Writes what changed after each click to `bloub-layout/clicks.json`, then quits.
+    private func clickRows(_ ids: [UUID]) {
+        Task { @MainActor in
+            func pause() async { try? await Task.sleep(for: .milliseconds(800)) }
+            guard let window, let content = window.contentView else { NSApp.terminate(nil); return }
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+            await pause()
+            var seen: [String] = []
+            func click(_ point: CGPoint) async { // top-left points, as the sidebar reports them
+                let place = CGPoint(x: point.x, y: content.bounds.height - point.y)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let event = NSEvent.mouseEvent(with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(event, atStart: false) }
+                }
+                await pause()
+            }
+            func note(_ step: String) {
+                let selected = store.selected.flatMap { store.chat($0)?.title } ?? "none"
+                seen.append("\(step): chats \(store.chats.count), pinned \(store.chats.filter(\.pinned).map(\.title).sorted()), selected \(selected), menu \(overlays.menu != nil)")
+            }
+            func row(_ id: UUID) async { if let f = RowFrames.all[id] { await click(CGPoint(x: f.minX + 60, y: f.midY)) } else { seen.append("row not found") } }
+            func state() -> String { "\(store.chats.count)/\(store.chats.filter(\.pinned).count)/\(store.chats.filter(\.archived).count)/\(store.chats.filter(\.unread).count)" }
+            func rightClick(_ id: UUID) async {
+                guard let f = RowFrames.all[id] else { return }
+                overlays.hovered = .chat(id); await pause()
+                let place = CGPoint(x: f.minX + 90, y: content.bounds.height - f.midY)
+                for type in [NSEvent.EventType.rightMouseDown, .rightMouseUp] {
+                    if let event = NSEvent.mouseEvent(with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(event, atStart: false) }
+                }
+                await pause()
+            }
+            seen.append("start (chats/pinned/archived/unread) \(state())")
+            await rightClick(ids[1])
+            seen.append("right-click opens the menu: \(overlays.menu != nil)")
+            if let at = overlays.menu?.at { await click(CGPoint(x: at.x + 60, y: at.y + 6 + 16 + 3 * 33)) }
+            seen.append("Fork chosen: \(state()) menu \(overlays.menu != nil)")
+            for id in store.chats.map(\.id) {
+                guard let f = RowFrames.all[id], store.chat(id) != nil else { continue }
+                for (place, x) in [("left edge", f.minX + 2), ("inside", f.minX + 40), ("middle", f.midX), ("near dots", f.maxX - 36)] {
+                    let before = state()
+                    await click(CGPoint(x: x, y: f.midY))
+                    if state() != before || overlays.menu != nil { seen.append("CHANGED by \(place) of \(store.chat(id)?.title ?? "?"): \(before) -> \(state()) menu \(overlays.menu != nil)"); overlays.close(); await pause() }
+                }
+            }
+            // where the menu was, after it closed
+            await rightClick(ids[3])
+            let at = overlays.menu?.at ?? .zero
+            overlays.close(); await pause()
+            for row in 0..<4 { let before = state(); await click(CGPoint(x: at.x + 40, y: at.y + 22 + CGFloat(row) * 33)); if state() != before { seen.append("CHANGED where menu item \(row) was: \(before) -> \(state())") } }
+            // a closed delete question must not leave a button behind: click all over the middle of the window afterwards
+            overlays.ask(.deleteChat(ids[2])); await pause()
+            overlays.close(); await pause()
+            let count = store.chats.count
+            for dy in [-20.0, 10, 40, 60] { for dx in [-110.0, -50, 20, 60, 110] { await click(CGPoint(x: content.bounds.midX + dx, y: content.bounds.midY + dy)) } }
+            seen.append("after a cancelled delete, clicking the middle: chats \(count) -> \(store.chats.count)")
+            seen.append("end \(state())")
+            let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? seen.joined(separator: "\n").write(to: folder.appending(path: "clicks.txt"), atomically: true, encoding: .utf8)
+            NSApp.terminate(nil)
+        }
+    }
+
     /// Self-test of the typing box (`-enterDemo`, `-enterDemo chat` for the box under a chat): real key presses. It writes what
     /// the box holds and how many chats have messages to `bloub-layout/enter.json`, then quits. Test mode: no real Claude.
     func demoEnter() {

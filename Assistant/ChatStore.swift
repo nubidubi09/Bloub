@@ -40,7 +40,7 @@ nonisolated struct Source: Codable, Equatable, Sendable {
 }
 
 /// A chat: its messages, newest last. Its title is your own name for it, or else the first question.
-nonisolated struct Chat: Codable, Identifiable, Equatable, Sendable {
+nonisolated struct Chat: Codable, Identifiable, Equatable, Sendable, Listed {
     var id = UUID()
     var messages: [Message] = []
     var created = Date()
@@ -51,6 +51,9 @@ nonisolated struct Chat: Codable, Identifiable, Equatable, Sendable {
     var section: UUID?    // the section it was moved into; nil = Recent
     var skills: [Skill]?  // skills installed only for this chat
     var draft: String?    // what you typed here and didn't send: it is still there when you come back (Ben, 24 Nov)
+    var parent: UUID?     // the chat it is nested under, or forked from
+    var folded = false    // what is under it is hidden
+    var archived = false  // out of the list, under "Archived"; search still finds it
 
     init() {}
 
@@ -67,6 +70,9 @@ nonisolated struct Chat: Codable, Identifiable, Equatable, Sendable {
         section = try c.decodeIfPresent(UUID.self, forKey: .section)
         skills = try c.decodeIfPresent([Skill].self, forKey: .skills)
         draft = try c.decodeIfPresent(String.self, forKey: .draft)
+        parent = try c.decodeIfPresent(UUID.self, forKey: .parent)
+        folded = try c.decodeIfPresent(Bool.self, forKey: .folded) ?? false
+        archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
     }
 
     var title: String {
@@ -203,8 +209,11 @@ private nonisolated struct Saved: Codable {
     }
 
     private var saved: [Chat] { chats.filter { !$0.messages.isEmpty }.sorted { $0.updated > $1.updated } }
-    var pinned: [Chat] { saved.filter(\.pinned) }
-    func chats(in section: UUID?) -> [Chat] { saved.filter { !$0.pinned && $0.section == section } }
+    var pinned: [Chat] { Nesting.top(saved).filter(\.pinned) }
+    func chats(in section: UUID?) -> [Chat] { Nesting.top(saved).filter { !$0.pinned && $0.section == section } }
+    func children(of id: UUID) -> [Chat] { Nesting.children(of: id, in: saved) }
+    var archivedChats: [Chat] { saved.filter(\.archived) }
+    func nestingParents(for id: UUID) -> [Chat] { Nesting.parents(for: id, in: saved) }
     func search(_ query: String) -> [Chat] { saved.filter { $0.matches(query) } }
 
     var selectedChat: Chat? { chats.first { $0.id == selected } }
@@ -212,7 +221,7 @@ private nonisolated struct Saved: Codable {
     /// Bloub is thinking about or still writing an answer in this chat.
     func isBusy(_ id: UUID?) -> Bool { id.map { thinking.contains($0) || answering[$0] != nil } ?? false }
     /// Your latest chats with something in them, newest first, for the home screen.
-    func recentChats(_ count: Int) -> [Chat] { Array(saved.prefix(count)) }
+    func recentChats(_ count: Int) -> [Chat] { Array(saved.filter { !$0.archived }.prefix(count)) }
     func isThinking(_ id: UUID?) -> Bool { id.map(thinking.contains) ?? false }
 
     /// A new, empty chat. It is only saved once it has a message.
@@ -294,6 +303,7 @@ private nonisolated struct Saved: Codable {
 
     /// Deletes a file's copy: taken off before sending, or its chat was deleted.
     func discard(_ attachment: Attachment) {
+        guard !chats.contains(where: { $0.messages.contains { $0.attachments?.contains { $0.file == attachment.file } == true } }) else { return } // a fork still uses it
         try? FileManager.default.removeItem(at: attachmentsFolder.appending(path: attachment.file))
     }
 
@@ -540,7 +550,44 @@ private nonisolated struct Saved: Codable {
         chats.flatMap(\.messages).filter { $0.date >= start }.compactMap(\.cost).reduce(0, +)
     }
 
-    func togglePin(_ id: UUID) { update(id) { $0.pinned.toggle() } }
+    /// A pinned chat stands on its own.
+    func togglePin(_ id: UUID) { update(id) { $0.pinned.toggle(); if $0.pinned { $0.parent = nil } } }
+
+    func setChildrenFolded(_ id: UUID, _ folded: Bool) { update(id) { $0.folded = folded } }
+
+    /// Under another chat, or (nil) on its own again.
+    func nest(_ id: UUID, under parent: UUID?) {
+        guard parent == nil || nestingParents(for: id).contains(where: { $0.id == parent }) else { return }
+        update(id) { $0.parent = parent; if parent != nil { $0.pinned = false } }
+        if let parent { update(parent) { $0.folded = false } }
+    }
+
+    /// Out of the list (nothing is lost) or back. What was under it moves back up.
+    func archive(_ id: UUID, _ on: Bool) {
+        if on { for child in children(of: id) { update(child.id, save: false) { $0.parent = nil } } }
+        update(id) { $0.archived = on; $0.parent = nil; if on { $0.pinned = false; $0.unread = false } }
+        if on, selected == id { selected = nil }
+    }
+
+    /// A copy of the chat up to now, under the original, and opened. Changing one never changes the other.
+    @discardableResult func fork(_ id: UUID) -> UUID? {
+        guard let original = chat(id), !original.messages.isEmpty else { return nil }
+        var copy = original
+        copy.id = UUID()
+        copy.name = original.title + " (fork)"
+        copy.parent = original.archived ? nil : original.parent ?? original.id // one level: a fork of a fork stands beside it
+        copy.pinned = false
+        copy.unread = false
+        copy.folded = false
+        copy.archived = false
+        copy.draft = nil
+        copy.created = .now
+        copy.updated = .now
+        chats.append(copy)
+        update(copy.parent ?? copy.id) { $0.folded = false }
+        selected = copy.id
+        return copy.id
+    }
 
     func setUnread(_ id: UUID, _ unread: Bool) {
         guard let chat = chat(id), chat.unread != unread else { return }
@@ -557,6 +604,7 @@ private nonisolated struct Saved: Codable {
         update(id) {
             $0.section = section
             $0.pinned = false
+            $0.parent = nil
         }
     }
 
@@ -574,8 +622,10 @@ private nonisolated struct Saved: Codable {
 
     func delete(_ id: UUID) {
         answering[id]?.cancel()
-        for attachment in (chat(id)?.messages ?? []).flatMap({ $0.attachments ?? [] }) { discard(attachment) }
+        let files = (chat(id)?.messages ?? []).flatMap { $0.attachments ?? [] }
         chats.removeAll { $0.id == id }
+        files.forEach(discard) // after the chat is gone, so only files no other chat uses are removed
+        for i in chats.indices where chats[i].parent == id { chats[i].parent = nil } // what was under it stays
         thinking.remove(id)
         if selected == id { selected = nil }
         save()

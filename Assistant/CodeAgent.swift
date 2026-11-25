@@ -142,7 +142,7 @@ nonisolated struct Workspace: Sendable {
 /// One task in Code mode: you and Bloub talking, and what he does in the folder. The loop: Claude answers, maybe asks
 /// to use tools; the app does them (asking you first where your rule says so) and sends the results back; until
 /// Claude gives his final answer. Claude's own blocks (his hidden thinking included) are sent back exactly as they came.
-@Observable final class CodeTask: Identifiable {
+@Observable final class CodeTask: Identifiable, Listed {
     struct Action: Equatable, Codable {
         enum State: Equatable, Codable { case asking, done, undone, refused(String), failed(String) }
         let words: String // "Change hello.txt"
@@ -225,6 +225,15 @@ nonisolated struct Workspace: Sendable {
     /// Your own name for it (Rename in the "…" menu), or else what you asked first.
     var customTitle: String?
 
+    // Where it sits in the session list (menu mockup, 25 Nov), like a chat.
+    var pinned = false
+    var unread = false
+    var section: UUID?
+    var parent: UUID?
+    var folded = false
+    var archived = false
+    var didFinish: (() -> Void)? // the list marks it unread when it finishes while you are elsewhere
+
     /// Its name in the sessions list: your own name, or what you asked first.
     var title: String {
         if let customTitle { return customTitle }
@@ -243,12 +252,14 @@ nonisolated struct Workspace: Sendable {
         var entries: [Entry], messages: Data, cost: Double, planApproved: Bool, lastRead: Int
         var customTitle: String? // older sessions have none
         var skills: [Skill]?     // skills installed only for this session
+        var pinned: Bool?, unread: Bool?, section: UUID?, parent: UUID?, folded: Bool?, archived: Bool?
     }
 
     var saved: Saved {
         Saved(id: id, folder: workspace.root, copies: workspace.copies, mode: mode, model: model, entries: entries,
               messages: (try? JSONSerialization.data(withJSONObject: messages)) ?? Data("[]".utf8), cost: cost,
-              planApproved: planApproved, lastRead: lastRead, customTitle: customTitle, skills: skills.isEmpty ? nil : skills)
+              planApproved: planApproved, lastRead: lastRead, customTitle: customTitle, skills: skills.isEmpty ? nil : skills,
+              pinned: pinned, unread: unread, section: section, parent: parent, folded: folded, archived: archived)
     }
 
     /// A session from the file, as it was. A change that was still waiting for your OK counts as not done.
@@ -256,6 +267,12 @@ nonisolated struct Workspace: Sendable {
         self.init(workspace: Workspace(root: saved.folder, copies: saved.copies), mode: saved.mode, model: saved.model,
                   key: key(), caller: caller, id: saved.id)
         customTitle = saved.customTitle
+        pinned = saved.pinned ?? false
+        unread = saved.unread ?? false
+        section = saved.section
+        parent = saved.parent
+        folded = saved.folded ?? false
+        archived = saved.archived ?? false
         skills = saved.skills ?? []
         entries = saved.entries.map { entry in
             if case .ask(var question) = entry.kind, question.answer == nil { // nobody is waiting for it any more
@@ -329,6 +346,7 @@ nonisolated struct Workspace: Sendable {
             thinkingNow = ""
             if drove { page.driving = false; drove = false } // the frame comes off
             working = false
+            if queued.isEmpty { didFinish?() }
             didChange?()
             if !queued.isEmpty { send(queued.removeFirst()) } // the next message you queued
             let said = entries.last { if case .bloub = $0.kind { true } else { false } }
@@ -427,6 +445,7 @@ nonisolated struct Workspace: Sendable {
             thinkingNow = ""
             if drove { page.driving = false; drove = false } // the frame comes off
             working = false
+            if queued.isEmpty { didFinish?() }
             didChange?()
             if !queued.isEmpty { send(queued.removeFirst()) }
         }

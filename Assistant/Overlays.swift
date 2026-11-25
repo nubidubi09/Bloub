@@ -3,10 +3,11 @@ import SwiftUI
 /// Our own menus and dialogs, in glass instead of Apple's, and whether Settings fills the window. The window catches
 /// right-clicks and asks this which chat or section is under the pointer.
 @Observable final class Overlays {
-    enum Target: Hashable { case chat(UUID), section(UUID), session(UUID), profile }
+    enum Target: Hashable { case chat(UUID), section(UUID), session(UUID), sessionSection(UUID), profile }
     enum Ask: Equatable {
         case renameChat(UUID), renameSection(UUID), newSection(moving: UUID?), deleteChat(UUID), deleteMemory(String?, project: String? = nil) // nil: everything (of yours, or of that project)
         case renameSession(UUID), deleteSession(UUID) // Code mode's sessions
+        case newSessionSection(moving: UUID?), renameSessionSection(UUID)
         case addSkill // a GitHub link to a skill
         case deleteAllChats
     }
@@ -66,6 +67,7 @@ struct OverlayLayer: View {
     let store: ChatStore
     let code: CodeSessions
     @Bindable var overlays: Overlays
+    @State private var menuHeight: CGFloat = 320
 
     var body: some View {
         GeometryReader { geo in
@@ -82,22 +84,25 @@ struct OverlayLayer: View {
                         .padding(.leading, 12)
                         .padding(.bottom, 56)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                        .transition(.scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity))
+                        .transition(.asymmetric(insertion: .scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity), removal: .identity))
                 } else if let menu = overlays.menu {
                     let x = min(menu.at.x, geo.size.width - 230)
                     // Near the bottom it opens above the row instead of being pushed up over it.
-                    let y = menu.at.y + 220 < geo.size.height ? menu.at.y : menu.at.y - 30 - 220
+                    let y = menu.at.y + menuHeight < geo.size.height - 8 ? menu.at.y : min(menu.at.y - 30 - menuHeight, geo.size.height - menuHeight - 8)
                     GlassMenu(store: store, code: code, overlays: overlays, target: menu.target)
                         .id(menu.target) // a fresh menu per chat, so "Move to section" starts folded
                         .frame(width: 220)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { menuHeight = $0 }
                         .offset(x: max(8, x), y: max(8, y))
-                        .transition(.scale(scale: 0.9, anchor: .topLeading).combined(with: .opacity))
+                        .transition(.asymmetric(insertion: .scale(scale: 0.9, anchor: .topLeading).combined(with: .opacity),
+                                                removal: .identity)) // gone at once: a fading menu stayed, unseen, and took your clicks
                 }
                 if let ask = overlays.dialog {
                     GlassDialog(store: store, code: code, overlays: overlays, ask: ask)
                         .frame(width: 340)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.modifier(active: Settle(progress: 0, anchor: .center), identity: Settle(progress: 1, anchor: .center)))
+                        .transition(.asymmetric(insertion: .modifier(active: Settle(progress: 0, anchor: .center), identity: Settle(progress: 1, anchor: .center)),
+                                                removal: .identity)) // like the menu: nothing may stay behind and take clicks
                 }
             }
         }
@@ -112,19 +117,21 @@ struct GlassMenu: View {
     let overlays: Overlays
     let target: Overlays.Target
     @State private var moving = false
+    @State private var nesting = false
     @FocusState private var focused: Bool
     @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             switch target {
-            case .chat(let id):
-                if let chat = store.chat(id) { chatItems(chat) }
+            case .chat, .session:
+                if let item { itemMenu(item) }
+            case .sessionSection(let id):
+                Button("Rename…") { overlays.ask(.renameSessionSection(id), text: code.sections.first { $0.id == id }?.name ?? "") }
+                Button("Remove section") { act { code.deleteSection(id) } } // its sessions go back to the list
             case .section(let id):
                 Button("Rename…") { overlays.ask(.renameSection(id), text: store.sections.first { $0.id == id }?.name ?? "") }
                 Button("Remove section") { act { store.deleteSection(id) } } // its chats go back to Recent
-            case .session(let id):
-                if let task = code.all.first(where: { $0.id == id }) { sessionItems(task) }
             case .profile:
                 profileItems
             }
@@ -137,43 +144,117 @@ struct GlassMenu: View {
         .focused($focused)
         .onAppear { focused = true }
         .onExitCommand { overlays.close() }
+        .onKeyPress { press in // the letters next to the items
+            guard press.modifiers.isEmpty, let letter = press.characters.lowercased().first else { return .ignored }
+            return choose(letter) ? .handled : .ignored
+        }
     }
 
-    @ViewBuilder private func chatItems(_ chat: Chat) -> some View {
-        Button(chat.pinned ? "Unpin" : "Pin") { act { store.togglePin(chat.id) } }
-        Button(chat.unread ? "Mark as read" : "Mark as unread") { act { store.setUnread(chat.id, !chat.unread) } }
-        Button { withAnimation(.spring(duration: 0.25)) { moving.toggle() } } label: {
+    /// A chat or a session, as the menu sees it: the same menu for both (mockup approved 25 Nov).
+    private struct ItemActions {
+        let item: any Listed
+        let sections: [ChatSection]
+        let parents: [any Listed]
+        let busy: Bool // a working session can't be forked or deleted
+        let pin, unread, rename, fork, archive, delete, newSection: () -> Void
+        let move, nest: (UUID?) -> Void
+    }
+
+    private var item: ItemActions? {
+        switch target {
+        case .chat(let id):
+            guard let chat = store.chat(id) else { return nil }
+            return ItemActions(item: chat, sections: store.sections, parents: store.nestingParents(for: id), busy: false,
+                               pin: { store.togglePin(id) }, unread: { store.setUnread(id, !chat.unread) },
+                               rename: { overlays.ask(.renameChat(id), text: chat.title) }, fork: { store.fork(id) },
+                               archive: { store.archive(id, !chat.archived) }, delete: { overlays.ask(.deleteChat(id)) },
+                               newSection: { overlays.ask(.newSection(moving: id)) },
+                               move: { store.move(id, to: $0) }, nest: { store.nest(id, under: $0) })
+        case .session(let id):
+            guard let task = code.all.first(where: { $0.id == id }) else { return nil }
+            return ItemActions(item: task, sections: code.sections, parents: code.nestingParents(for: id), busy: task.working,
+                               pin: { code.togglePin(task) }, unread: { code.setUnread(task, !task.unread) },
+                               rename: { overlays.ask(.renameSession(id), text: task.title) }, fork: { code.fork(task) },
+                               archive: { code.archive(task, !task.archived) }, delete: { overlays.ask(.deleteSession(id)) },
+                               newSection: { overlays.ask(.newSessionSection(moving: id)) },
+                               move: { code.move(task, to: $0) }, nest: { code.nest(task, under: $0) })
+        default:
+            return nil
+        }
+    }
+
+    /// What a letter does; the items call this too. An archived one only comes back, is renamed or deleted.
+    @discardableResult private func choose(_ letter: Character) -> Bool {
+        guard let a = item else { return false }
+        switch letter {
+        case "p" where !a.item.archived: act(a.pin)
+        case "u" where !a.item.archived: act(a.unread)
+        case "r": a.rename()
+        case "f" where !a.item.archived && !a.busy: act(a.fork)
+        case "a": act(a.archive)
+        case "d" where !a.busy: a.delete()
+        default: return false
+        }
+        return true
+    }
+
+    @ViewBuilder private func itemMenu(_ a: ItemActions) -> some View {
+        if !a.item.archived {
+            entry(a.item.pinned ? "Unpin" : "Pin", "p")
+            entry(a.item.unread ? "Mark as read" : "Mark as unread", "u")
+        }
+        entry("Rename…", "r")
+        if !a.item.archived {
+            entry("Fork", "f").disabled(a.busy)
+            Divider().padding(.vertical, 3)
+            opener("Move to section", open: moving) { moving.toggle(); nesting = false }
+            if moving {
+                Group {
+                    if a.item.section != nil { Button("No section") { act { a.move(nil) } } }
+                    ForEach(a.sections.filter { $0.id != a.item.section }) { section in
+                        Button(section.name) { act { a.move(section.id) } }
+                    }
+                    Button("New section…") { a.newSection() }
+                }
+                .padding(.leading, 12)
+            }
+            opener("Nest under", open: nesting) { nesting.toggle(); moving = false }
+            if nesting {
+                Group {
+                    if a.item.parent != nil { Button("On its own") { act { a.nest(nil) } } }
+                    ForEach(a.parents.prefix(8), id: \.id) { parent in
+                        Button { act { a.nest(parent.id) } } label: { Text(parent.title).lineLimit(1) }
+                    }
+                    if a.parents.isEmpty && a.item.parent == nil { Text("Nothing to put it under").font(.system(size: 13)).foregroundStyle(.secondary).padding(.horizontal, 10) }
+                }
+                .padding(.leading, 12)
+            }
+        }
+        Divider().padding(.vertical, 3)
+        entry(a.item.archived ? "Restore" : "Archive", "a")
+        entry(a.busy ? "Delete… (it is working)" : "Delete…", "d")
+            .buttonStyle(GlassMenuRow(destructive: true))
+            .disabled(a.busy)
+    }
+
+    private func entry(_ title: String, _ letter: Character) -> some View {
+        Button { choose(letter) } label: {
             HStack {
-                Text("Move to section")
+                Text(title)
                 Spacer()
-                InkIcon("chevron-right", size: 12).rotationEffect(.degrees(moving ? 90 : 0))
+                Text(String(letter).uppercased()).font(.system(size: 13)).foregroundStyle(.secondary)
             }
         }
-        if moving {
-            Group {
-                if chat.section != nil {
-                    Button("No section") { act { store.move(chat.id, to: nil) } }
-                }
-                ForEach(store.sections.filter { $0.id != chat.section }) { section in
-                    Button(section.name) { act { store.move(chat.id, to: section.id) } }
-                }
-                Button("New section…") { overlays.ask(.newSection(moving: chat.id)) }
-            }
-            .padding(.leading, 12)
-        }
-        Button("Rename…") { overlays.ask(.renameChat(chat.id), text: chat.title) }
-        Divider().padding(.vertical, 3)
-        Button("Delete…") { overlays.ask(.deleteChat(chat.id)) }
-            .buttonStyle(GlassMenuRow(destructive: true))
     }
 
-    /// Code sessions: rename, and delete (not while it is working: it would go on writing to a session that is gone).
-    @ViewBuilder private func sessionItems(_ task: CodeTask) -> some View {
-        Button("Rename…") { overlays.ask(.renameSession(task.id), text: task.title) }
-        Divider().padding(.vertical, 3)
-        Button(task.working ? "Delete… (it is working)" : "Delete…") { overlays.ask(.deleteSession(task.id)) }
-            .buttonStyle(GlassMenuRow(destructive: true))
-            .disabled(task.working)
+    private func opener(_ title: String, open: Bool, toggle: @escaping () -> Void) -> some View {
+        Button { withAnimation(.spring(duration: 0.25)) { toggle() } } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                InkIcon("chevron-right", size: 12).rotationEffect(.degrees(open ? 90 : 0))
+            }
+        }
     }
 
     @ViewBuilder private var profileItems: some View {
@@ -270,7 +351,8 @@ struct GlassDialog: View {
         case .addSkill: "Add a skill"
         case .deleteAllChats: "Delete all your chats?"
         case .deleteSession: "Delete this session?"
-        case .newSection: "New section"
+        case .newSection, .newSessionSection: "New section"
+        case .renameSessionSection: "Rename section"
         case .deleteChat: "Delete this chat?"
         case .deleteMemory(let slug?, let project): "Delete \u{201C}\(Overlays.memory(of: project).page(slug)?.title ?? slug)\u{201D} from Bloub's memory?"
         case .deleteMemory(nil, let project): project == nil ? "Forget everything Bloub knows about you?" : "Forget everything Bloub knows about this project?"
@@ -282,7 +364,7 @@ struct GlassDialog: View {
         case .deleteChat, .deleteMemory(_?, _), .deleteSession: "Delete"
         case .deleteAllChats: "Delete all"
         case .deleteMemory(nil, _): "Forget everything"
-        case .newSection: "Create"
+        case .newSection, .newSessionSection: "Create"
         case .addSkill: "Read it"
         default: "Save"
         }
@@ -299,6 +381,11 @@ struct GlassDialog: View {
                 guard !name.isEmpty else { return }
                 let section = store.addSection(name)
                 if let moving { store.move(moving, to: section) }
+            case .newSessionSection(let moving):
+                guard !name.isEmpty else { return }
+                let section = code.addSection(name)
+                if let moving, let task = code.all.first(where: { $0.id == moving }) { code.move(task, to: section) }
+            case .renameSessionSection(let id): if !name.isEmpty { code.renameSection(id, to: name) }
             case .addSkill: if !name.isEmpty { SlashActions.shared.reviewLink(name) }
             case .deleteAllChats: store.deleteAll()
             case .deleteChat(let id): store.delete(id)

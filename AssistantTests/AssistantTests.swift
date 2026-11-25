@@ -2936,3 +2936,124 @@ import PDFKit
         #expect(browser.view.url?.host() == "docs.example.com")                         // it stayed where it was
     }
 }
+
+/// The three-dots menu (Ben, 25 Nov): pin, unread, fork, nesting, archive and sections, the same for chats and sessions.
+@MainActor struct ChatMenuTests {
+    private func chats(_ titles: [String]) -> (ChatStore, [UUID]) {
+        let store = ChatStore(file: tempFolder().appending(path: "c.json"), asker: fakeClaude(["Sure."]), brain: nil)
+        let ids = titles.map { title -> UUID in
+            let id = store.newChat()
+            store.ask(title, in: id)
+            return id
+        }
+        return (store, ids)
+    }
+
+    private func sessions(_ titles: [String]) -> (CodeSessions, [CodeTask]) {
+        let list = CodeSessions(file: tempFolder().appending(path: "s.json"))
+        let tasks = titles.map { title in
+            CodeTask(saved: CodeTask.Saved(id: UUID(), folder: tempFolder(), copies: tempFolder(), mode: .auto, model: .sonnet,
+                                           entries: [CodeTask.Entry(kind: .you(title)),
+                                                     CodeTask.Entry(kind: .action(CodeTask.Action(words: "Write a.txt", path: "a.txt", state: .done, change: Change(path: "a.txt", kind: .created, copy: nil))))],
+                                           messages: Data("[]".utf8), cost: 1, planApproved: false, lastRead: 0), key: "k")
+        }
+        tasks.reversed().forEach(list.adopt)
+        return (list, tasks)
+    }
+
+    @Test func nestingIsOneLevelAndAParentCannotBeNested() {
+        let (store, ids) = chats(["a", "b", "c"])
+        store.nest(ids[1], under: ids[0])
+        #expect(store.children(of: ids[0]).map(\.id) == [ids[1]])
+        #expect(!store.chats(in: nil).contains { $0.id == ids[1] })                       // shown under its parent, not on its own
+        #expect(store.nestingParents(for: ids[0]).isEmpty)                                // it has a child: it can't go under anything
+        #expect(!store.nestingParents(for: ids[2]).contains { $0.id == ids[1] })          // a nested one can't be a parent
+        store.nest(ids[2], under: ids[1])
+        #expect(store.chat(ids[2])?.parent == nil)                                        // refused
+        store.nest(ids[1], under: nil)
+        #expect(store.chats(in: nil).count == 3)
+    }
+
+    @Test func aForkIsACopyUnderTheOriginalAndTheyStayApart() throws {
+        let (store, ids) = chats(["Icons"])
+        let copy = try #require(store.fork(ids[0]))
+        #expect(store.chat(copy)?.parent == ids[0] && store.chat(copy)?.title == "Icons (fork)" && store.selected == copy)
+        #expect(store.chat(copy)?.messages.map(\.text) == store.chat(ids[0])?.messages.map(\.text))
+        let again = try #require(store.fork(copy))
+        #expect(store.chat(again)?.parent == ids[0])                                      // one level: it stands beside the first fork
+        store.rename(copy, to: "Other")
+        #expect(store.chat(ids[0])?.title == "Icons")
+    }
+
+    @Test func deletingOrArchivingAParentKeepsWhatWasUnderIt() {
+        let (store, ids) = chats(["alpha", "beta"])
+        store.nest(ids[1], under: ids[0])
+        store.archive(ids[0], true)
+        #expect(store.chat(ids[1])?.parent == nil && store.chats(in: nil).map(\.id) == [ids[1]])
+        #expect(store.archivedChats.map(\.id) == [ids[0]] && !store.recentChats(5).contains { $0.id == ids[0] })
+        #expect(store.historyHits("alpha").contains { $0.id == ids[0].uuidString })            // search still finds an archived chat
+        store.archive(ids[0], false)
+        store.nest(ids[1], under: ids[0])
+        store.delete(ids[0])
+        #expect(store.chat(ids[1])?.parent == nil && store.chat(ids[1]) != nil)
+    }
+
+    @Test func pinningOrMovingTakesAChatOutFromUnder() {
+        let (store, ids) = chats(["a", "b"])
+        store.nest(ids[1], under: ids[0])
+        store.togglePin(ids[1])
+        #expect(store.chat(ids[1])?.parent == nil && store.pinned.map(\.id) == [ids[1]])
+        store.togglePin(ids[1])
+        store.nest(ids[1], under: ids[0])
+        store.move(ids[1], to: store.addSection("School"))
+        #expect(store.chat(ids[1])?.parent == nil)
+    }
+
+    @Test func deletingTheOriginalLeavesTheForksFiles() throws {
+        let (store, _) = chats([])
+        let folder = store.attachmentsFolder
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let source = tempFolder().appending(path: "note.txt")
+        try "hello".write(to: source, atomically: true, encoding: .utf8)
+        let file = try Attachment.make(from: source, into: folder)
+        let id = store.newChat()
+        store.ask("see this", in: id, attachments: [file])
+        let copy = try #require(store.fork(id))
+        store.delete(id)
+        #expect(FileManager.default.fileExists(atPath: folder.appending(path: file.file).path))    // the fork still uses it
+        store.delete(copy)
+        #expect(!FileManager.default.fileExists(atPath: folder.appending(path: file.file).path))   // nobody does now
+    }
+
+    @Test func sessionsForkNestArchiveAndKeepTheirSections() throws {
+        let (list, tasks) = sessions(["Fix the login", "Icons"])
+        let copy = try #require(list.fork(tasks[0]))
+        #expect(copy.parent == tasks[0].id && copy.title == "Fix the login (fork)" && copy.cost == 0 && list.current === copy)
+        #expect(copy.workspace.root == tasks[0].workspace.root && copy.workspace.copies != tasks[0].workspace.copies)
+        #expect(copy.entries.allSatisfy { if case .action(let a) = $0.kind { a.change == nil } else { true } }) // no Undo for the original's changes
+        let school = list.addSection("School")
+        list.move(tasks[1], to: school)
+        list.togglePin(tasks[1])
+        #expect(list.pinned.map(\.id) == [tasks[1].id])
+        list.togglePin(tasks[1])
+        list.archive(tasks[0], true)
+        #expect(copy.parent == nil && list.archived.map(\.id) == [tasks[0].id])
+        list.setUnread(tasks[1], true)
+        list.current = tasks[1]
+        #expect(!tasks[1].unread)                                                          // opening it reads it
+    }
+
+    @Test func sessionListSettingsSurviveRestartingAndOldSessionsStillLoad() throws {
+        let file = tempFolder().appending(path: "s.json")
+        let list = CodeSessions(file: file)
+        let old = #"[{"id":"11111111-1111-1111-1111-111111111111","folder":"file:///tmp/a/","copies":"file:///tmp/b/","mode":"auto","model":"claude-sonnet-5-5","entries":[],"messages":"W10=","cost":0,"planApproved":false,"lastRead":0}]"#
+        try Data(old.utf8).write(to: file)
+        let loaded = CodeSessions(file: file)
+        #expect(loaded.all.count == 1 && loaded.all[0].pinned == false && loaded.all[0].archived == false)
+        let section = loaded.addSection("School")
+        loaded.move(loaded.all[0], to: section)
+        let again = CodeSessions(file: file)
+        #expect(again.sections.map(\.name) == ["School"] && again.all.first?.section == section)
+        _ = list
+    }
+}

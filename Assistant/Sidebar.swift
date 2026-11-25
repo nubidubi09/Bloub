@@ -8,6 +8,7 @@ struct Sidebar: View {
     @Binding var mode: AppMode
     @Bindable var preferences: SidebarPreferences
     @State private var query = demoSearch
+    @State private var showArchived = CommandLine.arguments.contains("-menuDemo") // for pictures
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -51,6 +52,9 @@ struct Sidebar: View {
                     }
                 } else {
                     ForEach(orderedGroups) { group in groupContent(group) }
+                    if !store.archivedChats.isEmpty {
+                        Section(isExpanded: $showArchived) { rows(store.archivedChats) } header: { Text("Archived · \(store.archivedChats.count)") }
+                    }
                 }
             }
             .listStyle(.sidebar)
@@ -98,39 +102,22 @@ struct Sidebar: View {
         }
     }
 
-    /// Chats keep the store's order: pinned first, then newest first (Ben, 24 Nov: no hand-ordered chats).
+    /// Chats keep the store's order: pinned first, then newest first (Ben, 24 Nov: no hand-ordered chats). What is nested
+    /// under a chat comes right after it.
     private func rows(_ chats: [Chat]) -> some View {
-        ForEach(chats) { chat in
-            let selected = store.selected == chat.id
-            let dots = overlays.hovered == .chat(chat.id) || overlays.menu?.target == .chat(chat.id)
-            HStack(spacing: 4) {
-                Button { store.selected = chat.id } label: {
-                    HStack(spacing: 8) {
-                        Text(chat.title)
-                            .lineLimit(1)
-                            .fontWeight(selected ? .medium : .regular)
-                            .foregroundStyle(Color(nsColor: .labelColor)) // .primary came out black on black in dark mode
-                        Spacer(minLength: 4)
-                        if chat.unread && !dots { UnreadDot() }
-                    }
-                    .contentShape(Rectangle())
+        ForEach(chats.flatMap { chat in [(chat, false)] + (chat.folded || chat.archived ? [] : store.children(of: chat.id).map { ($0, true) }) }, id: \.0.id) { chat, child in
+            ListRow(item: chat, selected: store.selected == chat.id, child: child, hasChildren: !child && !store.children(of: chat.id).isEmpty,
+                    overlays: overlays, target: .chat(chat.id),
+                    open: { store.selected = chat.id },
+                    toggleFold: { store.setChildrenFolded(chat.id, !chat.folded) })
+                .accessibilityActions { // the right-click menu, for VoiceOver
+                    Button(chat.pinned ? "Unpin" : "Pin") { store.togglePin(chat.id) }
+                    Button(chat.unread ? "Mark as read" : "Mark as unread") { store.setUnread(chat.id, !chat.unread) }
+                    Button("Fork") { store.fork(chat.id) }
+                    Button(chat.archived ? "Restore" : "Archive") { store.archive(chat.id, !chat.archived) }
+                    Button("Rename") { overlays.ask(.renameChat(chat.id), text: chat.title) }
+                    Button("Delete") { overlays.ask(.deleteChat(chat.id)) }
                 }
-                .buttonStyle(.plain)
-                MoreButton(overlays: overlays, target: .chat(chat.id), visible: dots) // always there, so Tab reaches it
-            }
-            .listRowBackground( // our own calm highlight instead of Apple's selection colour
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(bloubTint.opacity(selected ? 0.22 : 0))
-                    .padding(.horizontal, 8)
-            )
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .onHover { hover(.chat(chat.id), $0) }
-            .accessibilityActions { // the right-click menu, for VoiceOver
-                Button(chat.pinned ? "Unpin" : "Pin") { store.togglePin(chat.id) }
-                Button(chat.unread ? "Mark as read" : "Mark as unread") { store.setUnread(chat.id, !chat.unread) }
-                Button("Rename") { overlays.ask(.renameChat(chat.id), text: chat.title) }
-                Button("Delete") { overlays.ask(.deleteChat(chat.id)) }
-            }
         }
     }
 
