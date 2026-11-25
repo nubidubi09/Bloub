@@ -198,7 +198,36 @@ final class MainWindow: NSObject, NSWindowDelegate {
     /// Browser self-test (P4b): a stand-in Claude opens the page he "built" and looks at it; the terminal is open too,
     /// so both tabs show. He looks again just before the picture, so it shows the "looking" line; the page itself is
     /// also saved on its own (browser-page.jpg), in case the window picture can't draw the web view.
+    /// For P4c's pictures (`-layoutBrowser -pageActions`): Bloub opens a page, looks, clicks a plain link, then wants to type into
+    /// the search box and waits for your OK. Test mode: no real Claude.
+    func demoPageActions() {
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-page-demo-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let page = """
+        <!doctype html><html><head><meta charset="utf-8"><title>Docs</title>
+        <style>body{margin:0;padding:18px 22px;background:#fff;color:#1b1b1b;font:14px -apple-system,sans-serif}nav{display:flex;gap:16px;margin-bottom:26px}
+        nav a{color:#4a55d6}h1{font-size:24px;margin:0 0 12px}form{display:flex;gap:8px}input{padding:7px 10px;border:1px solid #c9c9d0;border-radius:8px;width:220px}
+        button{padding:7px 14px;border-radius:8px;border:0;background:#1d1d1f;color:#fff}</style></head>
+        <body><nav><a href="#work">Work</a><a href="#about">About</a><a href="#contact">Contact</a></nav>
+        <h1>Search the docs</h1><form><input type="text" placeholder="Search" aria-label="Search"><button type="submit">Search</button></form></body></html>
+        """
+        try? Data(page.utf8).write(to: folder.appending(path: "index.html"))
+        let script = ScriptedClaude([
+            [["type": "text", "text": "I'll open the docs and search them."], ["type": "tool_use", "id": "a", "name": "open_in_browser", "input": ["target": "index.html"]]],
+            [["type": "tool_use", "id": "b", "name": "look_at_browser", "input": [:]]],
+            [["type": "tool_use", "id": "c", "name": "click", "input": ["element": "2"]]],
+            [["type": "tool_use", "id": "d", "name": "look_at_browser", "input": [:]]],
+            [["type": "tool_use", "id": "e", "name": "type_text", "input": ["element": "4", "text": "token refresh", "press_enter": "yes"]]],
+            [["type": "text", "text": "Done."]],
+        ])
+        let task = CodeTask(workspace: Workspace(root: folder), mode: .auto, model: .sonnet, key: "test", caller: script.call)
+        code.openCode = true
+        code.adopt(task)
+        task.send("Find the page about token refresh in the docs")
+    }
+
     func demoBrowser() {
+        if CommandLine.arguments.contains("-pageActions") { demoPageActions(); return }
         let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-browser-demo-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let page = """

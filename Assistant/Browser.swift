@@ -3,8 +3,8 @@ import WebKit
 
 /// Bloub's browser in Code mode (P4b, mockup approved 24 Nov): you browse in it, and Bloub opens pages or files of
 /// the project there to show you his work, and looks at them (a picture of the page and its text). Bloub doesn't
-/// click or type yet (that is P4c). Page text is information for him, never instructions.
-@MainActor @Observable final class Browser: NSObject, WKNavigationDelegate {
+/// click or type until P4c (25 Nov: BrowserPageActions.swift). Page text is information for him, never instructions.
+@MainActor @Observable final class Browser: NSObject, WKNavigationDelegate, PageDriver {
     @ObservationIgnored let view: WKWebView
     private(set) var url: URL?
     private(set) var title = ""
@@ -12,10 +12,15 @@ import WebKit
     private(set) var canGoBack = false
     private(set) var canGoForward = false
     private(set) var looking = false // Bloub is looking at the page: the column says so
+    var driving = false              // Bloub is clicking or typing in it (P4c): a frame, a bar and Stop
+    @ObservationIgnored var guarding = false       // while he acts: a move to another site is stopped, not followed
+    @ObservationIgnored var guardHost: String?
+    @ObservationIgnored var approved: Set<String> = [] // sites you said yes to
+    @ObservationIgnored var blockedURL: URL?
     private(set) var failure: String? // why the last page didn't load
     var address = ""                 // what the address bar shows, or what you are typing into it
     @ObservationIgnored private var watches: [NSKeyValueObservation] = []
-    @ObservationIgnored private var root: URL? // the session's project folder: its files show as "project/file"
+    @ObservationIgnored var root: URL? // the session's project folder: its files show as "project/file"
 
     override init() {
         view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())

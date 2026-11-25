@@ -199,6 +199,8 @@ struct DataSettings: View {
     let chats: ChatStore
     let overlays: Overlays
     @Bindable var settings = SettingsStore.shared
+    @State private var confirmForget = false
+    @State private var forgotten = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -214,6 +216,21 @@ struct DataSettings: View {
             .toggleStyle(.switch)
             .padding(12)
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.1)))
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Forget the browser's sign-ins and data").font(.system(size: 15, weight: .semibold))
+                    Text(forgotten ? "Done: the browser forgot everything." : "Bloub's browser keeps you signed in to sites, like a normal browser. This signs you out of all of them and clears cookies and saved site data.")
+                        .font(.system(size: 13.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Button("Forget…") { confirmForget = true }.buttonStyle(RiskButtonStyle())
+            }
+            .padding(12)
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.1)))
+            .confirmationDialog("Forget the browser's sign-ins and data?", isPresented: $confirmForget) {
+                Button("Forget everything", role: .destructive) { Task { await Browser.forgetEverything(); forgotten = true } }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("You will be signed out of every site. Your chats and files are not touched.") }
             Button("Export all chats…") { export() }.buttonStyle(SolidButtonStyle()).disabled(chats.chats.isEmpty)
             Button("Show the data folder in Finder") {
                 NSWorkspace.shared.open(URL.applicationSupportDirectory.appending(path: "Assistant"))

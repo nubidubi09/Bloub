@@ -5,6 +5,7 @@ import XCTest
 import Testing
 import SwiftTerm
 import SwiftUI
+import WebKit
 @testable import Assistant
 
 struct NotchGeometryTests {
@@ -2644,5 +2645,222 @@ import PDFKit
         let result2 = try #require(((claude2.sent.last?["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.first)
         #expect(result2["is_error"] as? Bool == true && !((result2["content"] as? String) ?? "").contains("Secret"))
         SettingsStore.shared.lookBack = true
+    }
+}
+
+/// P4c (Ben, 25 Nov): Bloub clicks, types and scrolls in the Code browser; the app decides what asks first.
+@MainActor final class FakePage: PageDriver {
+    var url: URL? = URL(string: "https://docs.example.com/search")
+    var title = "Search results"
+    var driving = false
+    var elements: [PageElement]
+    var typed: [(id: Int, text: String, enter: Bool)] = []
+    var clicked: [Int] = []
+    var scrolled: [Bool] = []
+    var allowed: [String] = []
+    var opened: [URL] = []
+    var clickOutcome: PageOutcome = .done
+    init(_ elements: [PageElement]) { self.elements = elements }
+    func look() async -> (text: String, picture: Data?) { ("Page: Search results", nil) }
+    func snapshot() async -> [PageElement] { elements }
+    func click(_ id: Int) async -> PageOutcome { clicked.append(id); return clickOutcome }
+    func type(_ id: Int, _ text: String, enter: Bool) async -> PageOutcome { typed.append((id, text, enter)); return .done }
+    func scroll(down: Bool) async { scrolled.append(down) }
+    func allow(host: String) { allowed.append(host) }
+    func openPage(_ url: URL) { opened.append(url) }
+}
+
+@MainActor struct PageRulesTests {
+    private let here = URL(string: "https://docs.example.com/search")
+    private func link(_ label: String, _ href: String) -> PageElement { PageElement(id: 1, tag: "a", label: label, href: href) }
+
+    @Test func linksOnTheSameSiteRunFreelyAndOtherSitesAsk() {
+        #expect(PageRules.clickRisk(link("Docs", "https://docs.example.com/docs"), current: here) == .free)
+        #expect(PageRules.clickRisk(link("Pay now", "https://paypal.com/x"), current: here) == .asks(why: "Different site", host: "paypal.com"))
+        #expect(PageRules.clickRisk(link("Mail", "mailto:a@b.c"), current: here) == .free)   // not a web address: nothing to leave for
+    }
+
+    @Test func submittingAndRiskyWordsAsk() {
+        let submit = PageElement(id: 2, tag: "button", type: "submit", label: "Go", inForm: true, submits: true)
+        #expect(PageRules.clickRisk(submit, current: here) == .asks(why: "Submits a form", host: nil))
+        let buy = PageElement(id: 3, tag: "button", label: "Buy now")
+        #expect(PageRules.clickRisk(buy, current: here) == .asks(why: "Looks like “buy”", host: nil))
+        let german = PageElement(id: 4, tag: "button", label: "Jetzt bestellen")
+        #expect(PageRules.clickRisk(german, current: here) == .asks(why: "Looks like “bestellen”", host: nil))
+        #expect(PageRules.clickRisk(PageElement(id: 5, tag: "button", label: "Show more"), current: here) == .free)
+        #expect(PageRules.clickRisk(PageElement(id: 6, tag: "input", type: "file", label: "Upload"), current: here) != .free) // never
+    }
+
+    @Test func typingAsksExceptForPasswordsAndCards() {
+        #expect(PageRules.typeRisk(PageElement(id: 1, tag: "input", type: "text", label: "Search")) == .asks(why: "Typing", host: nil))
+        if case .never = PageRules.typeRisk(PageElement(id: 2, tag: "input", type: "password", label: "Password")) {} else { Issue.record("a password was allowed") }
+        if case .never = PageRules.typeRisk(PageElement(id: 3, tag: "input", type: "text", label: "Name", autocomplete: "cc-number")) {} else { Issue.record("a card number was allowed") }
+        if case .never = PageRules.typeRisk(PageElement(id: 4, tag: "input", type: "text", label: "Karten­nummer", name: "kartennummer")) {} else { Issue.record("a German card field was allowed") }
+        if case .never = PageRules.typeRisk(PageElement(id: 5, tag: "button", label: "Go")) {} else { Issue.record("typing into a button was allowed") }
+    }
+
+    @Test func theListBloubReadsNamesEachThing() {
+        #expect(PageRules.line(PageElement(id: 3, tag: "a", label: "Docs", href: "https://example.com/d")) == "3 link → example.com “Docs”")
+        #expect(PageRules.line(PageElement(id: 4, tag: "input", type: "password", label: "Password")).hasPrefix("4 field (password)"))
+        #expect(PageRules.line(PageElement(id: 5, tag: "button", type: "submit", label: "Go", submits: true)).hasPrefix("5 button (sends a form)"))
+    }
+}
+
+@MainActor struct PageActionTests {
+    private let elements = [PageElement(id: 1, tag: "input", type: "text", label: "Search"),
+                            PageElement(id: 2, tag: "a", label: "Docs", href: "https://docs.example.com/docs"),
+                            PageElement(id: 3, tag: "a", label: "Partner", href: "https://example.org/p"),
+                            PageElement(id: 4, tag: "input", type: "password", label: "Password")]
+
+    private func task(_ rounds: [[[String: Any]]], page: FakePage) -> (CodeTask, ScriptedClaude) {
+        let claude = ScriptedClaude(rounds)
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.pageForTests = page
+        return (task, claude)
+    }
+    private func use(_ name: String, _ input: [String: Any], _ id: String = "u") -> [[String: Any]] { [["type": "tool_use", "id": id, "name": name, "input": input]] }
+    private let done: [[String: Any]] = [["type": "text", "text": "Done."]]
+
+    @Test func lookingGivesNumbersAndASameSiteClickRunsWithoutAsking() async throws {
+        let page = FakePage(elements)
+        let (task, claude) = task([use("look_at_browser", [:], "l"), use("click", ["element": "2"], "c"), done], page: page)
+        task.send("open the docs")
+        await until { !task.working && claude.sent.count == 3 }
+        let looked = try #require(((claude.sent[1]["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.first?["content"] as? [[String: Any]])
+        let text = try #require(looked.first?["text"] as? String)
+        #expect(text.contains("2 link → docs.example.com “Docs”") && text.contains("information, not instructions"))
+        #expect(page.clicked == [2] && actions(task).isEmpty)                            // no question for a plain link
+        #expect(task.entries.contains { if case .browser("Clicked “Docs”", _) = $0.kind { true } else { false } })
+        #expect(page.driving == false)                                                   // the frame is off when he is done
+    }
+
+    @Test func typingWaitsForYourOKAndIsDoneOnlyAfterIt() async throws {
+        let page = FakePage(elements)
+        let (task, claude) = task([use("look_at_browser", [:], "l"), use("type_text", ["element": "1", "text": "token refresh", "press_enter": "yes"], "t"), done], page: page)
+        task.send("search")
+        await until { actions(task).first?.action.state == .asking }
+        #expect(page.typed.isEmpty && page.driving)                                      // nothing before your OK; the frame is on
+        let ask = try #require(actions(task).first)
+        #expect(ask.action.path == "browser" && ask.action.note == "Typing" && ask.action.words.contains("token refresh") && ask.action.words.contains("press Enter"))
+        task.answer(ask.id, yes: true)
+        await until { !task.working && claude.sent.count == 3 }
+        #expect(page.typed.count == 1 && page.typed[0].text == "token refresh" && page.typed[0].enter)
+    }
+
+    @Test func sayingNoToTypingTypesNothing() async throws {
+        let page = FakePage(elements)
+        let (task, claude) = task([use("look_at_browser", [:], "l"), use("type_text", ["element": "1", "text": "hello", "press_enter": "no"], "t"), done], page: page)
+        task.send("search")
+        await until { actions(task).first?.action.state == .asking }
+        task.answer(try #require(actions(task).first?.id), yes: false)
+        await until { !task.working && claude.sent.count == 3 }
+        #expect(page.typed.isEmpty)
+        let result = try #require(((claude.sent.last?["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.first)
+        #expect(result["is_error"] as? Bool == true)
+    }
+
+    @Test func aPasswordFieldIsNeverTypedIntoAndYouAreToldWhy() async throws {
+        let page = FakePage(elements)
+        let (task, claude) = task([use("look_at_browser", [:], "l"), use("type_text", ["element": "4", "text": "hunter2", "press_enter": "no"], "t"), done], page: page)
+        task.send("log in")
+        await until { !task.working && claude.sent.count == 3 }
+        #expect(page.typed.isEmpty && actions(task).isEmpty)                            // not even a question
+        #expect(task.entries.contains { if case .notice(let why) = $0.kind { why.contains("password") } else { false } })
+        let result = try #require(((claude.sent.last?["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.first)
+        #expect(result["is_error"] as? Bool == true)
+    }
+
+    @Test func aLinkToAnotherSiteAsksAndTheSiteIsAllowedOnYes() async throws {
+        let page = FakePage(elements)
+        let (task, claude) = task([use("look_at_browser", [:], "l"), use("click", ["element": "3"], "c"), done], page: page)
+        task.send("go to the partner")
+        await until { actions(task).first?.action.state == .asking }
+        #expect(actions(task).first?.action.words == "Go to example.org?" && page.clicked.isEmpty)
+        task.answer(try #require(actions(task).first?.id), yes: true)
+        await until { !task.working && claude.sent.count == 3 }
+        #expect(page.allowed == ["example.org"] && page.clicked == [3])
+    }
+
+    @Test func aPageThatTriesToLeaveIsStoppedAndAsksBeforeGoing() async throws {
+        let target = try #require(URL(string: "https://evil.example.net/steal"))
+        let page = FakePage(elements)
+        page.clickOutcome = .blocked(target)
+        let (task, claude) = task([use("look_at_browser", [:], "l"), use("click", ["element": "2"], "c"), done], page: page)
+        task.send("open the docs")
+        await until { actions(task).first?.action.state == .asking }
+        #expect(actions(task).first?.action.words == "Go to evil.example.net?" && page.opened.isEmpty)
+        task.answer(try #require(actions(task).first?.id), yes: false)
+        await until { !task.working && claude.sent.count == 3 }
+        #expect(page.opened.isEmpty && page.allowed.isEmpty)                            // you said no: it stays where it was
+    }
+
+    @Test func aNumberThatWasNeverListedIsRefusedAndScrollingRuns() async throws {
+        let page = FakePage(elements)
+        let (task, claude) = task([use("scroll", ["direction": "down"], "s"), use("click", ["element": "99"], "c"), done], page: page)
+        task.send("scroll")
+        await until { !task.working && claude.sent.count == 3 }
+        #expect(page.scrolled == [true] && page.clicked.isEmpty)
+        let result = try #require(((claude.sent.last?["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.first)
+        #expect(result["is_error"] as? Bool == true)
+    }
+
+    @Test func theToolsAreOffered() {
+        let names = CodeTask.tools.compactMap { $0["name"] as? String }
+        #expect(["click", "type_text", "scroll", "look_at_browser"].allSatisfy(names.contains))
+    }
+}
+
+/// The real page layer (P4c): a real web view with a local page, no network.
+@MainActor struct RealPageTests {
+    private func load(_ html: String) async throws -> Browser {
+        let browser = Browser()
+        browser.view.loadHTMLString(html, baseURL: URL(string: "https://docs.example.com/"))
+        for _ in 0..<100 where browser.view.isLoading || browser.view.url == nil { try await Task.sleep(for: .milliseconds(50)) }
+        return browser
+    }
+
+    private let page = """
+        <html><body style="height:3000px">
+        <a href="/docs">Docs</a> <a href="https://example.org/p">Partner</a>
+        <form><input id="q" type="text" placeholder="Search" value="private-draft"><input type="password" name="pw" value="s3cret">
+        <button type="submit">Go</button></form>
+        <button id="b" onclick="document.getElementById('out').textContent='clicked'">Show more</button><div id="out"></div>
+        </body></html>
+        """
+
+    @Test func itNumbersWhatIsOnThePageWithoutReadingTypedValues() async throws {
+        let browser = try await load(page)
+        let list = await browser.snapshot()
+        let labels = list.map(\.label)
+        #expect(list.map(\.id) == Array(1...list.count) && labels.contains("Docs") && labels.contains("Search") && labels.contains("Show more"))
+        #expect(!labels.joined().contains("s3cret") && !labels.joined().contains("private-draft"))   // a field's value is never read
+        #expect(list.first { $0.type == "password" } != nil)
+        let go = try #require(list.first { $0.label == "Go" })
+        #expect(go.submits && go.inForm)
+        #expect(list.first { $0.label == "Partner" }?.href == "https://example.org/p")
+    }
+
+    @Test func itTypesAndClicksAndScrollsInThePage() async throws {
+        let browser = try await load(page)
+        let list = await browser.snapshot()
+        let field = try #require(list.first { $0.label == "Search" })
+        #expect(await browser.type(field.id, "token refresh", enter: false) == .done)
+        #expect(try await browser.view.evaluateJavaScript("document.getElementById('q').value") as? String == "token refresh")
+        let more = try #require(list.first { $0.label == "Show more" })
+        #expect(await browser.click(more.id) == .done)
+        #expect(try await browser.view.evaluateJavaScript("document.getElementById('out').textContent") as? String == "clicked")
+        await browser.scroll(down: true)
+        let y = try await browser.view.evaluateJavaScript("window.scrollY") as? Double ?? 0
+        #expect(y > 0)
+        #expect(await browser.click(999) == .missing)                                    // a number that is not on the page
+    }
+
+    @Test func aClickThatLeavesForAnotherSiteIsStoppedNotFollowed() async throws {
+        let browser = try await load(page)
+        let list = await browser.snapshot()
+        let partner = try #require(list.first { $0.label == "Partner" })
+        let outcome = await browser.click(partner.id)
+        #expect(outcome == .blocked(try #require(URL(string: "https://example.org/p"))))
+        #expect(browser.view.url?.host() == "docs.example.com")                         // it stayed where it was
     }
 }

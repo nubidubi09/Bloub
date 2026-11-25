@@ -1036,7 +1036,7 @@ private struct ToolColumn: View {
             .padding(.bottom, 6)
             switch tool {
             case .browser:
-                BrowserPane(browser: task.browser, root: task.workspace.root, full: sessions.browserFull) {
+                BrowserPane(browser: task.browser, root: task.workspace.root, full: sessions.browserFull, stop: { task.stop() }) {
                     withAnimation(.spring(duration: 0.35)) { sessions.browserFull.toggle() }
                 }
                 .id(task.id) // each session has its own
@@ -1069,6 +1069,7 @@ private struct BrowserPane: View {
     @Bindable var browser: Browser
     let root: URL
     var full = false
+    var stop: () -> Void = {} // Bloub is using the page: Stop ends his turn
     let toggleFull: () -> Void
     private static let prompt = "Address, project file or search"
 
@@ -1118,6 +1119,22 @@ private struct BrowserPane: View {
             .padding(.horizontal, 8)
             .padding(.bottom, 8)
             Divider()
+            if browser.driving {
+                HStack(spacing: 8) {
+                    InkIcon("web", size: 13)
+                    Text("Bloub is using this page").font(.system(size: 13, weight: .medium))
+                    Spacer()
+                    Button("Stop", action: stop)
+                        .buttonStyle(.plain).font(.system(size: 12.5, weight: .medium))
+                        .padding(.horizontal, 9).padding(.vertical, 2)
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(.white.opacity(0.75)))
+                        .help("Stop Bloub")
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(bloubTint)
+                .transition(.opacity)
+            }
             if browser.looking {
                 Label("Bloub is looking at this page", ink: "review", size: 13)
                     .font(.system(size: 12.5))
@@ -1144,6 +1161,8 @@ private struct BrowserPane: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: browser.looking)
+        .animation(.easeOut(duration: 0.2), value: browser.driving)
+        .overlay { if browser.driving { Rectangle().strokeBorder(bloubTint, lineWidth: 2).allowsHitTesting(false) } } // he is working here
     }
 
     private func button(_ icon: String, _ label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -1246,8 +1265,39 @@ private struct ActionRow: View {
 
     private var isCommand: Bool { action.words.hasPrefix("Run ") }
     private var isDelete: Bool { action.words.hasPrefix("Delete") }
+    private var isBrowser: Bool { action.path == "browser" } // a question about the page (P4c)
+
+    /// A question about the page: the words in full, the buttons on their own row under them.
+    private var browserBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                InkIcon(icon, size: 17).foregroundStyle(.secondary).frame(width: 18).padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    if let note = action.note { Text(note).font(.system(size: 12, weight: .medium)).foregroundStyle(.orange) }
+                    Text(action.words).font(.system(size: 14.5)).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            switch action.state {
+            case .asking:
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Don't", action: refuse).buttonStyle(SolidButtonStyle()).fixedSize()
+                    Button("Allow", action: allow).buttonStyle(SolidButtonStyle(prominent: true)).fixedSize()
+                }
+            case .done: Text("Allowed").font(.system(size: 13.5)).foregroundStyle(.secondary)
+            case .refused(let why): Text("Not done: \(why)").font(.system(size: 13.5)).foregroundStyle(.secondary)
+            default: EmptyView()
+            }
+        }
+        .solidCard(padding: 12)
+    }
 
     var body: some View {
+        if isBrowser { browserBody } else { commandBody }
+    }
+
+    private var commandBody: some View {
         HStack(spacing: 10) {
             InkIcon(icon, size: 17).foregroundStyle(.secondary).frame(width: 18)
             if let open {
@@ -1277,6 +1327,6 @@ private struct ActionRow: View {
     }
 
     private var icon: String {
-        isCommand ? "terminal" : isDelete ? "trash" : action.words.hasPrefix("Write") ? "file-plus" : "edit"
+        isBrowser ? "web" : isCommand ? "terminal" : isDelete ? "trash" : action.words.hasPrefix("Write") ? "file-plus" : "edit"
     }
 }
