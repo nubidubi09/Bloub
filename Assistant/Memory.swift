@@ -2,6 +2,9 @@ import Foundation
 import SwiftUI
 import os
 
+nonisolated private let sourceEncoder: JSONEncoder = { let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; return e }()
+nonisolated private let sourceDecoder: JSONDecoder = { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }()
+
 /// One page of what Bloub knows about you, like a page in Ben-Brain: a topic ("dog", "school", "how-ben-likes-answers").
 nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
     var slug: String
@@ -10,7 +13,21 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
     var text: String
     var folder = "Unsorted"
     var updated = Date()
+    var created = Date()            // H1: when this page first existed
+    var origin = Origin.learned     // H1: who last changed it: Bloub's helper, or you
+    var sources: [MemorySource] = [] // H1: the chats and sessions it was learned from, oldest first (the last 5)
     var id: String { slug }
+
+    enum Origin: String, Codable, Sendable { case learned, you }
+}
+
+/// Where a fact came from: the chat or Code session whose exchange taught Bloub (H1, Ben 25 Nov).
+nonisolated struct MemorySource: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable { case chat, session }
+    var kind: Kind
+    var id: String   // the chat's or session's id
+    var title: String
+    var at = Date()
 }
 
 /// Bloub's brain: pages about you plus an index of one line per page, saved as Markdown files on this Mac
@@ -22,7 +39,7 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
                               caller: isTestRun ? nil : Claude.call) // test runs: no memory, no real calls
     private(set) var pages: [MemoryPage] = [] // newest first
     let folder: URL
-    private let caller: CodeTask.Caller?
+    fileprivate let caller: CodeTask.Caller?
     private let key: () -> String
 
     init(folder: URL, caller: CodeTask.Caller?, key: @autoclosure @escaping () -> String = SettingsStore.shared.key) {
@@ -31,6 +48,39 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
         self.key = key
         migrateLegacyPages()
         loadPages()
+    }
+
+    /// Facts about one project (a Code folder), kept in their own folder, apart from what Bloub knows about you: a
+    /// project's pages can't turn up in another project, nor in Chat (H1, Ben 25 Nov). Isolation is the storage itself,
+    /// not a filter. Outside the global brain's folder, or its recursive load would read them as your own.
+    nonisolated(unsafe) private static var projects: [String: Brain] = [:]
+    static func project(root: URL) -> Brain {
+        let path = root.standardizedFileURL.path
+        if let known = projects[path] { return known }
+        let base = isTestRun ? URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-projectmemory-\(shared.folder.lastPathComponent)")
+                             : URL.applicationSupportDirectory.appending(path: "Assistant/ProjectMemory")
+        let brain = Brain(folder: base.appending(path: projectFolderName(path)), caller: shared.caller)
+        projects[path] = brain
+        return brain
+    }
+
+    /// "myapp-3f2a9c10": the folder's name and a short fingerprint of its whole path, so two folders called "app" differ.
+    static func projectFolderName(_ path: String) -> String {
+        var hash: UInt64 = 14695981039346656037 // FNV-1a: stable between runs, unlike Hasher
+        for byte in path.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
+        let name = slug(URL(fileURLWithPath: path).lastPathComponent)
+        return "\(name.isEmpty ? "project" : name)-\(String(hash, radix: 16).suffix(8))"
+    }
+
+    /// You edit a page yourself (H1): it says so from then on, and keeps where it came from.
+    func edit(_ slug: String, title: String, summary: String, text: String) {
+        guard var page = page(slug) else { return }
+        page.title = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? page.title : title
+        page.summary = summary
+        page.text = text
+        page.origin = .you
+        page.updated = Date()
+        save(page)
     }
 
     /// One line per page: what Claude gets with every question.
@@ -54,6 +104,7 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
         page.folder = Self.folderName(page.folder)
         guard !page.slug.isEmpty else { return }
         let previous = self.page(page.slug)
+        if let previous { page.created = previous.created } // a page keeps the day it began
         let previousURL = previous.map(existingURL(for:))
         let destination = pageURL(for: page)
         do {
@@ -97,7 +148,7 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
 
     /// What goes into Bloub's instructions for this question: the index, and the pages the helper picked.
     /// Empty while the brain is empty (then no helper call is made).
-    func context(for question: String) async -> String {
+    func context(for question: String, about subject: String = "the user") async -> String {
         guard !pages.isEmpty else { return "" }
         let picked = await ask(Self.pickPrompt, "Memory index:\n\(index)\n\nThe user's new message:\n\(question)", schema: Self.pickSchema)
         let slugs = (picked?["pages"] as? [String]) ?? []
@@ -107,25 +158,34 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
         return """
 
 
-        What you remember about the user from earlier conversations (your own memory; use it naturally, \
+        What you remember about \(subject) from earlier conversations (your own memory; use it naturally, \
         never recite it, and say so if it seems out of date):
         \(index)
         \(texts.isEmpty ? "" : "\n" + texts)
         """
     }
 
-    /// After an answer: saves whatever lasting it learned about you. Runs quietly; nothing changes when nothing new.
-    func learn(question: String, answer: String) async {
+    /// After an answer: saves whatever lasting it learned about you, and where from. Runs quietly; nothing changes
+    /// when nothing new. In Code, `project` is that folder's own memory: the helper sorts each lesson into you or the
+    /// project, and a project fact never lands in your memory (H1, Ben 25 Nov).
+    func learn(question: String, answer: String, source: MemorySource? = nil, project: Brain? = nil) async {
         guard caller != nil else { return }
-        let current = pages.map { "## \($0.folder)/\($0.slug)\n\($0.text)" }.joined(separator: "\n\n")
+        func pagesText(_ brain: Brain) -> String { brain.pages.map { "## \($0.folder)/\($0.slug)\n\($0.text)" }.joined(separator: "\n\n") }
         let exchange = "User: \(question)\n\nBloub: \(answer.prefix(3000))"
-        let result = await ask(Self.learnPrompt, "Memory index:\n\(index.isEmpty ? "(empty)" : index)\n\nCurrent pages:\n\(current.prefix(12000))\n\nLatest exchange:\n\(exchange)",
-                               schema: Self.learnSchema)
+        var content = "Memory index:\n\(index.isEmpty ? "(empty)" : index)\n\nCurrent pages:\n\(pagesText(self).prefix(12000))"
+        if let project {
+            content += "\n\nProject memory index:\n\(project.index.isEmpty ? "(empty)" : project.index)\n\nProject pages:\n\(pagesText(project).prefix(8000))"
+        }
+        let result = await ask(Self.learnPrompt + (project == nil ? "" : Self.projectPrompt), content + "\n\nLatest exchange:\n\(exchange)",
+                               schema: Self.learnSchema(withScope: project != nil))
         for update in (result?["updates"] as? [[String: Any]]) ?? [] {
             guard let slug = update["slug"] as? String, let title = update["title"] as? String,
                   let summary = update["summary"] as? String, let text = update["text"] as? String,
                   let folder = update["folder"] as? String else { continue }
-            save(MemoryPage(slug: slug, title: title, summary: summary, text: text, folder: folder))
+            let target = (update["scope"] as? String) == "project" ? project ?? self : self // no project: it is about you
+            var page = MemoryPage(slug: slug, title: title, summary: summary, text: text, folder: folder)
+            page.sources = Array(((target.page(Self.slug(slug))?.sources ?? []) + [source].compactMap { $0 }).suffix(5))
+            target.save(page)
         }
     }
 
@@ -168,14 +228,26 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
         "properties": ["pages": ["type": "array", "items": ["type": "string"]]],
     ]
 
-    static let learnSchema: [String: Any] = [
-        "type": "object", "additionalProperties": false, "required": ["updates"],
-        "properties": ["updates": ["type": "array", "items": [
-            "type": "object", "additionalProperties": false, "required": ["slug", "folder", "title", "summary", "text"],
-            "properties": ["slug": ["type": "string"], "folder": ["type": "string"], "title": ["type": "string"],
-                           "summary": ["type": "string"], "text": ["type": "string"]],
-        ]]],
-    ]
+    /// In Code the helper also says whether a lesson is about you or about this project.
+    static let projectPrompt = """
+
+        This is Code mode, in one project folder, so there are two memories. A lesson about the user (who they are, what \
+        they like, how they want answers) has scope "user". A lasting fact about this project (what it is built with, \
+        commands that work, conventions, decisions) has scope "project". Update a page in the memory its scope names, \
+        using its slug from that memory's index.
+        """
+
+    static let learnSchema = learnSchema(withScope: false)
+
+    static func learnSchema(withScope: Bool) -> [String: Any] {
+        var properties: [String: Any] = ["slug": ["type": "string"], "folder": ["type": "string"], "title": ["type": "string"],
+                                         "summary": ["type": "string"], "text": ["type": "string"]]
+        var required = ["slug", "folder", "title", "summary", "text"]
+        if withScope { properties["scope"] = ["type": "string", "enum": ["user", "project"]]; required.append("scope") }
+        return ["type": "object", "additionalProperties": false, "required": ["updates"],
+                "properties": ["updates": ["type": "array", "items": [
+                    "type": "object", "additionalProperties": false, "required": required, "properties": properties]]]]
+    }
 
     // MARK: Files
 
@@ -193,7 +265,12 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
     }
 
     static func markdown(_ page: MemoryPage) -> String {
-        "---\ntitle: \(page.title)\nsummary: \(page.summary)\nfolder: \(folderName(page.folder))\nupdated: \(page.updated.ISO8601Format())\n---\n\(page.text)\n"
+        var head = "---\ntitle: \(page.title)\nsummary: \(page.summary)\nfolder: \(folderName(page.folder))\nupdated: \(page.updated.ISO8601Format())\n"
+        head += "created: \(page.created.ISO8601Format())\norigin: \(page.origin.rawValue)\n"
+        if !page.sources.isEmpty, let data = try? sourceEncoder.encode(page.sources), let json = String(data: data, encoding: .utf8) {
+            head += "sources: \(json)\n" // one line of JSON
+        }
+        return head + "---\n\(page.text)\n"
     }
 
     static func parse(_ file: String, slug: String, folder: String = "Unsorted") -> MemoryPage? {
@@ -206,9 +283,13 @@ nonisolated struct MemoryPage: Codable, Equatable, Identifiable, Sendable {
             }
         }
         let text = parts.dropFirst().joined(separator: "\n---\n").trimmingCharacters(in: .newlines)
-        return MemoryPage(slug: slug, title: head["title"] ?? slug, summary: head["summary"] ?? "", text: text,
-                          folder: folderName(head["folder"] ?? folder),
-                          updated: (try? Date(head["updated"] ?? "", strategy: .iso8601)) ?? .distantPast)
+        let updated = (try? Date(head["updated"] ?? "", strategy: .iso8601)) ?? .distantPast
+        var page = MemoryPage(slug: slug, title: head["title"] ?? slug, summary: head["summary"] ?? "", text: text,
+                              folder: folderName(head["folder"] ?? folder), updated: updated)
+        page.created = (try? Date(head["created"] ?? "", strategy: .iso8601)) ?? updated // older pages: when last changed
+        page.origin = MemoryPage.Origin(rawValue: head["origin"] ?? "") ?? .learned
+        page.sources = (head["sources"]?.data(using: .utf8)).flatMap { try? sourceDecoder.decode([MemorySource].self, from: $0) } ?? []
+        return page
     }
 
     private func migrateLegacyPages() {

@@ -1880,3 +1880,110 @@ import PDFKit
         #expect(first?.contains("The dog is called Max.") == true && first?.hasSuffix("what is my dog called?") == true)
     }
 }
+
+// MARK: H1, memory v2 (Ben, 25 Nov)
+
+@MainActor struct MemoryV2Tests {
+    private func learnedAnswer(_ updates: String) -> ScriptedClaude { ScriptedClaude([[["type": "text", "text": updates]]]) }
+
+    @Test func oldPagesStillLoad() throws {
+        let folder = tempFolder()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "---\ntitle: Dog\nsummary: Max\nfolder: People\nupdated: 2026-11-01T10:00:00Z\n---\nThe dog is Max.\n"
+            .write(to: folder.appending(path: "dog.md"), atomically: true, encoding: .utf8)
+        let page = try #require(Brain(folder: folder, caller: nil).page("dog"))
+        #expect(page.text == "The dog is Max." && page.origin == .learned && page.sources.isEmpty)
+        #expect(page.created == page.updated) // no creation day was written: the day it last changed
+    }
+
+    @Test func provenanceSurvivesSavingAndLoading() {
+        let folder = tempFolder()
+        var page = MemoryPage(slug: "dog", title: "Dog", summary: "Max", text: "The dog is Max.", folder: "People")
+        page.sources = [MemorySource(kind: .chat, id: "c1", title: "About my dog", at: Date(timeIntervalSince1970: 1_800_000_000))]
+        page.origin = .you
+        Brain(folder: folder, caller: nil).save(page)
+        let back = Brain(folder: folder, caller: nil).page("dog")
+        #expect(back?.origin == .you)
+        #expect(back?.sources.first?.title == "About my dog" && back?.sources.first?.kind == .chat)
+        #expect(back?.sources.first?.at == Date(timeIntervalSince1970: 1_800_000_000))
+    }
+
+    @Test func learningRemembersWhereItCameFromAndKeepsTheFirstDay() async throws {
+        let update = #"{"updates":[{"slug":"dog","folder":"People","title":"Dog","summary":"Max","text":"The dog is Max."}]}"#
+        let brain = Brain(folder: tempFolder(), caller: learnedAnswer(update).call, key: "k")
+        await brain.learn(question: "My dog is Max", answer: "Nice.", source: MemorySource(kind: .chat, id: "c1", title: "Dogs"))
+        let first = try #require(brain.page("dog"))
+        #expect(first.sources.map(\.id) == ["c1"] && first.origin == .learned)
+        try await Task.sleep(for: .milliseconds(20))
+        let again = Brain(folder: brain.folder, caller: learnedAnswer(update).call, key: "k")
+        await again.learn(question: "Max is 3", answer: "Ok.", source: MemorySource(kind: .session, id: "s9", title: "Walk app"))
+        let second = try #require(again.page("dog"))
+        #expect(second.sources.map(\.id) == ["c1", "s9"])   // both places, oldest first
+        #expect(abs(second.created.timeIntervalSince(first.created)) < 1) // it began on the first day (files keep whole seconds)
+        #expect(second.updated > first.updated)
+    }
+
+    @Test func onlyTheLastFiveSourcesAreKept() async throws {
+        let update = #"{"updates":[{"slug":"dog","folder":"People","title":"Dog","summary":"Max","text":"x"}]}"#
+        let brain = Brain(folder: tempFolder(), caller: ScriptedClaude(Array(repeating: [["type": "text", "text": update]], count: 7)).call, key: "k")
+        for n in 1...7 { await brain.learn(question: "q", answer: "a", source: MemorySource(kind: .chat, id: "c\(n)", title: "t")) }
+        #expect(brain.page("dog")?.sources.map(\.id) == ["c3", "c4", "c5", "c6", "c7"])
+    }
+
+    @Test func yourEditSaysSoAndKeepsTheHistory() throws {
+        let brain = Brain(folder: tempFolder(), caller: nil)
+        var page = MemoryPage(slug: "dog", title: "Dog", summary: "Max", text: "The dog is Max.", folder: "People")
+        page.sources = [MemorySource(kind: .chat, id: "c1", title: "Dogs")]
+        brain.save(page)
+        let before = try #require(brain.page("dog"))
+        brain.edit("dog", title: "My dog", summary: "Max, 3", text: "The dog is Max and is 3.")
+        let after = try #require(brain.page("dog"))
+        #expect(after.origin == .you && after.title == "My dog" && after.text == "The dog is Max and is 3.")
+        #expect(after.sources == before.sources && after.created == before.created)
+        #expect(Brain(folder: brain.folder, caller: nil).page("dog")?.origin == .you) // and it is on disk
+        brain.edit("dog", title: "  ", summary: "s", text: "t") // an empty title keeps the old one
+        #expect(brain.page("dog")?.title == "My dog")
+    }
+
+    @Test func aProjectsFactsStayInThatProject() {
+        let a = Brain.project(root: URL(fileURLWithPath: "/tmp/h1-a/app")), b = Brain.project(root: URL(fileURLWithPath: "/tmp/h1-b/app"))
+        a.save(MemoryPage(slug: "stack", title: "Stack", summary: "Swift", text: "Built with SwiftUI.", folder: "Project"))
+        #expect(a.page("stack") != nil)
+        #expect(b.page("stack") == nil)                                // another folder, even with the same name
+        #expect(Brain.shared.page("stack") == nil)                     // nor your own memory
+        #expect(Brain.projectFolderName("/tmp/h1-a/app") != Brain.projectFolderName("/tmp/h1-b/app"))
+        #expect(!a.folder.path.hasPrefix(Brain.shared.folder.path))    // outside your brain's folder, so it is never loaded as yours
+        #expect(Brain.project(root: URL(fileURLWithPath: "/tmp/h1-a/app")) === a) // the same folder, the same memory
+        #expect(Brain(folder: Brain.shared.folder, caller: nil).page("stack") == nil) // a fresh load of yours agrees
+    }
+
+    @Test func codeSortsLessonsIntoYouAndTheProject() async {
+        let update = #"{"updates":[{"slug":"likes","folder":"Preferences","title":"Likes","summary":"short","text":"Likes short answers.","scope":"user"},{"slug":"build","folder":"Project","title":"Build","summary":"how","text":"Run swift test.","scope":"project"}]}"#
+        let helper = learnedAnswer(update)
+        let mine = Brain(folder: tempFolder(), caller: helper.call, key: "k"), project = Brain(folder: tempFolder(), caller: nil)
+        await mine.learn(question: "q", answer: "a", source: MemorySource(kind: .session, id: "s1", title: "Fix"), project: project)
+        #expect(mine.page("likes") != nil && mine.page("build") == nil)
+        #expect(project.page("build")?.sources.first?.id == "s1" && project.page("likes") == nil)
+        let sent = helper.sent.first
+        #expect((sent?["system"] as? String)?.contains("scope \"project\"") == true)
+        let schema = ((sent?["output_config"] as? [String: Any])?["format"] as? [String: Any])?["schema"] as? [String: Any]
+        let item = (((schema?["properties"] as? [String: Any])?["updates"] as? [String: Any])?["items"]) as? [String: Any]
+        #expect((item?["required"] as? [String])?.contains("scope") == true)
+    }
+
+    @Test func chatNeverAsksAboutProjects() async {
+        let helper = learnedAnswer(#"{"updates":[]}"#)
+        await Brain(folder: tempFolder(), caller: helper.call, key: "k").learn(question: "q", answer: "a")
+        #expect((helper.sent.first?["system"] as? String) == Brain.learnPrompt) // as before H1
+    }
+
+    @Test func codeSendsBothMemoriesWithTheirOwnHeading() async {
+        let helper = ScriptedClaude([[["type": "text", "text": #"{"pages":["likes"]}"#]], [["type": "text", "text": #"{"pages":["build"]}"#]]])
+        let mine = Brain(folder: tempFolder(), caller: helper.call, key: "k"), project = Brain(folder: tempFolder(), caller: helper.call, key: "k")
+        mine.save(MemoryPage(slug: "likes", title: "Likes", summary: "short", text: "Likes short answers."))
+        project.save(MemoryPage(slug: "build", title: "Build", summary: "how", text: "Run swift test."))
+        let note = await mine.context(for: "hi") + (await project.context(for: "hi", about: "this project folder"))
+        #expect(note.contains("remember about the user") && note.contains("remember about this project folder"))
+        #expect(note.contains("Likes short answers.") && note.contains("Run swift test."))
+    }
+}

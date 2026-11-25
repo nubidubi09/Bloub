@@ -322,7 +322,8 @@ private nonisolated struct Saved: Codable {
                     ask(next, in: id)
                 }
                 if let reply = chat(id)?.messages.last, reply.role == .assistant, reply.notice != true, reply.stopped != true {
-                    await brain?.learn(question: question, answer: reply.text)
+                    await brain?.learn(question: question, answer: reply.text,
+                                       source: MemorySource(kind: .chat, id: id.uuidString, title: chat(id)?.title ?? "Chat"))
                 }
             }
         }

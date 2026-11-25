@@ -177,6 +177,7 @@ nonisolated struct Workspace: Sendable {
     var showBrowser: (() -> Void)? // opens the browser column when Bloub uses it
     @ObservationIgnored lazy var browser = Browser() // made the first time it is needed: a web view isn't free
     var brain: Brain?            // Bloub's memory of you
+    @ObservationIgnored var projectBrain: Brain? { Brain.project(root: workspace.root) } // what he knows about this folder only (H1)
     @ObservationIgnored var budget = Budget.shared // tests bring their own
     @ObservationIgnored var skillStore = SkillStore.shared
     var skills: [Skill] = []      // skills installed only for this session
@@ -298,11 +299,11 @@ nonisolated struct Workspace: Sendable {
         planWaiting = false
         stopRequested = false
         runTask = Task {
-            if let brain, !brain.pages.isEmpty { // what he remembers goes into your message, so the instructions stay the same (caching)
-                let note = await brain.context(for: text)
-                if !note.isEmpty, let i = messages.lastIndex(where: { $0["role"] as? String == "user" }),
-                   let said = messages[i]["content"] as? String { messages[i]["content"] = Claude.withMemory(note, said) }
-            }
+            var note = "" // what he remembers goes into your message, so the instructions stay the same (caching)
+            if let brain, !brain.pages.isEmpty { note += await brain.context(for: text) }
+            if let project = projectBrain, !project.pages.isEmpty { note += await project.context(for: text, about: "this project folder") }
+            if !note.isEmpty, let i = messages.lastIndex(where: { $0["role"] as? String == "user" }),
+               let said = messages[i]["content"] as? String { messages[i]["content"] = Claude.withMemory(note, said) }
             await run()
             asking = nil
             thinkingNow = ""
@@ -310,7 +311,7 @@ nonisolated struct Workspace: Sendable {
             didChange?()
             if !queued.isEmpty { send(queued.removeFirst()) } // the next message you queued
             let said = entries.last { if case .bloub = $0.kind { true } else { false } }
-            if case .bloub(let answer) = said?.kind { await brain?.learn(question: text, answer: answer) }
+            if case .bloub(let answer) = said?.kind { await brain?.learn(question: text, answer: answer, source: MemorySource(kind: .session, id: id.uuidString, title: title), project: projectBrain) }
         }
     }
 
