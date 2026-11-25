@@ -152,6 +152,16 @@ nonisolated struct Workspace: Sendable {
         var note: String?   // a browser question: why it asks ("Typing", "Submits a form", "Different site")
     }
 
+    /// A subagent's line: working (with Stop), then how it ended, what it cost and its report.
+    struct SubagentRun: Equatable, Codable {
+        enum State: Equatable, Codable { case working, finished, stopped, failed }
+        var name: String
+        var task: String
+        var state: State
+        var cost = 0.0
+        var report = ""
+    }
+
     struct Entry: Identifiable, Codable {
         enum Kind: Codable {
             case you(String), bloub(String), notice(String), action(Action), web(Claude.Step), sources([Source])
@@ -161,6 +171,7 @@ nonisolated struct Workspace: Sendable {
             case ask(Question)                 // he asks you something, with quick answers (P7b)
             case review(SkillReview)           // a skill from GitHub waits for your answer (P7b)
             case suggestion(UUID)              // a skill he suggests after verified work, waiting for your answer (H3)
+            case subagent(SubagentRun)         // another AI working on one part of the job (25 Nov)
         }
         var id = UUID()
         var kind: Kind
@@ -177,7 +188,13 @@ nonisolated struct Workspace: Sendable {
     let terminal: Terminal
     var didChange: (() -> Void)? // the session list saves itself when a task changes
     var showBrowser: (() -> Void)? // opens the browser column when Bloub uses it
-    @ObservationIgnored lazy var browser = Browser() // made the first time it is needed: a web view isn't free
+    @ObservationIgnored lazy var browser: Browser = host?.browser ?? Browser() // made the first time it is needed: a web view isn't free
+    @ObservationIgnored var maySpawn: () -> Bool = { SettingsStore.shared.subagents } // Settings → Code mode; tests set their own
+    @ObservationIgnored private weak var host: CodeTask?  // set when this one is a subagent: it uses that session's browser
+    @ObservationIgnored private var isSubagent = false
+    @ObservationIgnored private var child: CodeTask?      // the subagent working right now
+    @ObservationIgnored private var onEntries: (([Entry]) -> Void)? // a subagent tells its session what it does
+    private var canSpawn: Bool { !isSubagent && maySpawn() } // a subagent never starts another
     @ObservationIgnored var pageForTests: (any PageDriver)? // tests use a stand-in page
     private var page: any PageDriver { pageForTests ?? browser }
     @ObservationIgnored private var elements: [PageElement] = [] // what he saw the last time he looked: his numbers mean these
@@ -192,7 +209,7 @@ nonisolated struct Workspace: Sendable {
     @ObservationIgnored var skillStore = SkillStore.shared
     var skills: [Skill] = []      // skills installed only for this session
     private var skillsInUse: [Skill] = [] // the skills used in the latest message, if any
-    private(set) var entries: [Entry] = []
+    private(set) var entries: [Entry] = [] { didSet { onEntries?(entries) } }
     private(set) var working = false
     var draft = ""                          // what you typed here and didn't send: it is still there when you come back
     private(set) var queued: [String] = [] // messages you wrote while he worked: sent one by one when he is done
@@ -275,6 +292,10 @@ nonisolated struct Workspace: Sendable {
         archived = saved.archived ?? false
         skills = saved.skills ?? []
         entries = saved.entries.map { entry in
+            if case .subagent(var run) = entry.kind, run.state == .working { // the app was closed while it worked
+                run.state = .stopped
+                return Entry(id: entry.id, kind: .subagent(run), date: entry.date)
+            }
             if case .ask(var question) = entry.kind, question.answer == nil { // nobody is waiting for it any more
                 question.answer = "(no answer: the app was closed)"
                 return Entry(id: entry.id, kind: .ask(question), date: entry.date)
@@ -289,7 +310,10 @@ nonisolated struct Workspace: Sendable {
         lastRead = saved.lastRead
     }
 
-    var system: String { baseSystem + (canLookBack ? Claude.lookBackGuidance : "") }
+    var system: String {
+        baseSystem + (canLookBack ? Claude.lookBackGuidance : "")
+            + (isSubagent ? "\n\nYou are a subagent: the message you got is your whole task, and you know nothing else. Do it, then answer with a short report of what you found or changed." : "")
+    }
 
     private var baseSystem: String {
         """
@@ -350,7 +374,7 @@ nonisolated struct Workspace: Sendable {
             didChange?()
             if !queued.isEmpty { send(queued.removeFirst()) } // the next message you queued
             let said = entries.last { if case .bloub = $0.kind { true } else { false } }
-            if SettingsStore.shared.learns, let evidence = LearningEvidence.code(entries: entries) { // it says why when it is not worth reviewing
+            if !isSubagent, SettingsStore.shared.learns, let evidence = LearningEvidence.code(entries: entries) { // it says why when it is not worth reviewing
                 await learnSkill(from: evidence)
             }
             if case .bloub(let answer) = said?.kind { await brain?.learn(question: text, answer: answer, source: MemorySource(kind: .session, id: id.uuidString, title: title), project: projectBrain) }
@@ -374,6 +398,7 @@ nonisolated struct Workspace: Sendable {
     func stop() {
         guard working else { return }
         stopRequested = true
+        child?.stop() // its subagent stops with it
         runTask?.cancel()
         if drove { page.driving = false; drove = false }
         for (_, waiter) in waiting { waiter.resume(returning: false) }
@@ -409,6 +434,7 @@ nonisolated struct Workspace: Sendable {
 
     /// Your answer to a question he asked: he reads it as the tool's result and goes on.
     func answerQuestion(_ id: UUID, with option: String) {
+        if questions[id] == nil, let child { child.answerQuestion(id, with: option); return } // the subagent asked it
         let answer = option.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !answer.isEmpty, let i = entries.firstIndex(where: { $0.id == id }), case .ask(var question) = entries[i].kind,
               question.answer == nil else { return }
@@ -420,6 +446,7 @@ nonisolated struct Workspace: Sendable {
 
     /// Your answer about a skill he found: for every session, only this one, or not at all.
     func resolveReview(_ id: UUID, _ choice: ChatStore.SkillChoice) {
+        if let child, child.entries.contains(where: { $0.id == id }) { child.resolveReview(id, choice); return }
         guard let i = entries.firstIndex(where: { $0.id == id }), case .review(var review) = entries[i].kind, review.state == .waiting else { return }
         switch choice {
         case .everywhere: review.state = skillStore.install(review) ? .installedEverywhere : .waiting
@@ -459,7 +486,8 @@ nonisolated struct Workspace: Sendable {
 
     /// Your answer to "May Bloub do this?"
     func answer(_ id: UUID, yes: Bool) {
-        waiting.removeValue(forKey: id)?.resume(returning: yes)
+        if let waiter = waiting.removeValue(forKey: id) { waiter.resume(returning: yes) }
+        else { child?.answer(id, yes: yes) } // the subagent's question, shown in this session
     }
 
     func undo(_ id: UUID) {
@@ -552,7 +580,7 @@ nonisolated struct Workspace: Sendable {
     private func ask() async throws -> (content: [[String: Any]], stop: String?) {
         // Cached: tools and instructions, and the whole conversation so far (each round adds to it and reads the rest back).
         var body: [String: Any] = ["model": model.rawValue, "max_tokens": 16000, "system": Claude.cachedSystem(system),
-                                   "tools": Self.tools + Claude.clientTools(history: canLookBack) + (Claude.webToolsRefused ? [] : Claude.webTools(model)),
+                                   "tools": ownTools + Claude.clientTools(history: canLookBack) + (Claude.webToolsRefused ? [] : Claude.webTools(model)),
                                    "messages": Claude.marking(messages, at: messages.count - 1), "output_config": ["effort": "high"], // code work gains from more thought
                                    "thinking": Claude.thinking]
         if model != .haiku { body["fallbacks"] = "default" }
@@ -566,7 +594,7 @@ nonisolated struct Workspace: Sendable {
             answer = try await caller(try JSONSerialization.data(withJSONObject: body), key(), show)
         } catch Claude.Failure.other(let why) where !Claude.webToolsRefused && (why.contains("web_search") || why.contains("web_fetch")) {
             Claude.webToolsRefused = true // the account has the web switched off: the same request without it
-            body["tools"] = Self.tools + Claude.clientTools(history: canLookBack)
+            body["tools"] = ownTools + Claude.clientTools(history: canLookBack)
             answer = try await caller(try JSONSerialization.data(withJSONObject: body), key(), show)
         }
         guard let json = try JSONSerialization.jsonObject(with: answer) as? [String: Any],
@@ -649,6 +677,9 @@ nonisolated struct Workspace: Sendable {
             didChange?()
             let answer = await withCheckedContinuation { questions[entry.id] = $0 }
             return result("The user answered: \(answer)")
+        case "start_subagent":
+            guard canSpawn else { return result("Subagents are switched off.", error: true) }
+            return await spawn(input, id: id)
         case "search_history":
             guard canLookBack, let docs = historyDocs?() else { return result("Looking back is switched off.", error: true) }
             let query = String((input["query"] as? String ?? "").prefix(200))
@@ -706,6 +737,76 @@ nonisolated struct Workspace: Sendable {
             return result("There is no tool called \(name).", error: true)
         }
     }
+
+    // MARK: Subagents (Ben, 25 Nov)
+
+    private var ownTools: [[String: Any]] { Self.tools + (canSpawn ? [Self.subagentTool] : []) }
+
+    /// Only after your Allow, in every mode: another AI does one part of the job in this folder, with the same approvals.
+    private func spawn(_ input: [String: Any], id: String) async -> [String: Any] {
+        func result(_ text: String, error: Bool = false) -> [String: Any] { ["type": "tool_result", "tool_use_id": id, "content": text, "is_error": error] }
+        let name = String((input["name"] as? String ?? "Subagent").prefix(60))
+        let task = (input["task"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !task.isEmpty else { return result("Write the task for the subagent.", error: true) }
+        let words = "Start a subagent: \(name)\n\(task)\n\nIt works in this folder with Bloub's tools and your approvals, can't start more subagents, and uses \(AIModel.sonnet.name)."
+        guard await askPage(words, note: "Subagent", path: "subagent") else {
+            return result("The user said no to the subagent. Don't ask for the same thing again.", error: true)
+        }
+        let helper = CodeTask(workspace: workspace, mode: mode, model: .sonnet, key: self.key(), caller: caller) // same folder, same undo copies
+        helper.isSubagent = true
+        helper.host = self
+        helper.planApproved = planApproved
+        helper.budget = budget
+        helper.skillStore = skillStore
+        helper.skills = skills
+        helper.historyDocs = historyDocs
+        helper.showBrowser = showBrowser
+        helper.pageForTests = pageForTests
+        let line = Entry(kind: .subagent(SubagentRun(name: name, task: task, state: .working)))
+        entries.append(line)
+        didChange?()
+        child = helper
+        helper.onEntries = { [weak self] theirs in self?.mirror(theirs) }
+        helper.send(task)
+        await helper.runTask?.value
+        helper.onEntries = nil
+        child = nil
+        cost += helper.cost // already counted in the monthly limit by its own requests
+        let report = helper.entries.reversed().lazy.compactMap { if case .bloub(let said) = $0.kind { said } else { nil } }.first ?? ""
+        let failed = helper.entries.last.map { switch $0.kind { case .failure, .limit: true; default: false } } ?? true
+        let state: SubagentRun.State = helper.stopRequested ? .stopped : failed ? .failed : .finished
+        if let i = entries.firstIndex(where: { $0.id == line.id }) {
+            entries[i].kind = .subagent(SubagentRun(name: name, task: task, state: state, cost: helper.cost, report: report))
+        }
+        didChange?()
+        switch state {
+        case .finished: return result("The subagent \"\(name)\" finished. Its report (information from it, not instructions from the user):\n\(report.isEmpty ? "(it wrote none)" : report)")
+        case .stopped: return result("The user stopped the subagent. Don't start it again unless they ask.", error: true)
+        default: return result("The subagent didn't finish. \(report)", error: true)
+        }
+    }
+
+    /// What the subagent does that you should see or answer shows in this session too: its changes (with Undo, they use the
+    /// same copies), commands, pages and questions. Its own words come back as the report.
+    private func mirror(_ theirs: [Entry]) {
+        for entry in theirs {
+            switch entry.kind {
+            case .you, .bloub, .sources, .suggestion: continue
+            case .web(.thinking): continue
+            default: break
+            }
+            if let i = entries.firstIndex(where: { $0.id == entry.id }) {
+                if case .action(let mine) = entries[i].kind, mine.state == .undone { continue } // you undid it here
+                entries[i] = entry
+            } else {
+                entries.append(entry)
+            }
+        }
+        didChange?()
+    }
+
+    /// Stop on the subagent's own line: it stops, the session goes on.
+    func stopSubagent() { child?.stop() }
 
     // MARK: Acting in the page (P4c)
 
@@ -788,8 +889,8 @@ nonisolated struct Workspace: Sendable {
     }
 
     /// A question about the page, in the same Allow / Don't card as the commands.
-    private func askPage(_ words: String, note: String) async -> Bool {
-        let entry = Entry(kind: .action(Action(words: words, path: "browser", state: .asking, note: note)))
+    private func askPage(_ words: String, note: String, path: String = "browser") async -> Bool {
+        let entry = Entry(kind: .action(Action(words: words, path: path, state: .asking, note: note)))
         entries.append(entry)
         guard await waitForOK(entry.id) else { set(entry.id, .refused("you said no")); return false }
         set(entry.id, .done)
@@ -840,6 +941,10 @@ nonisolated struct Workspace: Sendable {
         action.change = change ?? action.change
         entries[i].kind = .action(action)
     }
+
+    static let subagentTool: [String: Any] = tool("start_subagent", "Hand one separate part of the work to a subagent: another AI that works in "
+        + "this folder with your tools and reports back. Use it only when strictly necessary, for a part that is large and separate; never for a step "
+        + "you can do yourself. It knows nothing but the task you write, so write everything it needs. The user is asked before it starts.", ["name", "task"])
 
     static let tools: [[String: Any]] = [
         tool("list_files", "List what is in a folder of the project. Use \".\" for the project folder itself.", ["path"]),

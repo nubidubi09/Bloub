@@ -661,6 +661,8 @@ private struct SessionView: View {
             SkillReviewView(review: review) { task.resolveReview(entry.id, $0) }
         case .suggestion(let id):
             SkillSuggestionView(id: id)
+        case .subagent(let run):
+            SubagentLine(run: run) { task.stopSubagent() }
         case .limit(let said):
             VStack(alignment: .leading, spacing: 6) {
                 Label(said, ink: "warning", size: 19).font(.system(size: 16)).foregroundStyle(.secondary)
@@ -1365,7 +1367,7 @@ private struct ActionRow: View {
 
     private var isCommand: Bool { action.words.hasPrefix("Run ") }
     private var isDelete: Bool { action.words.hasPrefix("Delete") }
-    private var isBrowser: Bool { action.path == "browser" } // a question about the page (P4c)
+    private var isBrowser: Bool { action.path == "browser" || action.path == "subagent" } // a question card: a page (P4c) or a subagent
 
     /// A question about the page: the words in full, the buttons on their own row under them.
     private var browserBody: some View {
@@ -1427,6 +1429,46 @@ private struct ActionRow: View {
     }
 
     private var icon: String {
-        isBrowser ? "web" : isCommand ? "terminal" : isDelete ? "trash" : action.words.hasPrefix("Write") ? "file-plus" : "edit"
+        action.path == "subagent" ? "sparkle" : isBrowser ? "web" : isCommand ? "terminal" : isDelete ? "trash" : action.words.hasPrefix("Write") ? "file-plus" : "edit"
+    }
+}
+
+/// A subagent's line in the session: working with Stop, then how it ended; its report opens under it.
+private struct SubagentLine: View {
+    let run: CodeTask.SubagentRun
+    let stop: () -> Void
+    @State private var open = CommandLine.arguments.contains("-stepsOpen") // for pictures
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                InkIcon(run.state == .working ? "clock" : run.state == .finished ? "check" : "close", size: 13)
+                    .foregroundStyle(run.state == .working ? bloubTint : run.state == .finished ? Color.green : Color.secondary)
+                Button { withAnimation(.spring(duration: 0.3)) { open.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Text(words).lineLimit(1)
+                        if !run.report.isEmpty { InkIcon("chevron-right", size: 10).rotationEffect(.degrees(open ? 90 : 0)) }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if run.state == .working { Button("Stop", action: stop).buttonStyle(SolidButtonStyle()).fixedSize() }
+            }
+            if open, !run.report.isEmpty { Text(run.report).font(.system(size: 13.5)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+        }
+        .font(.system(size: 13.5))
+        .foregroundStyle(.secondary)
+        .padding(.leading, 12)
+        .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.12)).frame(width: 2) }
+    }
+
+    private var words: String {
+        let cost = run.cost > 0 ? " · " + MessageRow.price(run.cost) : ""
+        switch run.state {
+        case .working: return "Subagent working: \(run.name)…"
+        case .finished: return "Subagent finished: \(run.name)\(cost)"
+        case .stopped: return "Subagent stopped: \(run.name)\(cost)"
+        case .failed: return "Subagent didn't finish: \(run.name)\(cost)"
+        }
     }
 }

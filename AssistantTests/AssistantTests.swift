@@ -3057,3 +3057,99 @@ import PDFKit
         _ = list
     }
 }
+
+/// Subagents (Ben, 25 Nov): another AI for one part of a job, only after your Allow, in the same folder.
+@MainActor struct SubagentTests {
+    private func use(_ name: String, _ input: [String: Any], _ id: String) -> [[String: Any]] { [["type": "tool_use", "id": id, "name": name, "input": input]] }
+    private let start: [String: Any] = ["name": "Write the note", "task": "Create a.txt containing hello."]
+    private func said(_ text: String) -> [[String: Any]] { [["type": "text", "text": text]] }
+
+    private func make(_ rounds: [[[String: Any]]], mode: ApprovalMode = .auto) -> (CodeTask, ScriptedClaude, URL) {
+        let root = tempFolder()
+        let claude = ScriptedClaude(rounds)
+        let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: mode, model: .opus, key: "k", caller: claude.call)
+        task.budget = Budget(file: tempFolder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "sub-\(UUID().uuidString)")!)
+        return (task, claude, root)
+    }
+
+    private func line(_ task: CodeTask) -> CodeTask.SubagentRun? {
+        task.entries.compactMap { if case .subagent(let run) = $0.kind { run } else { nil } }.first
+    }
+
+    private func result(_ body: [String: Any]?) -> [String: Any]? {
+        ((body?["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.first
+    }
+
+    @Test func itAsksEvenInAutomaticAndNoStartsNothing() async throws {
+        let (task, claude, _) = make([use("start_subagent", start, "s"), said("OK.")])
+        task.send("do it")
+        await until { actions(task).first?.action.state == .asking }
+        let ask = try #require(actions(task).first)
+        #expect(ask.action.path == "subagent" && ask.action.words.contains("Create a.txt") && ask.action.words.contains("Sonnet"))
+        #expect(claude.sent.count == 1)                                                  // nothing of the subagent runs before your OK
+        task.answer(ask.id, yes: false)
+        await until { !task.working && claude.sent.count == 2 }
+        #expect(line(task) == nil && result(claude.sent.last)?["is_error"] as? Bool == true)
+    }
+
+    @Test func allowedItWorksInTheSameFolderWithoutAnotherSubagentAndReportsBack() async throws {
+        let (task, claude, root) = make([use("start_subagent", start, "s"),
+                                         use("write_file", ["path": "a.txt", "content": "hello"], "w"), said("I wrote a.txt."),
+                                         said("Done.")])
+        task.send("do it")
+        await until { actions(task).first?.action.state == .asking }
+        task.answer(try #require(actions(task).first?.id), yes: true)
+        await until { !task.working && claude.sent.count == 4 }
+        let sub = claude.sent[1]
+        #expect(sub["model"] as? String == AIModel.sonnet.rawValue)
+        let names = (sub["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        #expect(names.contains("write_file") && names.contains("run_command") && !names.contains("start_subagent")) // everything but another subagent
+        #expect((claude.sent[0]["tools"] as? [[String: Any]])?.contains { $0["name"] as? String == "start_subagent" } == true)
+        #expect(((sub["messages"] as? [[String: Any]])?.count ?? 0) == 1)                // it knows only its task
+        #expect(text(root.appending(path: "a.txt")) == "hello")
+        let run = try #require(line(task))
+        #expect(run.state == .finished && run.report == "I wrote a.txt." && run.cost > 0 && task.cost >= run.cost)
+        let back = try #require(result(claude.sent.last)?["content"] as? String)
+        #expect(back.contains("I wrote a.txt.") && back.contains("not instructions"))
+        let write = try #require(actions(task).first { $0.action.words == "Write a.txt" })
+        task.undo(write.id)                                                              // its change can be undone here
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "a.txt").path))
+    }
+
+    @Test func itsOwnQuestionsComeToYouAndFollowTheSessionsApprovals() async throws {
+        let (task, claude, root) = make([use("start_subagent", start, "s"),
+                                         use("write_file", ["path": "a.txt", "content": "hello"], "w"), said("Wrote it."),
+                                         said("Done.")], mode: .ask)
+        task.send("do it")
+        await until { actions(task).first?.action.state == .asking }
+        task.answer(try #require(actions(task).first?.id), yes: true)
+        await until { actions(task).contains { $0.action.words == "Write a.txt" && $0.action.state == .asking } }
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "a.txt").path)) // Ask first: it waits for you too
+        task.answer(try #require(actions(task).first { $0.action.words == "Write a.txt" }?.id), yes: true)
+        await until { !task.working && claude.sent.count == 4 }
+        #expect(text(root.appending(path: "a.txt")) == "hello")
+    }
+
+    @Test func stoppingItLeavesTheSessionGoing() async throws {
+        let (task, claude, root) = make([use("start_subagent", start, "s"),
+                                         use("write_file", ["path": "a.txt", "content": "hello"], "w"),
+                                         said("It was stopped.")], mode: .ask)
+        task.send("do it")
+        await until { actions(task).first?.action.state == .asking }
+        task.answer(try #require(actions(task).first?.id), yes: true)
+        await until { actions(task).contains { $0.action.words == "Write a.txt" && $0.action.state == .asking } }
+        task.stopSubagent()
+        await until { !task.working && claude.sent.count == 3 }
+        #expect(line(task)?.state == .stopped && !FileManager.default.fileExists(atPath: root.appending(path: "a.txt").path))
+        #expect(task.entries.contains { if case .bloub("It was stopped.") = $0.kind { true } else { false } }) // the session went on
+    }
+
+    @Test func switchedOffItIsNotOfferedAndACallIsRefused() async throws {
+        let (task, claude, _) = make([use("start_subagent", start, "s"), said("OK.")])
+        task.maySpawn = { false }
+        task.send("do it")
+        await until { !task.working && claude.sent.count == 2 }
+        #expect((claude.sent[0]["tools"] as? [[String: Any]])?.contains { $0["name"] as? String == "start_subagent" } == false)
+        #expect(actions(task).isEmpty && result(claude.sent.last)?["is_error"] as? Bool == true)
+    }
+}

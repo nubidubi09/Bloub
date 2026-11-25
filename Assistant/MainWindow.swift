@@ -390,8 +390,33 @@ final class MainWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    /// For the subagent's pictures (`-layoutBrowser -subagentDemo [-subagentAllow]`): Bloub asks to start one; with Allow it
+    /// writes a file and reports back. Test mode: no real Claude.
+    func demoSubagent() {
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-subagent-demo-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let script = ScriptedClaude([
+            [["type": "text", "text": "The release notes are a separate job, so I'd hand them to a subagent."],
+             ["type": "tool_use", "id": "a", "name": "start_subagent", "input": ["name": "Write the release notes",
+                "task": "Read the changed files in this folder and write release-notes.md: one short line per change, newest first."]]],
+            [["type": "tool_use", "id": "b", "name": "write_file", "input": ["path": "release-notes.md", "content": "- Login signs you out when the token expires\n"]]],
+            [["type": "text", "text": "I wrote release-notes.md with one line per change."]],
+            [["type": "text", "text": "Done: the notes are in release-notes.md."]],
+        ])
+        let task = CodeTask(workspace: Workspace(root: folder), mode: .auto, model: .opus, key: "test", caller: script.call)
+        code.openCode = true
+        code.adopt(task)
+        task.send("Finish the login fix and write the release notes")
+        if CommandLine.arguments.contains("-subagentAllow") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                if let ask = task.entries.last(where: { if case .action(let a) = $0.kind { a.state == .asking } else { false } }) { task.answer(ask.id, yes: true) }
+            }
+        }
+    }
+
     func demoBrowser() {
         if CommandLine.arguments.contains("-pageActions") { demoPageActions(); return }
+        if CommandLine.arguments.contains("-subagentDemo") { demoSubagent(); return }
         let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-browser-demo-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let page = """
