@@ -6,7 +6,7 @@ import SwiftUI
 struct WebSteps: View {
     let steps: [Claude.Step]
     var live = false
-    @State private var open = false              // finished: the whole list
+    @State private var open = CommandLine.arguments.contains("-stepsOpen") // finished: the whole list (opened for pictures)
     @State private var openThoughts = Set<Int>() // live: the thoughts you opened
 
     /// One line per search or page; a search's result count sits at the end of its line.
@@ -20,6 +20,7 @@ struct WebSteps: View {
             case .reading: lines.append(("web", step.line, nil))
             case .thinking: lines.append(("sparkle", step.line, nil))
             case .usedSkill: lines.append(("bookmark", step.line, nil))
+            case .lookedBack: break // shown as its own list of pieces, not as a line
             }
         }
         return lines
@@ -31,7 +32,7 @@ struct WebSteps: View {
             if !live {
                 Button { withAnimation(.spring(duration: 0.3)) { open.toggle() } } label: {
                     HStack(spacing: 6) {
-                        InkIcon(lines.contains { $0.icon == "search" || $0.icon == "web" } ? "web" : lines.contains { $0.icon == "bookmark" } ? "bookmark" : "sparkle", size: 13)
+                        InkIcon(lines.contains { $0.icon == "search" || $0.icon == "web" } ? "web" : steps.contains { if case .lookedBack = $0 { true } else { false } } ? "clock" : lines.contains { $0.icon == "bookmark" } ? "bookmark" : "sparkle", size: 13)
                         Text(summary)
                         InkIcon("chevron-right", size: 10).rotationEffect(.degrees(open ? 90 : 0))
                     }
@@ -56,6 +57,8 @@ struct WebSteps: View {
                         }
                     }
                 }
+                let hits = steps.flatMap { step -> [HistoryHit] in if case .lookedBack(_, let hits) = step { hits } else { [] } }
+                if !hits.isEmpty { HistoryHitList(hits: hits) }
             }
         }
         .font(.system(size: 13.5))
@@ -101,7 +104,9 @@ struct WebSteps: View {
         let searched = steps.filter { if case .searching = $0 { true } else { false } }.count
         let read = steps.filter { if case .reading = $0 { true } else { false } }.count
         let skills = steps.compactMap { step -> String? in if case .usedSkill(let name) = step { name } else { nil } }
+        let matches = steps.compactMap { step -> Int? in if case .lookedBack(_, let hits) = step { hits.count } else { nil } }
         let line = [thought ? "thought" : nil,
+                    matches.isEmpty ? nil : "looked back through your history · " + (matches.reduce(0, +) == 0 ? "nothing found" : "\(matches.reduce(0, +)) \(matches.reduce(0, +) == 1 ? "match" : "matches")"),
                     skills.isEmpty ? nil : skills.count == 1 ? "used the skill “\(skills[0])”" : "used \(skills.count) skills",
                     searched > 0 ? "searched the web\(searched > 1 ? " \(searched) times" : "")" : nil,
                     read > 0 ? "read \(read) \(read == 1 ? "page" : "pages")" : nil].compactMap { $0 }.joined(separator: ", ")

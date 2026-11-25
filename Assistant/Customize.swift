@@ -198,11 +198,22 @@ struct GeneralSettings: View {
 struct DataSettings: View {
     let chats: ChatStore
     let overlays: Overlays
+    @Bindable var settings = SettingsStore.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Your chats, sessions, memory and files are kept on this Mac only (and what you ask goes to Claude with your key).")
                 .font(.system(size: 14)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle(isOn: $settings.lookBack) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Let Bloub look back through your history").font(.system(size: 15, weight: .semibold))
+                    Text("He can search your old chats, and in Code the sessions of the same folder, when you refer to the past. He reads at most five short pieces each time; they are sent to Claude with your question. Your own search always works.")
+                        .font(.system(size: 13.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch)
+            .padding(12)
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.1)))
             Button("Export all chats…") { export() }.buttonStyle(SolidButtonStyle()).disabled(chats.chats.isEmpty)
             Button("Show the data folder in Finder") {
                 NSWorkspace.shared.open(URL.applicationSupportDirectory.appending(path: "Assistant"))

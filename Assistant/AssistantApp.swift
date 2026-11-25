@@ -54,6 +54,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     go.yield(.question("Should I plan it with you first, or just start building?", options: ["Plan first", "Just build it"]))
                     go.yield(.usage(input: 50, output: 20)); go.finish(); return
                 }
+                if args.contains("-historyDemo") { // he looked back through your history (H5), for its picture
+                    go.yield(.step(.lookedBack(query: "token refresh", hits: [
+                        HistoryHit(kind: .session, id: UUID().uuidString, title: "walk-app: fix login", date: .now, snippet: "…ran swift test after the token refresh change and it passed; refresh runs before every request…", folder: "walk-app"),
+                        HistoryHit(kind: .chat, id: UUID().uuidString, title: "Fix the login", date: .now - 86_400, snippet: "…set up the token refresh so an expired token signs you out…")])))
+                    go.yield(.text("Done. I followed the same pattern as in “Fix the login”: refresh the token before each request, sign out if the refresh fails."))
+                    go.yield(.usage(input: 50, output: 20)); go.finish(); return
+                }
                 if args.contains("-usedSkillDemo") { // a skill he picked by himself (H2), for its picture
                     go.yield(.step(.usedSkill("explain-code")))
                     go.yield(.text("This function adds two numbers and returns the sum."))

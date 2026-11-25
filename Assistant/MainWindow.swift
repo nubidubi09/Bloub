@@ -467,6 +467,8 @@ struct MainView: View {
                     else if let task = code.all.first(where: { $0.id == id }) { mode = .code; code.current = task }
                 }
             }
+            HistoryLink.open = { overlays.openSource($0) } // "Open" on something Bloub looked back at
+            code.chatDocs = { store.historyDocs() }
             slash.reviewLink = { link in // shows the review where you are: this session in Code, else this chat (a new one if none)
                 withAnimation(.spring(duration: 0.35)) { overlays.settings = nil; overlays.memory = false; overlays.customize = false }
                 if mode == .code, let task = code.current { task.reviewSkill(link) }

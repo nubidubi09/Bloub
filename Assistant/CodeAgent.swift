@@ -179,6 +179,8 @@ nonisolated struct Workspace: Sendable {
     @ObservationIgnored lazy var browser = Browser() // made the first time it is needed: a web view isn't free
     var brain: Brain?            // Bloub's memory of you
     @ObservationIgnored var proposals = ProposalStore.shared // H3: what he learned, waiting for your answer
+    @ObservationIgnored var historyDocs: (() -> [HistoryDoc])? // H5: your chats and this folder's other sessions, for "as last time"
+    private var canLookBack: Bool { SettingsStore.shared.lookBack && historyDocs != nil }
     @ObservationIgnored var projectSkills: SkillStore { SkillStore.project(root: workspace.root) } // skills learned for this folder only
     @ObservationIgnored var projectBrain: Brain? { Brain.project(root: workspace.root) } // what he knows about this folder only (H1)
     @ObservationIgnored var budget = Budget.shared // tests bring their own
@@ -519,7 +521,7 @@ nonisolated struct Workspace: Sendable {
     private func ask() async throws -> (content: [[String: Any]], stop: String?) {
         // Cached: tools and instructions, and the whole conversation so far (each round adds to it and reads the rest back).
         var body: [String: Any] = ["model": model.rawValue, "max_tokens": 16000, "system": Claude.cachedSystem(system),
-                                   "tools": Self.tools + Claude.clientTools() + (Claude.webToolsRefused ? [] : Claude.webTools(model)),
+                                   "tools": Self.tools + Claude.clientTools(history: canLookBack) + (Claude.webToolsRefused ? [] : Claude.webTools(model)),
                                    "messages": Claude.marking(messages, at: messages.count - 1), "output_config": ["effort": "high"], // code work gains from more thought
                                    "thinking": Claude.thinking]
         if model != .haiku { body["fallbacks"] = "default" }
@@ -533,7 +535,7 @@ nonisolated struct Workspace: Sendable {
             answer = try await caller(try JSONSerialization.data(withJSONObject: body), key(), show)
         } catch Claude.Failure.other(let why) where !Claude.webToolsRefused && (why.contains("web_search") || why.contains("web_fetch")) {
             Claude.webToolsRefused = true // the account has the web switched off: the same request without it
-            body["tools"] = Self.tools + Claude.clientTools()
+            body["tools"] = Self.tools + Claude.clientTools(history: canLookBack)
             answer = try await caller(try JSONSerialization.data(withJSONObject: body), key(), show)
         }
         guard let json = try JSONSerialization.jsonObject(with: answer) as? [String: Any],
@@ -616,6 +618,13 @@ nonisolated struct Workspace: Sendable {
             didChange?()
             let answer = await withCheckedContinuation { questions[entry.id] = $0 }
             return result("The user answered: \(answer)")
+        case "search_history":
+            guard canLookBack, let docs = historyDocs?() else { return result("Looking back is switched off.", error: true) }
+            let query = String((input["query"] as? String ?? "").prefix(200))
+            let hits = HistoryIndex.search(query, in: docs, limit: 5, snippetLength: 200)
+            entries.append(Entry(kind: .web(.lookedBack(query: query, hits: hits))))
+            didChange?()
+            return result(HistoryIndex.briefing(for: query, hits: hits))
         case "install_skill":
             guard let link = GitHubLink.find(in: input["url"] as? String ?? "") else { return result("That is not a GitHub link to a skill.", error: true) }
             do {

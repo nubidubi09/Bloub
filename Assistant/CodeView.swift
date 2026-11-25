@@ -14,6 +14,7 @@ import os
     private(set) var environmentOpen = true
     private var hidForBrowser = false     // the panel made room for the browser: it comes back when the browser closes
     var openCode = false                  // the self-test opens the app in Code mode
+    @ObservationIgnored var chatDocs: (() -> [HistoryDoc])? // your chats, for a session's look back (H5)
     private let file: URL
 
     init(file: URL = CodeSessions.defaultFile) {
@@ -82,8 +83,29 @@ import os
         save()
     }
 
+    /// For the look back and your search: the sessions of one folder, plus your chats. Another folder's sessions are never in it.
+    func historyDocs(folder: String, excluding id: UUID? = nil) -> [HistoryDoc] {
+        let sessions = all.map { other in
+            (id: other.id, title: other.title, date: other.entries.last?.date ?? .distantPast, folder: other.workspace.root.path,
+             texts: other.entries.compactMap { entry -> String? in
+                switch entry.kind { case .you(let said), .bloub(let said): said; default: nil }
+            })
+        }
+        return HistoryIndex.docs(of: sessions, inFolder: folder, excluding: id) + (chatDocs?() ?? [])
+    }
+
+    /// Your search in Code: where your words are in this folder's sessions and in your chats.
+    func historyHits(_ query: String) -> [HistoryHit] {
+        guard let folder = (current?.workspace.root ?? self.folder)?.path else { return HistoryIndex.search(query, in: chatDocs?() ?? []) }
+        return HistoryIndex.search(query, in: historyDocs(folder: folder))
+    }
+
     private func watch(_ task: CodeTask) {
         task.brain = .shared
+        task.historyDocs = { [weak self, weak task] in // the sessions of this folder only, plus your chats (Ben, 25 Nov)
+            guard let self, let task else { return [] }
+            return self.historyDocs(folder: task.workspace.root.path, excluding: task.id)
+        }
         task.didChange = { [weak self] in self?.save() }
         task.showBrowser = { [weak self, weak task] in // Bloub opened or looks at a page: you see it at once
             guard let self, self.current === task else { return }
@@ -142,7 +164,7 @@ struct SessionSidebar: View {
     let sessions: CodeSessions
     let overlays: Overlays
     @Bindable var preferences: SidebarPreferences
-    @State private var query = ""
+    @State private var query = demoSearch
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -177,8 +199,20 @@ struct SessionSidebar: View {
             }
             .padding(.vertical, 4)
             List {
+                if !query.isEmpty {
+                    let hits = sessions.historyHits(query), words = HistoryIndex.words(query)
+                    Section(hits.count == 1 ? "1 result" : "\(hits.count) results") {
+                        if hits.isEmpty { Text("Nothing found").foregroundStyle(.secondary) }
+                        ForEach(hits) { hit in
+                            HistoryResultRow(hit: hit, words: words, selected: hit.kind == .session && sessions.current?.id.uuidString == hit.id) {
+                                overlays.customize = false
+                                HistoryLink.open(hit.source)
+                            }
+                        }
+                    }
+                } else {
                 Section("Sessions") {
-                    ForEach(sessions.all.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }) { task in
+                    ForEach(sessions.all) { task in
                         let selected = sessions.current === task
                         let dots = overlays.hovered == .session(task.id) || overlays.menu?.target == .session(task.id)
                         HStack(spacing: 4) {
@@ -200,6 +234,7 @@ struct SessionSidebar: View {
                             Button("Delete") { overlays.ask(.deleteSession(task.id)) }
                         }
                     }
+                }
                 }
             }
             .listStyle(.sidebar)

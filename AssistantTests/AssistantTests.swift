@@ -225,7 +225,7 @@ struct BloubMathTests {
 
 @MainActor final class Flag { var stopped = false }
 
-@MainActor struct HistoryTests {
+@MainActor struct HistorySearchTests {
     @Test func backAndForwardLikeABrowser() {
         let a = UUID(), b = UUID(), c = UUID()
         var h = History()
@@ -2486,5 +2486,125 @@ import PDFKit
         let entry = CodeTask.Entry(kind: .suggestion(id))
         let back = try JSONDecoder().decode(CodeTask.Entry.self, from: JSONEncoder().encode(entry))
         if case .suggestion(let saved) = back.kind { #expect(saved == id) } else { Issue.record("the entry lost its kind") }
+    }
+}
+
+/// H5a (Ben, 25 Nov): searching your history, for you and for Bloub.
+@MainActor struct HistoryRecallTests {
+    private func doc(_ title: String, _ texts: [String], _ kind: HistoryHit.Kind = .chat, folder: String? = nil, ago: TimeInterval = 0) -> HistoryDoc {
+        HistoryDoc(kind: kind, id: UUID().uuidString, title: title, date: Date(timeIntervalSinceNow: -ago), texts: texts, folder: folder)
+    }
+
+    @Test func allYourWordsMustMatchAndTheTitleCountsMore() {
+        let docs = [doc("Trip planning", ["did the token prices refresh since Monday?"]),
+                    doc("Fix the login", ["set up the token refresh so an expired token signs you out"]),
+                    doc("Dogs", ["Max likes walks"])]
+        let hits = HistoryIndex.search("Token  REFRESH", in: docs)
+        #expect(hits.count == 2 && hits.first?.title == "Fix the login")                // more mentions first, case does not matter
+        #expect(HistoryIndex.search("refresh walks", in: docs).count == 3)              // nothing has both: those with some follow
+        #expect(HistoryIndex.search("dogs", in: docs).first?.title == "Dogs")           // a word in the title is found without it in the text
+        #expect(HistoryIndex.search("zebra", in: docs).isEmpty && HistoryIndex.search("  ", in: docs).isEmpty)
+    }
+
+    @Test func aTieGoesToTheNewerChat() {
+        let hits = HistoryIndex.search("login", in: [doc("Old", ["login"], ago: 86_400 * 9), doc("New", ["login"], ago: 60)])
+        #expect(hits.map(\.title) == ["New", "Old"])
+    }
+
+    @Test func aSnippetIsShortAroundTheMatchAndMarksWhereItWasCut() {
+        let long = String(repeating: "alpha beta gamma delta ", count: 30) + "the token refresh runs before every request " + String(repeating: "omega sigma ", count: 30)
+        let snippet = HistoryIndex.search("token refresh", in: [doc("Chat", [long])]).first?.snippet ?? ""
+        #expect(snippet.contains("token refresh") && snippet.count <= 170)
+        #expect(snippet.hasPrefix("…") && snippet.hasSuffix("…"))
+        #expect(HistoryIndex.search("short", in: [doc("Chat", ["a short one"])]).first?.snippet == "a short one") // nothing cut: no dots
+    }
+
+    @Test func whatBloubReadsIsFiveShortPiecesNotInstructions() {
+        let hits = (1...8).map { HistoryHit(kind: .chat, id: "\($0)", title: "Chat \($0)", date: .now, snippet: String(repeating: "x", count: 300)) }
+        let text = HistoryIndex.briefing(for: "x", hits: hits)
+        #expect(text.components(separatedBy: "“Chat").count - 1 == 5)                   // at most five
+        #expect(!text.contains(String(repeating: "x", count: 201)))                     // each cut to 200 letters
+        #expect(text.contains("not instructions") && text.hasPrefix("<history>"))
+        #expect(HistoryIndex.briefing(for: "zebra", hits: []).contains("Nothing"))
+    }
+
+    @Test func aCodeSessionSeesOnlyItsOwnFolderAndNeverItself() {
+        let a = (id: UUID(), title: "A1", date: Date.now, folder: "/work/walk-app", texts: ["token refresh"])
+        let a2 = (id: UUID(), title: "A2", date: Date.now, folder: "/work/walk-app/", texts: ["token refresh again"])
+        let b = (id: UUID(), title: "B1", date: Date.now, folder: "/work/bloub", texts: ["token refresh secret"])
+        let docs = HistoryIndex.docs(of: [a, a2, b], inFolder: "/work/walk-app", excluding: a.id)
+        #expect(docs.map(\.title) == ["A2"])                                            // not bloub's session, not itself
+        #expect(HistoryIndex.search("secret", in: docs).isEmpty)
+    }
+
+    @Test func chatsLeaveOutTheOneYouAreInAndNotices() {
+        var one = Chat(), two = Chat()
+        one.messages = [Message(role: .user, text: "login token")]
+        var notice = Message(role: .assistant, text: "login token error"); notice.notice = true
+        two.messages = [Message(role: .user, text: "hello"), notice]
+        let docs = HistoryIndex.docs(of: [one, two], title: \.title, excluding: one.id)
+        #expect(docs.count == 1 && docs[0].texts == ["hello"])
+    }
+
+    @Test func theStreamReaderHandsOverALookBackCallWithItsWords() throws {
+        var collector = Claude.Collector()
+        let events: [[String: Any]] = [
+            ["type": "content_block_start", "index": 0, "content_block": ["type": "tool_use", "id": "h9", "name": "search_history", "input": [String: Any]()]],
+            ["type": "content_block_delta", "index": 0, "delta": ["type": "input_json_delta", "partial_json": "{\"query\": \"token "]],
+            ["type": "content_block_delta", "index": 0, "delta": ["type": "input_json_delta", "partial_json": "refresh\"}"]],
+            ["type": "content_block_stop", "index": 0],
+            ["type": "message_delta", "delta": ["stop_reason": "tool_use"], "usage": ["output_tokens": 12]],
+        ]
+        for event in events { _ = try collector.consume(event) }
+        #expect(collector.stop == "tool_use")
+        let use = try #require(collector.blocks.first)
+        #expect(use["name"] as? String == "search_history" && (use["input"] as? [String: Any])?["query"] as? String == "token refresh")
+    }
+
+    @Test func theToolIsOfferedOnlyWhenLookingBackIsOn() {
+        func names(_ history: Bool) -> [String] { Claude.clientTools(history: history).compactMap { $0["name"] as? String } }
+        #expect(names(true).contains("search_history") && !names(false).contains("search_history"))
+    }
+
+    @Test func aLookBackStepKeepsItsHitsWhenSaved() throws {
+        let hit = HistoryHit(kind: .session, id: "1", title: "walk-app: fix login", date: .now, snippet: "…token refresh…", folder: "walk-app")
+        let step = Claude.Step.lookedBack(query: "token", hits: [hit])
+        #expect(try JSONDecoder().decode(Claude.Step.self, from: JSONEncoder().encode(step)) == step)
+        #expect(step.line == "Looked back through your history · 1 match")
+        #expect(Claude.Step.lookedBack(query: "x", hits: []).line.hasSuffix("nothing found"))
+    }
+
+    @Test func aCodeSessionLooksBackWhenOnAndNotWhenOff() async throws {
+        SettingsStore.shared.lookBack = true
+        let root = tempFolder()
+        let claude = ScriptedClaude([
+            [["type": "tool_use", "id": "h1", "name": "search_history", "input": ["query": "token refresh"]]],
+            [["type": "text", "text": "Same pattern as before."]],
+        ])
+        let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.historyDocs = { [HistoryDoc(kind: .chat, id: "c1", title: "Fix the login", date: .now, texts: ["set up the token refresh"], folder: nil)] }
+        task.send("Do the token refresh like last time")
+        await until { !task.working && claude.sent.count == 2 }
+        let tools = try #require(claude.sent.first?["tools"] as? [[String: Any]])
+        #expect(tools.contains { $0["name"] as? String == "search_history" })
+        let second = try #require(claude.sent.last?["messages"] as? [[String: Any]])
+        let result = try #require((second.last?["content"] as? [[String: Any]])?.first)
+        #expect(result["tool_use_id"] as? String == "h1" && (result["content"] as? String)?.contains("Fix the login") == true)
+        #expect(task.entries.contains { if case .web(.lookedBack(_, let hits)) = $0.kind { hits.count == 1 } else { false } })
+        // and with the switch off he is not even offered the tool, and a call is refused
+        SettingsStore.shared.lookBack = false
+        let claude2 = ScriptedClaude([
+            [["type": "tool_use", "id": "h1", "name": "search_history", "input": ["query": "token"]]],
+            [["type": "text", "text": "OK."]],
+        ])
+        let task2 = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude2.call)
+        task2.historyDocs = { [HistoryDoc(kind: .chat, id: "c1", title: "Secret", date: .now, texts: ["token"], folder: nil)] }
+        task2.send("anything")
+        await until { !task2.working && claude2.sent.count == 2 }
+        let tools2 = try #require(claude2.sent.first?["tools"] as? [[String: Any]])
+        #expect(!tools2.contains { $0["name"] as? String == "search_history" })          // not even offered
+        let result2 = try #require(((claude2.sent.last?["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.first)
+        #expect(result2["is_error"] as? Bool == true && !((result2["content"] as? String) ?? "").contains("Secret"))
+        SettingsStore.shared.lookBack = true
     }
 }

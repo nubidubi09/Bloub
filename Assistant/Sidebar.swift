@@ -7,7 +7,7 @@ struct Sidebar: View {
     let overlays: Overlays
     @Binding var mode: AppMode
     @Bindable var preferences: SidebarPreferences
-    @State private var query = ""
+    @State private var query = demoSearch
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -42,7 +42,13 @@ struct Sidebar: View {
             }
             List {
                 if !query.isEmpty {
-                    Section("Results") { rows(store.search(query)) }
+                    let hits = store.historyHits(query), words = HistoryIndex.words(query)
+                    Section(hits.count == 1 ? "1 result" : "\(hits.count) results") {
+                        if hits.isEmpty { Text("Nothing found").foregroundStyle(.secondary) }
+                        ForEach(hits) { hit in
+                            HistoryResultRow(hit: hit, words: words, selected: store.selected?.uuidString == hit.id) { HistoryLink.open(hit.source) }
+                        }
+                    }
                 } else {
                     ForEach(orderedGroups) { group in groupContent(group) }
                 }

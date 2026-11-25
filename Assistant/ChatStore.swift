@@ -160,13 +160,13 @@ private nonisolated struct Saved: Codable {
     var attachmentsFolder: URL { file.deletingLastPathComponent().appending(path: "Attachments") }
     /// How an answer is fetched; tests pass a fake one.
     typealias Asker = (_ model: AIModel, _ system: String, _ turns: [Claude.Turn], _ key: String) -> AsyncThrowingStream<Claude.Event, Error>
-    private let asker: Asker
+    private let asker: Asker? // nil: the real Claude; tests pass their own
     private let brain: Brain? // Bloub's memory of you; nil in tests that don't need it
     private var answering: [UUID: Task<Void, Never>] = [:] // so deleting a chat stops its answer (and its cost)
     private var stopping: Set<UUID> = [] // chats whose answer you stopped: what came so far stays
 
     /// `file` is where the chats are kept and `asker` how answers are fetched; tests pass their own.
-    init(file: URL = ChatStore.defaultFile, asker: @escaping Asker = Claude.stream, brain: Brain? = .shared) {
+    init(file: URL = ChatStore.defaultFile, asker: Asker? = nil, brain: Brain? = .shared) {
         self.brain = brain
         self.file = file
         self.asker = asker
@@ -184,6 +184,24 @@ private nonisolated struct Saved: Codable {
     }
 
     // What the sidebar shows. Pinned chats show only under Pinned.
+    /// Every chat as plain text for the history search (H5a), without `excluding`.
+    func historyDocs(excluding id: UUID? = nil) -> [HistoryDoc] { HistoryIndex.docs(of: saved, title: \.title, excluding: id) }
+
+    /// The sidebar search: where your words are, as short pieces with the title and date.
+    func historyHits(_ query: String) -> [HistoryHit] { HistoryIndex.search(query, in: historyDocs()) }
+
+    /// H5a: what Bloub reads when he looks back: your other chats, never the one you are in. Nil when you turned it off.
+    private func lookBack(excluding id: UUID) -> Claude.LookBack? {
+        guard SettingsStore.shared.lookBack else { return nil }
+        return { [weak self] query in
+            await MainActor.run {
+                let docs = self?.historyDocs(excluding: id) ?? []
+                let hits = HistoryIndex.search(query, in: docs, limit: 5, snippetLength: 200)
+                return (HistoryIndex.briefing(for: query, hits: hits), hits)
+            }
+        }
+    }
+
     private var saved: [Chat] { chats.filter { !$0.messages.isEmpty }.sorted { $0.updated > $1.updated } }
     var pinned: [Chat] { saved.filter(\.pinned) }
     func chats(in section: UUID?) -> [Chat] { saved.filter { !$0.pinned && $0.section == section } }
@@ -317,7 +335,7 @@ private nonisolated struct Saved: Codable {
                 if !chosen.isEmpty { content = Claude.withSkills(SkillStore.block(chosen), content) }
                 asked[asked.count - 1] = Claude.Turn(role: last.role, content: content, images: last.images, files: last.files)
             }
-            let events = asker(model, system, asked, key)
+            let events = asker?(model, system, asked, key) ?? Claude.stream(model: model, system: system, turns: asked, key: key, lookBack: lookBack(excluding: id))
             answering[id] = Task {
                 await receive(events, into: id, model: model, usedSkills: chosen.map(\.name))
                 answering[id] = nil
