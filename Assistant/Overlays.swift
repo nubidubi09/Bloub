@@ -5,7 +5,7 @@ import SwiftUI
 @Observable final class Overlays {
     enum Target: Hashable { case chat(UUID), section(UUID), session(UUID), profile }
     enum Ask: Equatable {
-        case renameChat(UUID), renameSection(UUID), newSection(moving: UUID?), deleteChat(UUID), deleteMemory(String?) // nil: everything
+        case renameChat(UUID), renameSection(UUID), newSection(moving: UUID?), deleteChat(UUID), deleteMemory(String?, project: String? = nil) // nil: everything (of yours, or of that project)
         case renameSession(UUID), deleteSession(UUID) // Code mode's sessions
         case addSkill // a GitHub link to a skill
         case deleteAllChats
@@ -26,6 +26,11 @@ import SwiftUI
     }
     var memoryQuery = ""           // Memory's search
     var memoryPage: String?        // the page Memory shows (its slug); nil = the first one
+    var memoryProject: String?     // H1: the project folder's path whose memory is open; nil = your own memory
+    var openSource: (MemorySource) -> Void = { _ in }   // H1: opens the chat or session a fact came from (set by the window)
+    var sourceExists: (MemorySource) -> Bool = { _ in false }
+    /// Your memory, or a project's (by its folder path).
+    static func memory(of project: String?) -> Brain { project.map { Brain.project(root: URL(fileURLWithPath: $0)) } ?? .shared }
     var memoryClosed: Set<String> = [] // folders folded shut in Memory
 
     /// A right-click at `point` (window points, top left): opens the menu if it was on a chat or section.
@@ -267,16 +272,16 @@ struct GlassDialog: View {
         case .deleteSession: "Delete this session?"
         case .newSection: "New section"
         case .deleteChat: "Delete this chat?"
-        case .deleteMemory(let slug?): "Delete \u{201C}\(Brain.shared.page(slug)?.title ?? slug)\u{201D} from Bloub's memory?"
-        case .deleteMemory(nil): "Forget everything Bloub knows about you?"
+        case .deleteMemory(let slug?, let project): "Delete \u{201C}\(Overlays.memory(of: project).page(slug)?.title ?? slug)\u{201D} from Bloub's memory?"
+        case .deleteMemory(nil, let project): project == nil ? "Forget everything Bloub knows about you?" : "Forget everything Bloub knows about this project?"
         }
     }
 
     private var confirmTitle: String {
         switch ask {
-        case .deleteChat, .deleteMemory(_?), .deleteSession: "Delete"
+        case .deleteChat, .deleteMemory(_?, _), .deleteSession: "Delete"
         case .deleteAllChats: "Delete all"
-        case .deleteMemory(nil): "Forget everything"
+        case .deleteMemory(nil, _): "Forget everything"
         case .newSection: "Create"
         case .addSkill: "Read it"
         default: "Save"
@@ -299,8 +304,8 @@ struct GlassDialog: View {
             case .deleteChat(let id): store.delete(id)
             case .renameSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.rename(task, to: name) }
             case .deleteSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.delete(task) }
-            case .deleteMemory(let slug?): Brain.shared.delete(slug)
-            case .deleteMemory(nil): Brain.shared.forgetAll()
+            case .deleteMemory(let slug?, let project): Overlays.memory(of: project).delete(slug)
+            case .deleteMemory(nil, let project): Overlays.memory(of: project).forgetAll()
             }
         }
         overlays.close()

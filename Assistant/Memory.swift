@@ -57,12 +57,33 @@ nonisolated struct MemorySource: Codable, Equatable, Sendable {
     static func project(root: URL) -> Brain {
         let path = root.standardizedFileURL.path
         if let known = projects[path] { return known }
-        let base = isTestRun ? URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-projectmemory-\(shared.folder.lastPathComponent)")
-                             : URL.applicationSupportDirectory.appending(path: "Assistant/ProjectMemory")
-        let brain = Brain(folder: base.appending(path: projectFolderName(path)), caller: shared.caller)
+        let brain = Brain(folder: projectBase.appending(path: projectFolderName(path)), caller: shared.caller)
+        brain.projectRoot = root.standardizedFileURL
         projects[path] = brain
         return brain
     }
+
+    /// The projects that have something remembered, by name, for the Memory page. A folder's real path is kept in a
+    /// small hidden file next to its pages (the folder name alone is only a name and a fingerprint).
+    static func projectsWithMemory() -> [Brain] {
+        let base = isTestRun ? URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-projectmemory-\(shared.folder.lastPathComponent)")
+                             : URL.applicationSupportDirectory.appending(path: "Assistant/ProjectMemory")
+        let folders = (try? FileManager.default.contentsOfDirectory(at: projectBase, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        return folders.compactMap { folder in
+            guard let path = try? String(contentsOf: folder.appending(path: rootFile), encoding: .utf8) else { return nil }
+            let brain = project(root: URL(fileURLWithPath: path.trimmingCharacters(in: .whitespacesAndNewlines)))
+            return brain.pages.isEmpty ? nil : brain
+        }.sorted { $0.projectName.localizedCaseInsensitiveCompare($1.projectName) == .orderedAscending }
+    }
+
+    private static let rootFile = ".project-root"
+    private static var projectBase: URL {
+        isTestRun ? URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-projectmemory-\(shared.folder.lastPathComponent)")
+                  : URL.applicationSupportDirectory.appending(path: "Assistant/ProjectMemory")
+    }
+    /// Set for a project's memory: the folder it belongs to.
+    private(set) var projectRoot: URL?
+    var projectName: String { projectRoot?.lastPathComponent ?? "" }
 
     /// "myapp-3f2a9c10": the folder's name and a short fingerprint of its whole path, so two folders called "app" differ.
     static func projectFolderName(_ path: String) -> String {
@@ -110,6 +131,7 @@ nonisolated struct MemorySource: Codable, Equatable, Sendable {
         do {
             try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(Self.markdown(page).utf8).write(to: destination, options: .atomic)
+            if let projectRoot { try Data(projectRoot.path.utf8).write(to: folder.appending(path: Self.rootFile), options: .atomic) }
             if let previousURL, previousURL != destination, FileManager.default.fileExists(atPath: previousURL.path) {
                 try FileManager.default.removeItem(at: previousURL)
             }

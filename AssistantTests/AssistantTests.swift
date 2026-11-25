@@ -1986,4 +1986,36 @@ import PDFKit
         #expect(note.contains("remember about the user") && note.contains("remember about this project folder"))
         #expect(note.contains("Likes short answers.") && note.contains("Run swift test."))
     }
+
+    @Test func theProjectListShowsOnlyProjectsWithPagesAndTheirNames() {
+        let root = URL(fileURLWithPath: "/tmp/h1-list/\(UUID().uuidString)/zebra-app")
+        let project = Brain.project(root: root)
+        #expect(!Brain.projectsWithMemory().contains { $0 === project })       // nothing remembered yet: not listed
+        project.save(MemoryPage(slug: "x", title: "X", summary: "s", text: "t", folder: "Project"))
+        let listed = Brain.projectsWithMemory().first { $0 === project }
+        #expect(listed?.projectName == "zebra-app" && listed?.projectRoot?.path == root.standardizedFileURL.path)
+        project.delete("x")
+        #expect(!Brain.projectsWithMemory().contains { $0 === project })       // forgotten: gone from the list again
+    }
+
+    @Test func deletingAndEditingGoToTheRightMemory() {
+        let root = URL(fileURLWithPath: "/tmp/h1-del/\(UUID().uuidString)/app")
+        let project = Brain.project(root: root)
+        project.save(MemoryPage(slug: "same", title: "In project", summary: "s", text: "t"))
+        Brain.shared.save(MemoryPage(slug: "same", title: "Mine", summary: "s", text: "t"))
+        #expect(Overlays.memory(of: root.standardizedFileURL.path) === project && Overlays.memory(of: nil) === Brain.shared)
+        Overlays.memory(of: root.standardizedFileURL.path).delete("same")        // the same slug in both: only the project's goes
+        #expect(project.page("same") == nil && Brain.shared.page("same")?.title == "Mine")
+        Brain.shared.delete("same")
+    }
+
+    @Test func theOpenProjectFallsBackToYoursWhenItIsEmpty() {
+        let overlays = Overlays()
+        let yours = Brain(folder: tempFolder(), caller: nil)
+        let root = URL(fileURLWithPath: "/tmp/h1-empty/\(UUID().uuidString)/app")
+        overlays.memoryProject = root.standardizedFileURL.path
+        #expect(overlays.activeBrain(yours: yours) === yours)                    // nothing in it (anymore)
+        Brain.project(root: root).save(MemoryPage(slug: "a", title: "A", summary: "s", text: "t"))
+        #expect(overlays.activeBrain(yours: yours) === Brain.project(root: root))
+    }
 }

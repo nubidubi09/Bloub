@@ -264,11 +264,22 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func demoMemory() {
         Brain.shared.save(MemoryPage(slug: "dog", title: "Ben's dog", summary: "Ben has a dog called Max",
                                      text: "Ben's dog is called Max. He is two years old.", folder: "People"))
-        Brain.shared.save(MemoryPage(slug: "answers", title: "How Ben likes answers", summary: "Short, plain, no jargon",
-                                     text: "Ben likes short answers in plain words. See [[Ben's dog]].", folder: "Preferences"))
+        let chat = store.newChat()
+        var answers = MemoryPage(slug: "answers", title: "How Ben likes answers", summary: "Short, plain, no jargon",
+                                 text: "Ben likes short answers in plain words. See [[Ben's dog]].", folder: "Preferences")
+        answers.sources = [MemorySource(kind: .chat, id: chat.uuidString, title: "Dogs and walks", at: .now.addingTimeInterval(-20 * 86400)),
+                           MemorySource(kind: .session, id: UUID().uuidString, title: "walk-app: fix login", at: .now.addingTimeInterval(-6 * 86400))]
+        Brain.shared.save(answers)
+        let project = Brain.project(root: URL(fileURLWithPath: "/Users/demo/walk-app"))
+        var build = MemoryPage(slug: "build", title: "How to build and test", summary: "swift test, then open Xcode",
+                               text: "Run swift test from the folder root. The app target is built in Xcode.", folder: "Project")
+        build.sources = [MemorySource(kind: .session, id: UUID().uuidString, title: "walk-app: add tests", at: .now.addingTimeInterval(-2 * 86400))]
+        project.save(build)
+        project.save(MemoryPage(slug: "layout", title: "Folder layout", summary: "Sources/ and Tests/", text: "Code in Sources/, tests in Tests/.", folder: "Project"))
+        if CommandLine.arguments.contains("-memoryProject") { overlays.select("build", project: "/Users/demo/walk-app") }
         overlays.memory = true
         show()
-        if CommandLine.arguments.contains("-askDelete") { overlays.ask(.deleteMemory("dog")) } // the confirmation, for its picture
+        if CommandLine.arguments.contains("-askDelete") { overlays.ask(.deleteMemory("dog", project: nil)) } // the confirmation, for its picture
     }
 
     /// Sidebar self-test: show Chat with its sidebar moved to the right, using isolated test preferences.
@@ -444,6 +455,18 @@ struct MainView: View {
             slash.toggleBrowser = { if code.current != nil { code.toggle(.browser) } }
             slash.toggleTerminal = { if code.current != nil { code.toggle(.terminal) } }
             slash.addSkill = { overlays.ask(.addSkill, text: "") }
+            overlays.sourceExists = { source in // a fact's source: does that chat or session still exist?
+                guard let id = UUID(uuidString: source.id) else { return false }
+                return source.kind == .chat ? store.chat(id) != nil : code.all.contains { $0.id == id }
+            }
+            overlays.openSource = { source in
+                guard let id = UUID(uuidString: source.id) else { return }
+                withAnimation(.spring(duration: 0.35)) {
+                    overlays.memory = false
+                    if source.kind == .chat { mode = .chat; store.selected = id }
+                    else if let task = code.all.first(where: { $0.id == id }) { mode = .code; code.current = task }
+                }
+            }
             slash.reviewLink = { link in // shows the review where you are: this session in Code, else this chat (a new one if none)
                 withAnimation(.spring(duration: 0.35)) { overlays.settings = nil; overlays.memory = false; overlays.customize = false }
                 if mode == .code, let task = code.current { task.reviewSkill(link) }
