@@ -2562,6 +2562,12 @@ import PDFKit
         #expect(use["name"] as? String == "search_history" && (use["input"] as? [String: Any])?["query"] as? String == "token refresh")
     }
 
+    @Test func synonymsFindAChatThatUsedAnotherWordOrLanguage() { // what the hint relies on (Ben chose it over meaning search)
+        let docs = [doc("Küste", ["Ein Leuchtturm im Nebel"]), doc("Dogs", ["Max likes walks"])]
+        #expect(HistoryIndex.search("lighthouse beacon Leuchtturm", in: docs).map(\.title) == ["Küste"])
+        #expect(HistoryIndex.search("lighthouse", in: docs).isEmpty)                    // one word alone would miss it
+    }
+
     @Test func aMatchOnYourRequestAlsoShowsTheAnswerThatFollowed() {
         let texts = ["Write me a haiku about a lighthouse in fog.", "Salt wind on the rocks, a lamp turns slowly in mist, ships find their way home."]
         let chat = HistoryDoc(kind: .chat, id: "1", title: "Chat", date: .now, texts: texts, yours: [true, false], folder: nil)
