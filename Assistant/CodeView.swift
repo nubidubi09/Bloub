@@ -152,7 +152,7 @@ struct SessionSidebar: View {
                 SidebarItemID.codeScheduled, SidebarItemID.codeCustomize
             ], for: SidebarOrderKey.codeControls), id: \.self) { control in
                 if control == SidebarItemID.codeNewSession {
-                    Button { withAnimation(.spring(duration: 0.35)) { sessions.newSession() } } label: {
+                    Button { withAnimation(.spring(duration: 0.35)) { overlays.customize = false; sessions.newSession() } } label: {
                         Label("New session", ink: "plus").frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(SolidButtonStyle())
@@ -182,7 +182,7 @@ struct SessionSidebar: View {
                         let selected = sessions.current === task
                         let dots = overlays.hovered == .session(task.id) || overlays.menu?.target == .session(task.id)
                         HStack(spacing: 4) {
-                            Button { sessions.current = task } label: {
+                            Button { overlays.customize = false; sessions.current = task } label: { // picking a session leaves the Customize page
                                 Text(task.title).lineLimit(1).fontWeight(selected ? .medium : .regular)
                                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }
