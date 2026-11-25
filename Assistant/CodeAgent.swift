@@ -751,6 +751,10 @@ nonisolated struct Workspace: Sendable {
             return result("\(line). Now at “\(where_)”. Look at the page again before the next step: the numbers change.")
         case .missing:
             return result("That element is gone: the page changed. Look at the page again.", error: true)
+        case .failed(let why):
+            entries.append(Entry(kind: .notice("I couldn't do that in the page (\(why)). You may have to do it yourself.")))
+            didChange?()
+            return result("It didn't work: \(why). Don't try the same thing again; tell the user and let them do it by hand.", error: true)
         case .blocked(let url): // the page tried to go somewhere else: it was stopped, you decide
             let host = url.host() ?? url.absoluteString
             guard await askPage("Go to \(host)?", note: "Different site") else {

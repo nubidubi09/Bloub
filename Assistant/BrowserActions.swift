@@ -12,9 +12,11 @@ nonisolated struct PageElement: Codable, Equatable, Sendable {
     var inForm = false
     var submits = false       // a button or input that sends its form
     var autocomplete = ""
+    var editable = false      // a contenteditable element (a "fill in the blank" span): typed into differently from an input
 
     var isLink: Bool { tag == "a" || role == "link" }
     var isTextField: Bool {
+        if editable { return true }
         guard tag == "input" || tag == "textarea" || role == "textbox" || role == "searchbox" else { return false }
         return !["checkbox", "radio", "button", "submit", "image", "reset", "range", "color", "file", "hidden"].contains(type)
     }
@@ -78,6 +80,7 @@ nonisolated enum PageOutcome: Equatable, Sendable {
     case done
     case missing           // the element is gone: the page changed since he looked
     case blocked(URL)      // it would have taken the page to another site: stopped, he is asked
+    case failed(String)    // the page refused or the script failed: why, so he does not just try again
 }
 
 /// The page Bloub works in. The browser column is one; tests use a stand-in, so no web view and no real Claude is needed.

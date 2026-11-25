@@ -2660,11 +2660,12 @@ import PDFKit
     var allowed: [String] = []
     var opened: [URL] = []
     var clickOutcome: PageOutcome = .done
+    var typeOutcome: PageOutcome = .done
     init(_ elements: [PageElement]) { self.elements = elements }
     func look() async -> (text: String, picture: Data?) { ("Page: Search results", nil) }
     func snapshot() async -> [PageElement] { elements }
     func click(_ id: Int) async -> PageOutcome { clicked.append(id); return clickOutcome }
-    func type(_ id: Int, _ text: String, enter: Bool) async -> PageOutcome { typed.append((id, text, enter)); return .done }
+    func type(_ id: Int, _ text: String, enter: Bool) async -> PageOutcome { typed.append((id, text, enter)); return typeOutcome }
     func scroll(down: Bool) async { scrolled.append(down) }
     func allow(host: String) { allowed.append(host) }
     func openPage(_ url: URL) { opened.append(url) }
@@ -2770,6 +2771,20 @@ import PDFKit
         #expect(result["is_error"] as? Bool == true)
     }
 
+    @Test func aFailedTypingIsReportedAsFailedSoHeDoesNotRetryAndYouAreTold() async throws {
+        let page = FakePage(elements)
+        page.typeOutcome = .failed("this is not something text can be typed into")
+        let (task, claude) = task([use("look_at_browser", [:], "l"), use("type_text", ["element": "1", "text": "hello", "press_enter": "no"], "t"), done], page: page)
+        task.send("fill it in")
+        await until { actions(task).first?.action.state == .asking }
+        task.answer(try #require(actions(task).first?.id), yes: true)
+        await until { !task.working && claude.sent.count == 3 }
+        let result = try #require(((claude.sent.last?["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.first)
+        #expect(result["is_error"] as? Bool == true && (result["content"] as? String)?.contains("Don't try the same thing again") == true)
+        #expect(task.entries.contains { if case .notice(let said) = $0.kind { said.contains("couldn't do that") } else { false } })
+        #expect(actions(task).count == 1)                                                // one question, not one per retry
+    }
+
     @Test func aLinkToAnotherSiteAsksAndTheSiteIsAllowedOnYes() async throws {
         let page = FakePage(elements)
         let (task, claude) = task([use("look_at_browser", [:], "l"), use("click", ["element": "3"], "c"), done], page: page)
@@ -2825,6 +2840,7 @@ import PDFKit
         <form><input id="q" type="text" placeholder="Search" value="private-draft"><input type="password" name="pw" value="s3cret">
         <button type="submit">Go</button></form>
         <button id="b" onclick="document.getElementById('out').textContent='clicked'">Show more</button><div id="out"></div>
+        <h2 id="h">Which chore?</h2><p>Hand over <span id="ce" contenteditable="true" role="textbox" data-ph="the chore" aria-labelledby="h"></span>.</p>
         </body></html>
         """
 
@@ -2853,6 +2869,26 @@ import PDFKit
         let y = try await browser.view.evaluateJavaScript("window.scrollY") as? Double ?? 0
         #expect(y > 0)
         #expect(await browser.click(999) == .missing)                                    // a number that is not on the page
+    }
+
+    @Test func itTypesIntoAFillInTheBlankSpanAndNamesItByItsPlaceholder() async throws {
+        let browser = try await load(page)
+        let list = await browser.snapshot()
+        let blank = try #require(list.first { $0.editable })
+        #expect(blank.label == "the chore" && blank.isTextField)                          // named by its placeholder, not "span"
+        #expect(await browser.click(blank.id) == .done)
+        #expect(try await browser.view.evaluateJavaScript("document.activeElement.id") as? String == "ce") // a click focuses it
+        #expect(await browser.type(blank.id, "answering emails", enter: false) == .done)
+        #expect(try await browser.view.evaluateJavaScript("document.getElementById('ce').textContent") as? String == "answering emails")
+        #expect(await browser.type(blank.id, "sorting letters", enter: false) == .done)  // typing again replaces it
+        #expect(try await browser.view.evaluateJavaScript("document.getElementById('ce').textContent") as? String == "sorting letters")
+    }
+
+    @Test func typingIntoSomethingThatTakesNoTextFailsWithAReason() async throws {
+        let browser = try await load(page)
+        let docs = try #require(await browser.snapshot().first { $0.label == "Docs" })
+        guard case .failed(let why) = await browser.type(docs.id, "hello", enter: false) else { Issue.record("it did not fail"); return }
+        #expect(why.contains("typed into"))
     }
 
     @Test func aClickThatLeavesForAnotherSiteIsStoppedNotFollowed() async throws {

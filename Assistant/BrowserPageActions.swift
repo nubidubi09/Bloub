@@ -16,29 +16,38 @@ extension Browser {
     }
 
     func click(_ id: Int) async -> PageOutcome {
-        guard await run(id, Self.highlight) else { return .missing }
+        if let early = Self.early(await run(id, Self.highlight)) { return early }
         try? await Task.sleep(for: .milliseconds(450)) // long enough to see what he is about to do
         begin()
-        guard await run(id, "el.click()") else { guarding = false; return .missing }
+        // click() does not focus a "fill in the blank" span, so focus it too
+        if let early = Self.early(await run(id, "el.click(); if (el.focus) { el.focus(); }")) { guarding = false; return early }
         return await afterAction()
     }
 
     func type(_ id: Int, _ text: String, enter: Bool) async -> PageOutcome {
-        guard await run(id, Self.highlight) else { return .missing }
+        if let early = Self.early(await run(id, Self.highlight)) { return early }
         try? await Task.sleep(for: .milliseconds(450))
         let literal = (try? JSONEncoder().encode(text)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
         let submit = enter ? Self.pressEnter : ""
         begin()
         let body = """
+            const text = \(literal);
             el.focus();
-            const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-            const setter = Object.getOwnPropertyDescriptor(proto, 'value');
-            if (setter && setter.set) { setter.set.call(el, \(literal)); } else { el.value = \(literal); }
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
+            if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+                const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, 'value');
+                if (setter && setter.set) { setter.set.call(el, text); } else { el.value = text; }
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+            } else if (el.isContentEditable) { // a "fill in the blank" span: replace what is in it
+                const range = document.createRange(); range.selectNodeContents(el);
+                const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+                if (!document.execCommand('insertText', false, text)) { el.textContent = text; }
+                el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+            } else { throw new Error('this is not something text can be typed into'); }
             \(submit)
             """
-        guard await run(id, body) else { guarding = false; return .missing }
+        if let early = Self.early(await run(id, body)) { guarding = false; return early }
         return await afterAction()
     }
 
@@ -63,9 +72,24 @@ extension Browser {
         return .done
     }
 
-    private func run(_ id: Int, _ body: String) async -> Bool {
-        let script = "(function() { const el = document.querySelector('[data-bloub-id=\"\(id)\"]'); if (!el) return false; \(body); return true; })()"
-        return (try? await view.evaluateJavaScript(script) as? Bool) ?? false
+    /// "ok", "missing" (the number is not on the page any more) or "error: why": the script never fails silently.
+    private func run(_ id: Int, _ body: String) async -> String {
+        let script = """
+            (function() {
+              const el = document.querySelector('[data-bloub-id="\(id)"]');
+              if (!el) { return 'missing'; }
+              try { \(body); return 'ok'; } catch (e) { return 'error: ' + e.message; }
+            })()
+            """
+        return (try? await view.evaluateJavaScript(script) as? String) ?? "error: the page did not answer"
+    }
+
+    private static func early(_ result: String) -> PageOutcome? {
+        switch result {
+        case "ok": return nil
+        case "missing": return .missing
+        default: return .failed(String(result.dropFirst(7)))
+        }
     }
 
     /// While he acts, a move to another site is stopped (not followed): he is asked first.
@@ -98,25 +122,28 @@ extension Browser {
         (function() {
           document.querySelectorAll('[data-bloub-id]').forEach(e => e.removeAttribute('data-bloub-id'));
           const out = [];
-          const nodes = document.querySelectorAll('a[href], button, input, textarea, select, summary, [role=button], [role=link], [role=textbox], [role=searchbox]');
+          const nodes = document.querySelectorAll('a[href], button, input, textarea, select, summary, [contenteditable], [role=button], [role=link], [role=textbox], [role=searchbox]');
           for (const el of nodes) {
             if (out.length >= 80) break;
             const r = el.getBoundingClientRect();
             const s = getComputedStyle(el);
-            if (r.width < 4 || r.height < 4 || s.visibility === 'hidden' || s.display === 'none') continue;
+            const editable = !!el.isContentEditable && el.getAttribute('contenteditable') !== null;
+            if ((!editable && (r.width < 4 || r.height < 4)) || s.visibility === 'hidden' || s.display === 'none') continue; // an empty blank has no width yet
             const tag = el.tagName.toLowerCase();
             const type = (tag === 'button' ? el.type : (el.getAttribute('type') || '')).toLowerCase();
             if (tag === 'input' && type === 'hidden') continue;
             const id = out.length + 1;
             el.setAttribute('data-bloub-id', String(id));
             const form = el.closest('form');
-            const isField = tag === 'textarea' || tag === 'select' || (tag === 'input' && !['submit', 'button', 'reset', 'image'].includes(type));
+            const isField = editable || tag === 'textarea' || tag === 'select' || (tag === 'input' && !['submit', 'button', 'reset', 'image'].includes(type));
             const own = el.labels && el.labels[0] ? el.labels[0].innerText : '';
             const text = isField ? own : (el.innerText || el.value || '');
-            const label = (el.getAttribute('aria-label') || text || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+            const placeholder = el.getAttribute('placeholder') || el.getAttribute('data-ph') || el.getAttribute('data-placeholder') || '';
+            const by = (el.getAttribute('aria-labelledby') || '').split(' ').map(i => { const n = document.getElementById(i); return n ? n.innerText : ''; }).join(' ');
+            const label = (el.getAttribute('aria-label') || text || placeholder || by || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
             const submits = (tag === 'button' && type === 'submit' && !!form) || (tag === 'input' && (type === 'submit' || type === 'image'));
             out.push({ id: id, tag: tag, type: type, role: el.getAttribute('role') || '', label: label, name: el.getAttribute('name') || '',
-                       href: tag === 'a' ? el.href : null, inForm: !!form, submits: submits, autocomplete: el.getAttribute('autocomplete') || '' });
+                       href: tag === 'a' ? el.href : null, inForm: !!form, submits: submits, autocomplete: el.getAttribute('autocomplete') || '', editable: editable });
           }
           return JSON.stringify(out);
         })()
