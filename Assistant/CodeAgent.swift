@@ -267,7 +267,9 @@ nonisolated struct Workspace: Sendable {
         lastRead = saved.lastRead
     }
 
-    var system: String {
+    var system: String { baseSystem + (canLookBack ? Claude.lookBackGuidance : "") }
+
+    private var baseSystem: String {
         """
         You are Bloub in Code mode, working in the folder "\(workspace.root.lastPathComponent)" that the user picked. \
         Use the tools to look at and change files; paths are relative to that folder. You may run shell commands in that \
@@ -322,7 +324,7 @@ nonisolated struct Workspace: Sendable {
             didChange?()
             if !queued.isEmpty { send(queued.removeFirst()) } // the next message you queued
             let said = entries.last { if case .bloub = $0.kind { true } else { false } }
-            if SettingsStore.shared.learns, let evidence = LearningEvidence.code(entries: entries), evidence.worthReviewing {
+            if SettingsStore.shared.learns, let evidence = LearningEvidence.code(entries: entries) { // it says why when it is not worth reviewing
                 await learnSkill(from: evidence)
             }
             if case .bloub(let answer) = said?.kind { await brain?.learn(question: text, answer: answer, source: MemorySource(kind: .session, id: id.uuidString, title: title), project: projectBrain) }
@@ -621,7 +623,7 @@ nonisolated struct Workspace: Sendable {
         case "search_history":
             guard canLookBack, let docs = historyDocs?() else { return result("Looking back is switched off.", error: true) }
             let query = String((input["query"] as? String ?? "").prefix(200))
-            let hits = HistoryIndex.search(query, in: docs, limit: 5, snippetLength: 200)
+            let hits = HistoryIndex.search(query, in: docs, limit: 5, snippetLength: 200, replyLength: 200)
             entries.append(Entry(kind: .web(.lookedBack(query: query, hits: hits))))
             didChange?()
             return result(HistoryIndex.briefing(for: query, hits: hits))

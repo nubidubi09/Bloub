@@ -171,6 +171,10 @@ nonisolated enum Claude {
         return ["role": turn.role, "content": turn.files.map(\.json) + pictures + [["type": "text", "text": turn.content]]]
     }
 
+    /// Said to Bloub only while looking back is on: the tool was there but he overlooked it (Ben's real run, 25 Nov).
+    static let lookBackGuidance = "\n\nWhen the user refers to something from earlier chats or sessions (\"as last time\", \"like we did before\", "
+        + "\"the haiku you wrote\"), call search_history with a few words that were probably used then, before telling them you can't find it."
+
     /// What Bloub reads when he looks back through your history (H5a), and the pieces it came from (for the line you see).
     typealias LookBack = @Sendable (_ query: String) async -> (briefing: String, hits: [HistoryHit])
 

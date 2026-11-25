@@ -81,7 +81,7 @@ struct HistoryHitList: View {
                 HStack(alignment: .top, spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(hit.title).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
-                        Text(hit.snippet).font(.system(size: 13)).lineLimit(2)
+                        Text(hit.snippet).font(.system(size: 13)).lineLimit(3)
                         HistoryHitMeta(hit: hit)
                     }
                     Spacer(minLength: 8)

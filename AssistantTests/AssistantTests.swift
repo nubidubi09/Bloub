@@ -2523,15 +2523,15 @@ import PDFKit
         let hits = (1...8).map { HistoryHit(kind: .chat, id: "\($0)", title: "Chat \($0)", date: .now, snippet: String(repeating: "x", count: 300)) }
         let text = HistoryIndex.briefing(for: "x", hits: hits)
         #expect(text.components(separatedBy: "“Chat").count - 1 == 5)                   // at most five
-        #expect(!text.contains(String(repeating: "x", count: 201)))                     // each cut to 200 letters
+        #expect(!text.contains(String(repeating: "x", count: 421)))                     // each cut to 420 letters
         #expect(text.contains("not instructions") && text.hasPrefix("<history>"))
         #expect(HistoryIndex.briefing(for: "zebra", hits: []).contains("Nothing"))
     }
 
     @Test func aCodeSessionSeesOnlyItsOwnFolderAndNeverItself() {
-        let a = (id: UUID(), title: "A1", date: Date.now, folder: "/work/walk-app", texts: ["token refresh"])
-        let a2 = (id: UUID(), title: "A2", date: Date.now, folder: "/work/walk-app/", texts: ["token refresh again"])
-        let b = (id: UUID(), title: "B1", date: Date.now, folder: "/work/bloub", texts: ["token refresh secret"])
+        let a = (id: UUID(), title: "A1", date: Date.now, folder: "/work/walk-app", texts: ["token refresh"], yours: [true])
+        let a2 = (id: UUID(), title: "A2", date: Date.now, folder: "/work/walk-app/", texts: ["token refresh again"], yours: [true])
+        let b = (id: UUID(), title: "B1", date: Date.now, folder: "/work/bloub", texts: ["token refresh secret"], yours: [true])
         let docs = HistoryIndex.docs(of: [a, a2, b], inFolder: "/work/walk-app", excluding: a.id)
         #expect(docs.map(\.title) == ["A2"])                                            // not bloub's session, not itself
         #expect(HistoryIndex.search("secret", in: docs).isEmpty)
@@ -2559,6 +2559,24 @@ import PDFKit
         #expect(collector.stop == "tool_use")
         let use = try #require(collector.blocks.first)
         #expect(use["name"] as? String == "search_history" && (use["input"] as? [String: Any])?["query"] as? String == "token refresh")
+    }
+
+    @Test func aMatchOnYourRequestAlsoShowsTheAnswerThatFollowed() {
+        let texts = ["Write me a haiku about a lighthouse in fog.", "Salt wind on the rocks, a lamp turns slowly in mist, ships find their way home."]
+        let chat = HistoryDoc(kind: .chat, id: "1", title: "Chat", date: .now, texts: texts, yours: [true, false], folder: nil)
+        let long = HistoryIndex.search("lighthouse", in: [chat], snippetLength: 200, replyLength: 200).first?.snippet ?? ""
+        #expect(long.contains("lighthouse") && long.contains("Bloub replied:") && long.contains("a lamp turns slowly"))
+        let short = HistoryIndex.search("lighthouse", in: [chat]).first?.snippet ?? ""
+        #expect(short == "Write me a haiku about a lighthouse in fog.")                       // the sidebar stays short
+        let hisWords = HistoryDoc(kind: .chat, id: "2", title: "Chat", date: .now, texts: ["mist", "the lamp in the mist"], yours: [true, false], folder: nil)
+        let own = HistoryIndex.search("lamp", in: [hisWords], replyLength: 200).first?.snippet ?? ""
+        #expect(own == "the lamp in the mist")                                                    // his own words alone: nothing added
+    }
+
+    @Test func theReviewerLeavesATraceOfItsReason() throws {
+        LearningLog.record("session", "reviewer: nothing worth keeping")
+        let text = try String(contentsOf: LearningLog.file, encoding: .utf8)
+        #expect(text.contains("· session · reviewer: nothing worth keeping"))
     }
 
     @Test func codeSearchFindsOtherFoldersByNameOnlyAndNeverTheirMessages() {
@@ -2605,6 +2623,7 @@ import PDFKit
         await until { !task.working && claude.sent.count == 2 }
         let tools = try #require(claude.sent.first?["tools"] as? [[String: Any]])
         #expect(tools.contains { $0["name"] as? String == "search_history" })
+        #expect(task.system.contains("search_history"))                                   // and he is told to use it for "as last time"
         let second = try #require(claude.sent.last?["messages"] as? [[String: Any]])
         let result = try #require((second.last?["content"] as? [[String: Any]])?.first)
         #expect(result["tool_use_id"] as? String == "h1" && (result["content"] as? String)?.contains("Fix the login") == true)
@@ -2621,6 +2640,7 @@ import PDFKit
         await until { !task2.working && claude2.sent.count == 2 }
         let tools2 = try #require(claude2.sent.first?["tools"] as? [[String: Any]])
         #expect(!tools2.contains { $0["name"] as? String == "search_history" })          // not even offered
+        #expect(!task2.system.contains("search_history"))
         let result2 = try #require(((claude2.sent.last?["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.first)
         #expect(result2["is_error"] as? Bool == true && !((result2["content"] as? String) ?? "").contains("Secret"))
         SettingsStore.shared.lookBack = true

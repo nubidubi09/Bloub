@@ -196,7 +196,7 @@ private nonisolated struct Saved: Codable {
         return { [weak self] query in
             await MainActor.run {
                 let docs = self?.historyDocs(excluding: id) ?? []
-                let hits = HistoryIndex.search(query, in: docs, limit: 5, snippetLength: 200)
+                let hits = HistoryIndex.search(query, in: docs, limit: 5, snippetLength: 200, replyLength: 200)
                 return (HistoryIndex.briefing(for: query, hits: hits), hits)
             }
         }
@@ -326,7 +326,7 @@ private nonisolated struct Saved: Codable {
             turns[last] = Claude.Turn(role: "user", content: skill.rest.isEmpty ? "Please use this skill." : skill.rest,
                                       images: turns[last].images, files: turns[last].files)
         }
-        let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch) + Self.toolsGuidance + (skill?.skills.map(\.instructions).joined() ?? "")
+        let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch) + Self.toolsGuidance + (SettingsStore.shared.lookBack ? Claude.lookBackGuidance : "") + (skill?.skills.map(\.instructions).joined() ?? "")
         func start(_ memory: String, _ chosen: [Skill]) { // then he learns from the answer, quietly, after it arrived
             if stopping.remove(id) != nil { thinking.remove(id); return } // stopped while his memory was being read
             var asked = turns // notes go in front of your newest question, not into the instructions (caching)

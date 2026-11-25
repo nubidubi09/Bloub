@@ -77,35 +77,45 @@ nonisolated struct LearningEvidence: Equatable, Sendable {
     /// `updatable`: the skills on this Mac and in this project, the only ones that may be changed.
     static func propose(evidence: LearningEvidence, updatable: [Skill], stores: [SkillStore], source: MemorySource,
                         projectRoot: URL?, proposals: ProposalStore, helper: Helper?) async -> SkillProposal? {
-        guard evidence.worthReviewing, let helper else { return nil }
+        let place = source.kind.rawValue
+        guard evidence.worthReviewing else {
+            LearningLog.record(place, "not reviewed: verified \(evidence.verified ? "yes" : "no"), \(evidence.lines.count) steps (need \(LearningEvidence.minSteps)), correction \(evidence.correction != nil ? "yes" : "no")")
+            return nil
+        }
+        guard let helper else { LearningLog.record(place, "not reviewed: no helper (no key?)"); return nil }
         // The reviewer sees every skill in one line, and the full text of the two nearest to this work.
         let list = updatable.map { "- \($0.name) (version \($0.version)): \($0.description)" }.joined(separator: "\n")
         let nearest = updatable.map { ($0, SkillSimilarity.score(evidence.text, $0.name + " " + $0.description + " " + $0.body.prefix(400))) }
             .filter { $0.1 > 0.05 }.sorted { $0.1 > $1.1 }.prefix(2)
             .map { "### \($0.0.name)\n\($0.0.body.prefix(3000))" }.joined(separator: "\n\n")
         let content = "Existing skills:\n\(list.isEmpty ? "(none)" : list)\n\n\(nearest.isEmpty ? "" : "The nearest ones in full:\n\(nearest)\n\n")The work:\n\(evidence.text)"
-        guard let r = await helper.ask(prompt, content, schema: schema), (r["decision"] as? String) != "none",
-              let kind = (r["decision"] as? String).flatMap(SkillProposal.Kind.init(rawValue:)),
-              let steps = r["steps"] as? [String] else { return nil }
+        guard let r = await helper.ask(prompt, content, schema: schema) else { LearningLog.record(place, "reviewer gave no usable answer"); return nil }
+        guard (r["decision"] as? String) != "none" else { LearningLog.record(place, "reviewer: nothing worth keeping"); return nil }
+        guard let kind = (r["decision"] as? String).flatMap(SkillProposal.Kind.init(rawValue:)), let steps = r["steps"] as? [String] else {
+            LearningLog.record(place, "dropped: the reviewer's answer had no usable shape"); return nil
+        }
         func field(_ key: String) -> String { (r[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
 
         let target = kind == .update ? updatable.first { $0.name == Skill.slug(field("update_of")) } : nil
-        if kind == .update, target == nil { return nil } // it named a skill that cannot be changed
+        if kind == .update, target == nil { LearningLog.record(place, "dropped: it named a skill that can't be changed"); return nil }
         let name = target?.name ?? Skill.slug(field("name"))
         guard let document = SkillShape.document(name: name, description: field("description"), version: (target?.version ?? 0) + 1,
                                                  purpose: field("purpose"), when: field("when"), before: field("before"),
-                                                 steps: steps, check: field("check")) else { return nil }
+                                                 steps: steps, check: field("check")) else { LearningLog.record(place, "dropped: a part of the skill was empty"); return nil }
         if kind == .create { // not a second copy of what you already have
-            if updatable.contains(where: { $0.name == name }) { return nil }
+            if updatable.contains(where: { $0.name == name }) { LearningLog.record(place, "dropped: that name is taken"); return nil }
             let mine = name + " " + field("description") + " " + field("purpose")
-            if updatable.contains(where: { SkillSimilarity.score(mine, $0.name + " " + $0.description) >= SkillSimilarity.same }) { return nil }
+            if updatable.contains(where: { SkillSimilarity.score(mine, $0.name + " " + $0.description) >= SkillSimilarity.same }) {
+                LearningLog.record(place, "dropped: a similar skill already exists"); return nil
+            }
         }
-        if proposals.wasRejected(document) { return nil }
+        if proposals.wasRejected(document) { LearningLog.record(place, "dropped: you turned this down before"); return nil }
 
         let home = target.flatMap { t in stores.first { $0.skills.contains { $0.name == t.name } } } // the store the skill lives in
         let github = target.map { home?.source(of: $0.name) != nil } ?? false
         let check = SkillCheck.run(document: document, name: name, updating: target, githubSourced: github)
-        guard check.problems.isEmpty else { return nil }
+        guard check.problems.isEmpty else { LearningLog.record(place, "dropped: " + check.problems.joined(separator: "; ")); return nil }
+        LearningLog.record(place, "suggested: \(kind == .create ? "new" : "update of") \(name)")
 
         // What the card shows as evidence: lines of the record the reviewer quoted; else what the app itself saw.
         let quoted = (r["evidence"] as? [String] ?? []).filter { q in !q.isEmpty && evidence.text.localizedCaseInsensitiveContains(q) }
@@ -155,5 +165,22 @@ extension LearningEvidence {
             evidence.previousAnswer = said
         }
         return evidence
+    }
+}
+
+/// A short trace of what the reviewer decided after each piece of work (Ben's real run, 25 Nov: a suggestion that did not
+/// come could not be explained). Only the place and the reason, never your words; the last 200 lines are kept in
+/// `Application Support/Assistant/learning.log`.
+nonisolated enum LearningLog {
+    static let file = isTestRun ? URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-learning-\(UUID().uuidString).log")
+                                : URL.applicationSupportDirectory.appending(path: "Assistant/learning.log")
+
+    static func record(_ place: String, _ what: String, at date: Date = .now) {
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyy-MM-dd HH:mm"
+        var lines = ((try? String(contentsOf: file, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        lines.append("\(stamp.string(from: date)) · \(place) · \(what)")
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? (lines.suffix(200).joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
     }
 }

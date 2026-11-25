@@ -89,6 +89,9 @@ import os
             (id: other.id, title: other.title, date: other.entries.last?.date ?? .distantPast, folder: other.workspace.root.path,
              texts: other.entries.compactMap { entry -> String? in
                 switch entry.kind { case .you(let said), .bloub(let said): said; default: nil }
+            },
+             yours: other.entries.compactMap { entry -> Bool? in
+                switch entry.kind { case .you: true; case .bloub: false; default: nil }
             })
         }
         return HistoryIndex.docs(of: sessions, inFolder: folder, excluding: id) + (chatDocs?() ?? [])

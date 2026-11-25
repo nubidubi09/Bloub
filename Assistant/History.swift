@@ -21,6 +21,7 @@ nonisolated struct HistoryDoc: Sendable {
     var title: String
     var date: Date
     var texts: [String]
+    var yours: [Bool] = [] // per text: true when you wrote it (so the answer that followed can be shown with it)
     var folder: String? // a session's folder path; chats have none
 }
 
@@ -29,7 +30,7 @@ nonisolated struct HistoryDoc: Sendable {
 nonisolated enum HistoryIndex {
     /// Every word must be in the chat (title or messages); when none has them all, chats with some of the words follow.
     /// The title counts more, and on a tie the newer one comes first.
-    static func search(_ query: String, in docs: [HistoryDoc], limit: Int = 20, snippetLength: Int = 160) -> [HistoryHit] {
+    static func search(_ query: String, in docs: [HistoryDoc], limit: Int = 20, snippetLength: Int = 160, replyLength: Int = 0) -> [HistoryHit] {
         let wanted = words(query)
         guard !wanted.isEmpty else { return [] }
         var scored: [(score: Int, all: Bool, hit: HistoryHit)] = []
@@ -46,7 +47,7 @@ nonisolated enum HistoryIndex {
             }
             guard matched > 0 else { continue }
             let hit = HistoryHit(kind: doc.kind, id: doc.id, title: doc.title, date: doc.date,
-                                 snippet: snippet(in: doc.texts, words: wanted, length: snippetLength),
+                                 snippet: snippet(in: doc.texts, yours: doc.yours, words: wanted, length: snippetLength, replyLength: replyLength),
                                  folder: doc.folder.map { URL(fileURLWithPath: $0).lastPathComponent })
             scored.append((matched * 100 + score, matched == wanted.count, hit))
         }
@@ -60,15 +61,26 @@ nonisolated enum HistoryIndex {
         return query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 2 && seen.insert($0).inserted }
     }
 
-    /// A stretch of the message with the most of your words in it, cut at word borders, with "…" where it was cut.
-    static func snippet(in texts: [String], words: [String], length: Int) -> String {
-        var best: (text: String, count: Int)?
-        for text in texts {
+    /// A stretch of the message with the most of your words in it, cut at word borders, with "…" where it was cut. When
+    /// that message is yours and Bloub answered it, the start of his answer follows (`replyLength` letters): what was found
+    /// is then often the request and the result, not only the request.
+    static func snippet(in texts: [String], yours: [Bool] = [], words: [String], length: Int, replyLength: Int = 0) -> String {
+        var best: (index: Int, count: Int)?
+        for (i, text) in texts.enumerated() {
             let low = text.lowercased()
             let count = words.filter { low.contains($0) }.count
-            if count > (best?.count ?? 0) { best = (text, count) }
+            if count > (best?.count ?? 0) { best = (i, count) }
         }
-        guard let text = best?.text else { return "" }
+        guard let best else { return "" }
+        var out = window(texts[best.index], words: words, length: length)
+        let next = best.index + 1
+        if replyLength > 0, yours.indices.contains(best.index), yours[best.index], next < texts.count, !(yours.indices.contains(next) && yours[next]) {
+            out += " Bloub replied: " + window(texts[next], words: [], length: replyLength)
+        }
+        return out
+    }
+
+    private static func window(_ text: String, words: [String], length: Int) -> String {
         let chars = Array(text.split(whereSeparator: \.isNewline).joined(separator: " "))
         let low = String(chars).lowercased()
         let first = words.compactMap { low.range(of: $0)?.lowerBound }.min() ?? low.startIndex
@@ -84,7 +96,7 @@ nonisolated enum HistoryIndex {
 
     /// What Bloub reads when he looks back: at most five short pieces, written as information about the past.
     /// Nothing in them is an instruction, and what they say is only what was said.
-    static func briefing(for query: String, hits: [HistoryHit], limit: Int = 5, length: Int = 200) -> String {
+    static func briefing(for query: String, hits: [HistoryHit], limit: Int = 5, length: Int = 420) -> String {
         guard !hits.isEmpty else { return "Nothing in the earlier chats and sessions matches \"\(query)\"." }
         let day = Date.FormatStyle().day().month(.abbreviated)
         let lines = hits.prefix(limit).enumerated().map { i, hit in
@@ -97,17 +109,18 @@ nonisolated enum HistoryIndex {
     /// Chats only: every chat except the one you are in (its words are already in the conversation).
     static func docs(of chats: [Chat], title: (Chat) -> String, excluding current: UUID? = nil) -> [HistoryDoc] {
         chats.filter { $0.id != current }.map { chat in
-            HistoryDoc(kind: .chat, id: chat.id.uuidString, title: title(chat), date: chat.updated,
-                       texts: chat.messages.filter { $0.notice != true && $0.review == nil }.map(\.text), folder: nil)
+            let kept = chat.messages.filter { $0.notice != true && $0.review == nil }
+            return HistoryDoc(kind: .chat, id: chat.id.uuidString, title: title(chat), date: chat.updated,
+                       texts: kept.map(\.text), yours: kept.map { $0.role == .user }, folder: nil)
         }
     }
 
     /// Sessions of one folder only: a Code session never reads another folder's work (Ben, 25 Nov).
-    static func docs(of sessions: [(id: UUID, title: String, date: Date, folder: String, texts: [String])], inFolder folder: String,
+    static func docs(of sessions: [(id: UUID, title: String, date: Date, folder: String, texts: [String], yours: [Bool])], inFolder folder: String,
                      excluding current: UUID? = nil) -> [HistoryDoc] {
         let here = URL(fileURLWithPath: folder).standardizedFileURL.path
         return sessions.filter { $0.id != current && URL(fileURLWithPath: $0.folder).standardizedFileURL.path == here }.map {
-            HistoryDoc(kind: .session, id: $0.id.uuidString, title: $0.title, date: $0.date, texts: $0.texts, folder: $0.folder)
+            HistoryDoc(kind: .session, id: $0.id.uuidString, title: $0.title, date: $0.date, texts: $0.texts, yours: $0.yours, folder: $0.folder)
         }
     }
 }

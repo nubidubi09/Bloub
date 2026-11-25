@@ -302,11 +302,12 @@ struct SkillsPage: View {
 
     private func meta(_ skill: Skill, in store: SkillStore) -> some View {
         let version = " · version \(skill.version)"
+        let changed = store.revisions(of: skill.name).contains { $0.actor == .learned } ? " · changed by Bloub" : "" // you made it (or GitHub did), he changed it with your yes
         let line: Text
         if store.wasLearned(skill.name) { line = Text("Learned").foregroundStyle(bloubTint) + Text(version) }
         else if let source = store.source(of: skill.name) {
-            line = Text("From \(source.link) · \(source.commit) · installed \(source.date.formatted(.dateTime.day().month(.abbreviated)))\(version)")
-        } else { line = Text("Made on this Mac\(version)") }
+            line = Text("From \(source.link) · \(source.commit) · installed \(source.date.formatted(.dateTime.day().month(.abbreviated)))\(changed)\(version)")
+        } else { line = Text("Made on this Mac\(changed)\(version)") }
         return line.font(.system(size: 12.5)).foregroundStyle(.secondary)
     }
 

@@ -347,6 +347,13 @@ struct SkillTextPopup: View {
         store.update("run-tests", document: doc("run-tests", "Run the test suite and read failures first",
                                                 ["Run the tests with the quiet flag", "Read the failing test's file first", "Read the failures"]),
                      reason: "Added: read the failing test's file first", source: MemorySource(kind: .session, id: "3", title: "Fix login"))
+        // a skill you wrote yourself, then changed by Bloub with your yes
+        let mine = store.folder.appending(path: "check-links")
+        try? FileManager.default.createDirectory(at: mine, withIntermediateDirectories: true)
+        try? doc("check-links", "Check every link before uploading", ["Run the link check"]).write(to: mine.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        store.reload()
+        store.update("check-links", document: doc("check-links", "Check every link before uploading", ["Run the link check", "Stop if a link is broken"]),
+                     reason: "Added: stop if a link is broken", source: MemorySource(kind: .chat, id: "5", title: "Website"))
         let proposals = ProposalStore.shared
         let release = doc("release-app", "Ship a build once the tests pass", ["Run the tests", "Archive in Xcode", "Check the archive opens in Organizer"])
         proposals.add(SkillProposal(kind: .create, name: "release-app", description: "Ship a build once the tests pass", document: release, previous: nil,
