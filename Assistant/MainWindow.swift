@@ -557,8 +557,39 @@ final class MainWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    /// For sub-session pictures (`-layoutBrowser -subSessionDemo propose|inside|report|box`). Test mode: no real Claude.
+    func demoSubSession(_ shown: String) {
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-sub-demo-\(UUID().uuidString)/login-app")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let first = ScriptedClaude([
+            [["type": "text", "text": "The fix is in. The tests are a separate piece of work, so I'd give them their own session."],
+             ["type": "tool_use", "id": "p", "name": "propose_sub_session", "input": ["name": "Add login tests",
+                "brief": "The login fix is in session.swift: an expired token now signs you out. Write tests for that and run them. Change nothing else."]]],
+            [["type": "text", "text": "The tests are running in their own session."]],
+        ])
+        let second = ScriptedClaude(shown == "report" ? [[["type": "text", "text": "Added two tests for the expired token; both pass."]]]
+            : [[["type": "text", "text": "I'll write the test next to the other auth tests."],
+                ["type": "tool_use", "id": "w", "name": "write_file", "input": ["path": "SessionTests.swift", "content": "// two tests\n"]]]])
+        let task = CodeTask(workspace: Workspace(root: folder), mode: .ask, model: .sonnet, key: "test", caller: { body, key, thinking in
+            try await (String(decoding: body, as: UTF8.self).contains("Fix the login") ? first : second).call(body, key, thinking)
+        })
+        code.openCode = true
+        code.adopt(task)
+        task.send("Fix the login, and make sure it stays fixed")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [self] in
+            guard let card = task.entries.first(where: { if case .proposal = $0.kind { true } else { false } }) else { return }
+            if shown == "box" { overlays.ask(.subSession(task.id)); return }
+            guard shown != "propose" else { return }
+            code.startProposed(card.id, in: task)
+            if shown == "inside" { code.current = code.all.first { $0.origin == task.id } }
+        }
+    }
+
     func demoBrowser() {
         if CommandLine.arguments.contains("-pageActions") { demoPageActions(); return }
+        if let i = CommandLine.arguments.firstIndex(of: "-subSessionDemo"), i + 1 < CommandLine.arguments.count {
+            demoSubSession(CommandLine.arguments[i + 1]); return
+        }
         if CommandLine.arguments.contains("-subagentDemo") { demoSubagent(); return }
         let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-browser-demo-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -10,6 +10,7 @@ import SwiftUI
         case newSessionSection(moving: UUID?), renameSessionSection(UUID)
         case addSkill // a GitHub link to a skill
         case deleteAllChats
+        case subSession(UUID) // "New sub-session…" under this Code session
     }
 
     var hovered: Target?           // set by the sidebar rows as the pointer moves over them
@@ -115,7 +116,7 @@ struct OverlayLayer: View {
                 }
                 if let ask = overlays.dialog {
                     GlassDialog(store: store, code: code, overlays: overlays, ask: ask)
-                        .frame(width: 340)
+                        .frame(width: { if case .subSession = ask { 440 } else { 340 } }())
                         .background(WindowProbe(name: "overlay"))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.asymmetric(insertion: .modifier(active: Settle(progress: 0, anchor: .center), identity: Settle(progress: 1, anchor: .center)),
@@ -175,6 +176,7 @@ struct GlassMenu: View {
         let parents: [any Listed]
         let busy: Bool // a working session can't be forked or deleted
         let pin, unread, rename, fork, archive, delete, newSection: () -> Void
+        var sub: (() -> Void)? = nil // a Code session that isn't a sub-session itself
         let move, nest: (UUID?) -> Void
     }
 
@@ -195,6 +197,7 @@ struct GlassMenu: View {
                                rename: { overlays.ask(.renameSession(id), text: task.title) }, fork: { code.fork(task) },
                                archive: { code.archive(task, !task.archived) }, delete: { overlays.ask(.deleteSession(id)) },
                                newSection: { overlays.ask(.newSessionSection(moving: id)) },
+                               sub: task.origin == nil ? { overlays.ask(.subSession(id)) } : nil,
                                move: { code.move(task, to: $0) }, nest: { code.nest(task, under: $0) })
         default:
             return nil
@@ -209,6 +212,7 @@ struct GlassMenu: View {
         case "u" where !a.item.archived: act(a.unread)
         case "r": a.rename()
         case "f" where !a.item.archived && !a.busy: act(a.fork)
+        case "s" where !a.item.archived && a.sub != nil: a.sub?()
         case "a": act(a.archive)
         case "d" where !a.busy: a.delete()
         default: return false
@@ -224,6 +228,7 @@ struct GlassMenu: View {
         entry("Rename…", "r")
         if !a.item.archived {
             entry("Fork", "f").disabled(a.busy)
+            if a.sub != nil { entry("New sub-session…", "s") }
             Divider().padding(.vertical, 3)
             opener("Move to section", open: moving) { moving.toggle(); nesting = false }
             if moving {
@@ -325,6 +330,10 @@ struct GlassDialog: View {
                 Text(isSessionDelete ? "This removes the session and its undo history. The files in your folder stay as they are."
                                      : "This can't be undone.")
                     .font(.system(size: 15)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if case .subSession(let id) = ask {
+                SubSessionForm(draft: Binding(get: { code.subDraft(id) }, set: { code.subDrafts[id] = $0 }),
+                               firstFolder: code.all.first { $0.id == id }?.workspace.root.path ?? "")
+                Text("You write it: nothing is sent until Start.").font(.system(size: 13)).foregroundStyle(.secondary)
             } else if case .addSkill = ask {
                 GlassField(title: "github.com/owner/repo/…", text: $overlays.text)
                     .focused($typing)
@@ -342,8 +351,9 @@ struct GlassDialog: View {
                     .keyboardShortcut(.cancelAction)
                     .buttonStyle(SolidButtonStyle())
                 Button(confirmTitle, action: confirm)
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(isForm ? nil : .defaultAction) // Return in a long brief must not start it
                     .buttonStyle(SolidButtonStyle(prominent: true, destructive: isDelete))
+                    .disabled(emptyBrief)
             }
         }
         .padding(20)
@@ -360,11 +370,17 @@ struct GlassDialog: View {
     }
 
     private var isSessionDelete: Bool { if case .deleteSession = ask { true } else { false } }
+    private var isForm: Bool { if case .subSession = ask { true } else { false } }
+    private var emptyBrief: Bool {
+        guard case .subSession(let id) = ask else { return false }
+        return code.subDraft(id).brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     private var title: String {
         switch ask {
         case .renameChat: "Rename chat"
         case .renameSection: "Rename section"
+        case .subSession(let id): "New sub-session of \u{201C}\(code.all.first { $0.id == id }?.title ?? "")\u{201D}"
         case .renameSession: "Rename session"
         case .addSkill: "Add a skill"
         case .deleteAllChats: "Delete all your chats?"
@@ -384,6 +400,7 @@ struct GlassDialog: View {
         case .deleteMemory(nil, _): "Forget everything"
         case .newSection, .newSessionSection: "Create"
         case .addSkill: "Read it"
+        case .subSession: "Start"
         default: "Save"
         }
     }
@@ -409,6 +426,7 @@ struct GlassDialog: View {
             case .deleteChat(let id): store.delete(id)
             case .renameSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.rename(task, to: name) }
             case .deleteSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.delete(task) }
+            case .subSession(let id): code.startDrafted(id)
             case .deleteMemory(let slug?, let project): Overlays.memory(of: project).delete(slug)
             case .deleteMemory(nil, let project): Overlays.memory(of: project).forgetAll()
             }

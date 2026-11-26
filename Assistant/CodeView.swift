@@ -10,6 +10,7 @@ import os
     }
     private(set) var sections: [ChatSection] = [] // your own groups of sessions (25 Nov), kept beside the sessions file
     var folder: URL?                      // the folder the next new session works in
+    var subDrafts: [UUID: CodeTask.SubProposal] = [:] // what you typed for a new sub-session: kept if the box closes
     var terminalOpen = false
     private(set) var browserOpen = false
     var tool = Tool.browser               // which one the column shows when both are open
@@ -66,6 +67,7 @@ import os
         guard !task.working else { return nil }
         var copy = task.saved
         copy.id = UUID()
+        copy.origin = nil // a copy is its own session: it reports to nobody
         copy.copies = task.workspace.copies.deletingLastPathComponent().appending(path: copy.id.uuidString)
         copy.entries = copy.entries.map { entry in
             guard case .action(var action) = entry.kind else { return entry }
@@ -142,14 +144,61 @@ import os
         folder = folder ?? recentFolders.first
     }
 
+    func chooseFolder() { if let url = Self.pickFolder() { folder = url } }
+
     /// The Mac's own folder picker.
-    func chooseFolder() {
+    static func pickFolder() -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.prompt = "Work here"
         panel.message = "Pick the folder Bloub may work in. He can't touch anything outside it."
-        if panel.runModal() == .OK, let url = panel.url { folder = url }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    // MARK: Sub-sessions (Ben, 26 Nov)
+
+    /// Start, on the card or in the box: a session of its own under `first`, with its model and approval mode, that knows
+    /// only the brief. One level: a sub-session gets none of its own.
+    @discardableResult func startSubSession(of first: CodeTask, _ wanted: CodeTask.SubProposal) -> CodeTask? {
+        let brief = wanted.brief.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = wanted.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard first.origin == nil, !first.archived, !brief.isEmpty else { return nil }
+        let task = first.subSession(folder: URL(fileURLWithPath: wanted.folder))
+        task.origin = first.id
+        task.customTitle = name.isEmpty ? nil : name
+        task.parent = first.parent ?? first.id
+        all.first { $0.id == task.parent }?.folded = false
+        watch(task)
+        all.insert(task, at: 0)
+        save()
+        task.send(brief)
+        return task
+    }
+
+    /// Start on Bloub's proposal: you stay where you are.
+    func startProposed(_ id: UUID, in first: CodeTask) {
+        guard case .proposal(let wanted)? = first.entries.first(where: { $0.id == id })?.kind, wanted.state == .waiting,
+              let task = startSubSession(of: first, wanted) else { return }
+        first.proposalStarted(id, session: task.id)
+    }
+
+    /// What the "New sub-session" box shows: what you typed before, or an empty one in the same folder.
+    func subDraft(_ first: UUID) -> CodeTask.SubProposal {
+        subDrafts[first] ?? CodeTask.SubProposal(name: "", brief: "", folder: all.first { $0.id == first }?.workspace.root.path ?? "")
+    }
+
+    /// Start in your own box: it opens.
+    func startDrafted(_ first: UUID) {
+        guard let task = all.first(where: { $0.id == first }), let started = startSubSession(of: task, subDraft(first)) else { return }
+        subDrafts[first] = nil
+        current = started
+    }
+
+    private func report(_ task: CodeTask) {
+        guard let first = all.first(where: { $0.id == task.origin }) else { return }
+        let said = task.turnReport
+        first.receive(CodeTask.SubReport(session: task.id, name: task.title, text: said.text, ok: said.ok))
     }
 
     /// Starts a session in the chosen folder with your first message.
@@ -201,9 +250,10 @@ import os
             return self.historyDocs(folder: task.workspace.root.path, excluding: task.id)
         }
         task.didChange = { [weak self] in self?.save() }
-        task.didFinish = { [weak self, weak task] in // done while you were elsewhere: a dot, like a chat
-            guard let self, let task, self.current !== task else { return }
-            task.unread = true
+        task.didFinish = { [weak self, weak task] in
+            guard let self, let task else { return }
+            self.report(task) // a sub-session tells the one that started it
+            if self.current !== task { task.unread = true } // done while you were elsewhere: a dot, like a chat
         }
         task.showBrowser = { [weak self, weak task] in // Bloub opened or looks at a page: you see it at once
             guard let self, self.current === task else { return }
@@ -347,10 +397,12 @@ struct SessionSidebar: View {
             ListRow(item: task, selected: sessions.current === task, child: child, hasChildren: !child && !sessions.children(of: task.id).isEmpty,
                     overlays: overlays, target: .session(task.id),
                     open: { overlays.customize = false; sessions.current = task }, // picking a session leaves the Customize page
-                    toggleFold: { sessions.setFolded(task, !task.folded) })
+                    toggleFold: { sessions.setFolded(task, !task.folded) },
+                    status: task.origin == nil ? nil : task.waitsForYou ? .waiting : task.working ? .working : nil)
                 .accessibilityActions {
                     Button(task.archived ? "Restore" : "Archive") { sessions.archive(task, !task.archived) }
                     Button("Rename") { overlays.ask(.renameSession(task.id), text: task.title) }
+                    if task.origin == nil && !task.archived { Button("New sub-session") { overlays.ask(.subSession(task.id)) } }
                     Button("Delete") { overlays.ask(.deleteSession(task.id)) }
                 }
         }
@@ -388,7 +440,8 @@ struct CodeView: View {
                 // A solid header over everything, with a line under it, like Claude's (Ben, 24 Nov); the columns below.
                 VStack(spacing: 0) {
                     SessionHeader(title: task.title, sessions: sessions, height: place.rowHeight,
-                                  top: place.fullScreen ? MainView.fullScreenTop : 0, room: headerRoom)
+                                  top: place.fullScreen ? MainView.fullScreenTop : 0, room: headerRoom,
+                                  above: sessions.all.first { $0.id == task.origin }.map { first in (first.title, { sessions.current = first }) })
                         .zIndex(1) // above the messages: they scroll under it and must not show through (Ben, 24 Nov)
                     HStack(spacing: 0) {
                         SessionView(task: task, sessions: sessions)
@@ -632,13 +685,19 @@ private struct SessionView: View {
     @ViewBuilder private func row(_ entry: CodeTask.Entry) -> some View {
         switch entry.kind {
         case .you(let said):
-            HStack {
-                Spacer(minLength: 80)
-                SentText(text: said, here: task.skills)
-                    .font(.system(size: 17))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            VStack(alignment: .trailing, spacing: 4) {
+                if task.origin != nil, entry.id == task.entries.first?.id { // a sub-session starts with its brief
+                    Text("Brief from \(sessions.all.first { $0.id == task.origin }?.title ?? "a deleted session")")
+                        .font(.system(size: 12.5)).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Spacer(minLength: 80)
+                    SentText(text: said, here: task.skills)
+                        .font(.system(size: 17))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                }
             }
         case .bloub(let said): // a new answer types itself out, like in Chat
             CodeAnswer(said: said, typing: (seen.map { !$0.contains(entry.id) } ?? false) && !typedOut.contains(entry.id), final: finals.contains(entry.id), date: entry.date,
@@ -664,6 +723,15 @@ private struct SessionView: View {
             SkillReviewView(review: review) { task.resolveReview(entry.id, $0) }
         case .suggestion(let id):
             SkillSuggestionView(id: id)
+        case .proposal(let proposal):
+            SubProposalCard(proposal: proposal, firstFolder: task.workspace.root.path,
+                            edit: { new in task.edit(proposal: entry.id) { $0 = new } },
+                            start: { sessions.startProposed(entry.id, in: task) },
+                            decline: { task.answer(entry.id, yes: false) },
+                            open: sessions.all.first { $0.id == proposal.session }.map { other in { sessions.current = other } })
+        case .report(let report):
+            SubReportCard(report: report,
+                          open: sessions.all.first { $0.id == report.session }.map { other in { sessions.current = other } })
         case .subagent(let run):
             SubagentLine(run: run) { task.stopSubagent() }
         case .limit(let said):
@@ -1175,11 +1243,24 @@ private struct SessionHeader: View {
     let height: CGFloat
     let top: CGFloat
     let room: (leading: CGFloat, trailing: CGFloat)
+    var above: (title: String, open: () -> Void)? = nil // a sub-session: the way back to the one that started it
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let open = sessions.environmentOpen
         HStack(spacing: 8) {
+            if let above {
+                Button(action: above.open) {
+                    HStack(spacing: 4) {
+                        InkIcon("chevron-left", size: 12)
+                        Text(above.title).lineLimit(1)
+                    }
+                    .font(.system(size: 14.5)).foregroundStyle(.secondary).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Back to \(above.title)")
+                Text("/").foregroundStyle(.tertiary)
+            }
             Text(title)
                 .font(.system(size: 14.5, weight: .medium))
                 .lineLimit(1)

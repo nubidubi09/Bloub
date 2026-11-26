@@ -44,6 +44,8 @@ struct ListRow: View {
     let target: Overlays.Target
     let open: () -> Void
     let toggleFold: () -> Void
+    var status: Status? = nil // a sub-session: working, or waiting for you
+    enum Status { case working, waiting }
 
     var body: some View {
         let dots = overlays.hovered == target || overlays.menu?.target == target
@@ -63,7 +65,9 @@ struct ListRow: View {
                         .fontWeight(selected ? .medium : .regular)
                         .foregroundStyle(Color(nsColor: child && !selected ? .secondaryLabelColor : .labelColor)) // .primary came out black on black in dark mode
                     Spacer(minLength: 4)
-                    if item.unread && !dots { UnreadDot() }
+                    if status == .waiting { Text("Waits for you").font(.system(size: 11.5)).foregroundStyle(Color(nsColor: .systemOrange)).fixedSize() }
+                    else if status == .working { UnreadDot().accessibilityLabel("Working") }
+                    else if item.unread && !dots { UnreadDot() }
                 }
                 .contentShape(Rectangle())
             }

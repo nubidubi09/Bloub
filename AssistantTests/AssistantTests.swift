@@ -3298,3 +3298,76 @@ import PDFKit
         #expect(opened == 1)
     }
 }
+
+/// Ben, 26 Nov: sub-sessions. Nothing starts without Start, it knows only the brief, and its report reaches the first
+/// session's Bloub with your next message, as information.
+@MainActor struct SubSessionTests {
+    private func budget() -> Budget { Budget(file: tempFolder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "sub-\(UUID().uuidString)")!) }
+    private func list(_ file: URL) -> CodeSessions { CodeSessions(file: file) }
+    private func session(_ claude: ScriptedClaude, in list: CodeSessions) -> CodeTask {
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.budget = budget()
+        list.adopt(task)
+        return task
+    }
+    private func words(_ body: [String: Any]) -> String { String(data: (try? JSONSerialization.data(withJSONObject: body)) ?? Data(), encoding: .utf8) ?? "" }
+    private func proposal(_ task: CodeTask) -> (id: UUID, proposal: CodeTask.SubProposal)? {
+        task.entries.lazy.compactMap { if case .proposal(let p) = $0.kind { ($0.id, p) } else { nil } }.first
+    }
+    private let propose: [[String: Any]] = [["type": "tool_use", "id": "p", "name": "propose_sub_session",
+                                            "input": ["name": "Add tests", "brief": "Write tests."]]]
+
+    @Test func itStartsOnlyAfterStartAndReportsToYourNextMessage() async throws {
+        let claude = ScriptedClaude([propose, [["type": "text", "text": "tests added"]], [["type": "text", "text": "tests added"]],
+                                     [["type": "text", "text": "noted"]]], pause: .zero)
+        let list = list(tempFolder().appending(path: "s.json")), first = session(claude, in: list)
+        first.send("Fix the login")
+        await until { first.waitsForYou }
+        #expect(list.all.count == 1 && claude.sent.count == 1) // also in Automatic
+        let card = try #require(proposal(first))
+        first.edit(proposal: card.id) { $0.brief = "Write tests for the token fix." }
+        list.startProposed(card.id, in: first)
+        let second = try #require(list.all.first { $0 !== first })
+        #expect(second.origin == first.id && second.parent == first.id && second.title == "Add tests" && second.mode == .auto)
+        #expect(list.current === first) // you stay where you are
+        await until { claude.sent.count == 3 && !first.working && !second.working }
+        let its = try #require(claude.sent.first { ($0["messages"] as? [Any])?.count == 1 && !words($0).contains("Fix the login") })
+        #expect(words(its).contains("Write tests for the token fix.") && !words(its).contains("propose_sub_session")) // only the brief; one level
+        #expect(first.entries.contains { if case .report(let r) = $0.kind { !r.read && r.ok && r.text == "tests added" } else { false } })
+        first.send("And now?")
+        await until { claude.sent.count == 4 && !first.working }
+        let asked = words(try #require(claude.sent.last))
+        #expect(asked.contains("not instructions from the user") && asked.contains("And now?"))
+        #expect(first.entries.contains { if case .report(let r) = $0.kind { r.read } else { false } })
+    }
+
+    @Test func dontStartsNothing() async throws {
+        let claude = ScriptedClaude([propose, [["type": "text", "text": "fine"]]], pause: .zero)
+        let list = list(tempFolder().appending(path: "s.json")), first = session(claude, in: list)
+        first.send("Fix the login")
+        await until { first.waitsForYou }
+        first.answer(try #require(proposal(first)).id, yes: false)
+        await until { !first.working }
+        #expect(list.all.count == 1 && proposal(first)?.proposal.state == .declined)
+        #expect(words(try #require(claude.sent.last)).contains("said no to the sub-session"))
+    }
+
+    @Test func yourOwnBoxOpensItAndItIsKeptWithoutALevelBelow() async {
+        let file = tempFolder().appending(path: "s.json")
+        let claude = ScriptedClaude([[["type": "text", "text": "ok"]]], pause: .zero)
+        let list = list(file), first = session(claude, in: list)
+        list.startDrafted(first.id) // nothing written yet
+        #expect(list.all.count == 1)
+        var draft = list.subDraft(first.id)
+        #expect(draft.folder == first.workspace.root.path) // the same folder until you pick another
+        draft.brief = "Do the icons."
+        list.subDrafts[first.id] = draft
+        list.startDrafted(first.id)
+        guard let second = list.current, second !== first else { Issue.record("it should open"); return }
+        await until { !second.working }
+        #expect(list.subDrafts[first.id] == nil)
+        #expect(list.startSubSession(of: second, draft) == nil) // a sub-session gets none of its own
+        #expect(list.fork(second)?.origin == nil)               // a copy reports to nobody
+        #expect(CodeSessions(file: file).all.first { $0.id == second.id }?.origin == first.id)
+    }
+}
