@@ -10,8 +10,12 @@ import PDFKit
 import os
 
 /// Tests and the debug launch switches never touch your key or ask for permissions.
+#if DEBUG
 nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutBrowser", "-layoutCommands", "-layoutCustomize", "-browserDemo", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar", "-attachDemo", "-enterDemo", "-menuDemo"].contains($0) }
+#else
+nonisolated let isTestRun = false // the shipped app has no test switches
+#endif
 
 @main
 struct AssistantApp: App {

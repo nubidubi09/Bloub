@@ -93,7 +93,7 @@ struct AttachmentChip: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { if remove == nil { NSWorkspace.shared.open(url) } }
+        .onTapGesture { if remove == nil { SafeOpen.open(url) } }
         .help(remove == nil ? "Open \(attachment.name)" : attachment.name)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(attachment.name), \(attachment.detail)")

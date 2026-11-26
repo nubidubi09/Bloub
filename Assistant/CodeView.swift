@@ -947,7 +947,7 @@ private struct EnvironmentPanel: View {
                 ForEach(made, id: \.self) { path in
                     EnvRow(icon: "file", title: path, help: path.lowercased().hasSuffix(".html") ? "Open in the browser" : "Open") {
                         guard let url = try? task.workspace.resolve(path) else { return }
-                        if path.lowercased().hasSuffix(".html") { sessions.openInBrowser(task, url) } else { NSWorkspace.shared.open(url) }
+                        if path.lowercased().hasSuffix(".html") { sessions.openInBrowser(task, url) } else { SafeOpen.open(url) }
                     }
                 }
                 separator
@@ -1369,14 +1369,15 @@ private struct ActionRow: View {
     private var isDelete: Bool { action.words.hasPrefix("Delete") }
     private var isBrowser: Bool { action.path == "browser" || action.path == "subagent" } // a question card: a page (P4c) or a subagent
 
-    /// A question about the page: the words in full, the buttons on their own row under them.
-    private var browserBody: some View {
+    /// A question: the words in full (a cut-off command could hide anything), the buttons on their own row under them.
+    private var askBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 InkIcon(icon, size: 17).foregroundStyle(.secondary).frame(width: 18).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
                     if let note = action.note { Text(note).font(.system(size: 12, weight: .medium)).foregroundStyle(.orange) }
-                    Text(action.words).font(.system(size: 14.5)).fixedSize(horizontal: false, vertical: true)
+                    Text(PageRules.visible(action.words)).font(.system(size: 14.5, design: isBrowser ? .default : .monospaced))
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
@@ -1385,7 +1386,8 @@ private struct ActionRow: View {
                 HStack(spacing: 8) {
                     Spacer()
                     Button("Don't", action: refuse).buttonStyle(SolidButtonStyle()).fixedSize()
-                    Button("Allow", action: allow).buttonStyle(SolidButtonStyle(prominent: true)).fixedSize()
+                    Button(isDelete ? "Delete" : isCommand ? "Run" : "Allow", action: allow)
+                        .buttonStyle(SolidButtonStyle(prominent: true, destructive: isDelete)).fixedSize()
                 }
             case .done: Text("Allowed").font(.system(size: 13.5)).foregroundStyle(.secondary)
             case .refused(let why): Text("Not done: \(why)").font(.system(size: 13.5)).foregroundStyle(.secondary)
@@ -1396,7 +1398,7 @@ private struct ActionRow: View {
     }
 
     var body: some View {
-        if isBrowser { browserBody } else { commandBody }
+        if isBrowser || action.state == .asking { askBody } else { commandBody }
     }
 
     private var commandBody: some View {
@@ -1410,10 +1412,7 @@ private struct ActionRow: View {
             }
             Spacer(minLength: 8)
             switch action.state {
-            case .asking:
-                Button("Don't", action: refuse).buttonStyle(SolidButtonStyle()).fixedSize()
-                Button(isDelete ? "Delete" : isCommand ? "Run" : "Allow", action: allow)
-                    .buttonStyle(SolidButtonStyle(prominent: true, destructive: isDelete)).fixedSize()
+            case .asking: EmptyView() // asked in `askBody`
             case .done:
                 if isCommand { Text("Ran").font(.system(size: 14)).foregroundStyle(.secondary) } // a command can't be undone
                 else if action.change != nil { Button("Undo", action: undo).buttonStyle(SolidButtonStyle()).fixedSize() } // a fork has none for old changes

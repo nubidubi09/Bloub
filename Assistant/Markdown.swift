@@ -83,7 +83,12 @@ nonisolated enum Markdown {
 
     /// Bold, italics, inline code and links inside one line.
     static func inline(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        var out = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        // An answer can contain anything: only web, mail and memory links stay clickable, never one that starts a program.
+        for (link, range) in out.runs[\.link] where link.map({ !["http", "https", "mailto", "bloub-memory"].contains($0.scheme?.lowercased() ?? "") }) == true {
+            out[range].link = nil
+        }
+        return out
     }
 
     private static func heading(_ line: String) -> (Int, String)? {

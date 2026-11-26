@@ -59,6 +59,11 @@ nonisolated enum PageRules {
         return .asks(why: e.isLink ? "A link that runs something" : e.tag == "button" || e.role == "button" ? "Button" : "Click", host: nil)
     }
 
+    /// Characters that reverse or hide text are shown as "�", so a question reads the way it will run.
+    static func visible(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.map { [.format, .control].contains($0.properties.generalCategory) && !"\n\t".unicodeScalars.contains($0) ? "\u{FFFD}" : $0 }))
+    }
+
     static func typeRisk(_ e: PageElement) -> PageRisk {
         if e.type == "password" { return .never("I won't type into a password field. Sign in yourself, then tell me when you're done.") }
         if e.autocomplete.lowercased().hasPrefix("cc-") || cardWords.contains(where: { [e.label, e.name].joined(separator: " ").lowercased().contains($0) }) {

@@ -3,3 +3,4 @@ xcuserdata/
 *.profraw
 .build-check/
 GATES.md
+.build-release/

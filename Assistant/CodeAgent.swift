@@ -9,6 +9,21 @@ nonisolated struct Change: Sendable, Equatable, Codable {
     let copy: URL? // the file before the change; nil when Bloub created it
 }
 
+/// Which commands ask even in Automatic: the ones that delete or throw away work.
+/// shortcut: reads the command's own words, so a script or program it starts can still delete without asking; ask for
+/// every command if that matters.
+nonisolated enum CommandRules {
+    static func destroys(_ command: String) -> Bool {
+        let words = Set(command.lowercased().split { " \t\n;&|()`$<>\"'{}=\\".contains($0) }
+            .map { String($0.split(separator: "/").last ?? $0) })
+        func has(_ these: String...) -> Bool { !words.isDisjoint(with: these) }
+        if has("rm", "rmdir", "unlink", "srm", "shred", "trash", "-delete", "truncate", "dd", "mkfs", "diskutil", "sudo") { return true }
+        guard has("git") else { return false }
+        return has("clean", "restore", "--hard", "--force", "--force-with-lease") || has("push") && has("-f", "--delete", "--mirror")
+            || has("checkout") && has("--", ".", "-f") || has("branch") && has("-d") || has("stash") && has("drop", "clear")
+    }
+}
+
 /// The folder you picked for Code mode, and everything Bloub may do in it. Nothing outside it: every path is resolved
 /// (symlinks included) and must stay inside. He can't touch `.git`, and he can't run programs.
 nonisolated struct Workspace: Sendable {
@@ -50,7 +65,7 @@ nonisolated struct Workspace: Sendable {
 
     private func writable(_ path: String) throws -> URL {
         let url = try resolve(path)
-        guard !url.path.dropFirst(root.path.count).split(separator: "/").contains(".git") else { throw Problem.protected(path) }
+        guard !url.path.dropFirst(root.path.count).split(separator: "/").contains(where: { $0.lowercased() == ".git" }) else { throw Problem.protected(path) }
         if isFolder(url) { throw Problem.isFolder(path) }
         return url
     }
@@ -319,7 +334,7 @@ nonisolated struct Workspace: Sendable {
         """
         You are Bloub in Code mode, working in the folder "\(workspace.root.lastPathComponent)" that the user picked. \
         Use the tools to look at and change files; paths are relative to that folder. You may run shell commands in that \
-        folder with run_command; \(mode == .auto ? "the user chose Automatic, so it runs without asking" : "the user is asked before each one"), and commands can't be undone like file changes, so \
+        folder with run_command; \(mode == .auto ? "the user chose Automatic, so it runs without asking, except a command that deletes or throws away work" : "the user is asked before each one"), and commands can't be undone like file changes, so \
         prefer the file tools for editing. Make the smallest change that does the job, and say in one or two sentences \
         what you changed. Every file change can be undone by the user. Before deleting a file, say why. \
         You can ask the user a question with quick answers (ask_user), only when their answer changes what you do next. \
@@ -655,8 +670,9 @@ nonisolated struct Workspace: Sendable {
         case "run_command":
             let command = input["command"] as? String ?? ""
             // Ben, 24 Nov: in Automatic he runs commands without asking (deleting files still asks). Plan first and
-            // Ask first keep asking: a command can do things the copies can't undo.
-            let asks = mode != .auto
+            // Ask first keep asking: a command can do things the copies can't undo. Automatic asks too when the
+            // command deletes or throws away work (security pass, 26 Nov).
+            let asks = mode != .auto || CommandRules.destroys(command)
             let entry = Entry(kind: .action(Action(words: "Run " + command, path: "", state: asks ? .asking : .done)))
             entries.append(entry)
             if asks {
@@ -707,6 +723,16 @@ nonisolated struct Workspace: Sendable {
                 do { url = try workspace.resolve(target.replacingOccurrences(of: "file://", with: "")) }
                 catch { return result("\(error)", error: true) }
                 guard FileManager.default.fileExists(atPath: url.path) else { return result("\(Workspace.Problem.missing(target))", error: true) }
+            }
+            // An address can carry what he read (a file, a key) to a website, so one with data attached asks first. Plain
+            // addresses open freely (Ben, 26 Nov). shortcut: data hidden in the path or host name is not caught; ask for
+            // every website if that matters.
+            if !url.isFileURL, let host = url.host()?.lowercased(), !["localhost", "127.0.0.1", "::1"].contains(host),
+               url.query() != nil || url.fragment() != nil || url.user() != nil {
+                guard await askPage("Open \(url.absoluteString)", note: "A website: it receives this address") else {
+                    return result("The user said no to opening that address. Don't try it again unless they ask.", error: true)
+                }
+                page.allow(host: host)
             }
             showBrowser?()
             browser.open(url, root: workspace.root)
