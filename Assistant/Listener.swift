@@ -6,17 +6,45 @@ import os
 /// recognition, on this Mac when it can). The microphone is only on while you hold the keys. Each time, the log
 /// gets what arrived: the microphone format, how many chunks of sound, the loudest one, and any speech problem.
 final class Listener {
-    private var engine = AVAudioEngine()
+    private let station = MicStation() // the engine lives there, off the main thread
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var text = ""
     private var active = false
-    private var starting = false // the microphone is starting on another thread; don't touch it yet
     private var finish: ((String) -> Void)?
     private let meter = Meter() // what actually reached the app, for the log
 
+    /// The notch's listener keeps a microphone set up ahead, so it starts sooner (Ben, 26 Nov; VoiceOS resumes a stream
+    /// it keeps). Setting up takes no sound in: recording runs only between `start` and `stop`.
+    var keepsReady = false
+
+    /// Whether macOS already said yes to both, so starting asks nothing.
+    static var alreadyAllowed: Bool {
+        SFSpeechRecognizer.authorizationStatus() == .authorized && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    }
+
+    /// Sets the next microphone up ahead. Setting up takes no sound in.
+    func prepare() {
+        if keepsReady, !isTestRun || CommandLine.arguments.contains("-micTest"), Self.alreadyAllowed { station.setUp() }
+    }
+
+    #if DEBUG
+    var chunks: Int { meter.summary().chunks }
+    #endif
+
+    /// An earlier recording still waiting for its last words hands them over now.
+    func flush() { done() }
+
+    /// Stops at once and throws away what was heard: it was a tap or another shortcut, not talking.
+    func discard() {
+        active = false
+        finish = nil
+        cancel()
+    }
+
     /// Starts listening. `level` gets 0 (silence) to 1 (loud talking). Returns why it could not start, or nil.
     func start(level: @escaping @MainActor (Double) -> Void) async -> String? {
+        done() // an earlier recording still waiting for its last words hands them over now, before this one begins
         active = true
         guard await Self.allowed() else {
             return "Allow the microphone and speech recognition in System Settings > Privacy & Security to talk to Bloub."
@@ -39,14 +67,21 @@ final class Listener {
         // The system's microphone. (Forcing the Mac's own microphone, as the earlier notch app did, broke the
         // input on macOS 27.) Apple's voice mode, as in FaceTime: the MacBook microphone delivers three quiet raw
         // channels (loudest -51 dB while talking); voice mode merges them, raises the voice and lowers the noise.
-        // Voice mode takes about a second to start, so it starts off the main thread: the screen keeps moving.
-        let mic = Mic()
-        mic.tap = Self.tap(request, meter: meter, level: level)
-        engine = mic.engine // a fresh one each time, so the microphone is fully let go
+        // Setting voice mode up takes over a second, so it is done ahead when it can be, and never on the main thread.
+        let tap = Self.tap(request, meter: meter, level: level)
         meter.reset()
-        starting = true
-        let result = await Task.detached { mic.start() }.value
-        starting = false
+        let began = ContinuousClock.now
+        var result = await station.start(tap: tap)
+        notchLog.notice("microphone ready after \(String(describing: ContinuousClock.now - began), privacy: .public), set up ahead: \(result.setUpAhead, privacy: .public)")
+        // A microphone can start and stay silent (seen 26 Nov): no sound after a moment, so once more with a new one.
+        if result.problem == nil {
+            try? await Task.sleep(for: .milliseconds(600))
+            if active, self.request === request, meter.summary().chunks < 2 {
+                notchLog.error("microphone stayed silent: starting a new one")
+                result = await station.start(tap: tap, fresh: true)
+            }
+        }
+        guard self.request === request else { return nil } // already stopped, or another recording has begun
         if let voiceMode = result.voiceModeProblem { notchLog.error("voice mode: \(voiceMode, privacy: .public)") }
         notchLog.notice("microphone: \(result.sampleRate, privacy: .public) Hz, \(result.channels, privacy: .public) channels, on device: \(request.requiresOnDeviceRecognition, privacy: .public)")
         if let problem = result.problem {
@@ -54,7 +89,6 @@ final class Listener {
             cancel()
             return "The microphone couldn't start."
         }
-        if !active { cancel() } // you let go while it was starting
         return nil
     }
 
@@ -65,10 +99,7 @@ final class Listener {
         let heard = meter.summary()
         notchLog.notice("microphone sent \(heard.chunks, privacy: .public) chunks, loudest \(heard.loudest, privacy: .public) dB")
         let heardSound = heard.chunks > 0 && heard.loudest > -45 // quieter than this is a silent room
-        if !starting { // still starting: it stops itself once it has started
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-        }
+        station.stop(keep: keepsReady) // queued: it runs after a start that is still under way
         request?.endAudio()
         finish = { completion($0, heardSound) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.done() }
@@ -81,15 +112,16 @@ final class Listener {
         task = nil
         request = nil
         finish(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        prepare() // the next one, ahead
     }
 
     private func cancel() {
         active = false
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        station.stop(keep: keepsReady)
         task?.cancel()
         task = nil
         request = nil
+        prepare()
     }
 
     nonisolated private static func allowed() async -> Bool {
@@ -134,12 +166,84 @@ final class Listener {
     }
 }
 
-/// The microphone, handed to a background thread once while it starts, then only used on the main thread.
+/// Everything an audio engine does happens here, one thing after another on one background queue, for every listener:
+/// two at once froze the app, and doing it on the main thread made the notch stutter (26 Nov).
+nonisolated final class MicStation: @unchecked Sendable {
+    private static let queue = DispatchQueue(label: "bloub.microphone", qos: .userInitiated)
+    private var waiting: Mic? // set up and not recording: the same one is resumed next time (only touched on the queue)
+    private var running: Mic?
+
+    func setUp() {
+        Self.queue.async { [self] in
+            guard waiting == nil, running == nil else { return }
+            let mic = Mic()
+            mic.setUp()
+            waiting = mic
+        }
+    }
+
+    /// Starts recording into `tap`, resuming the one that waits unless `fresh`. One that can't start is replaced once.
+    func start(tap: @escaping AVAudioNodeTapBlock, fresh: Bool = false) async -> Mic.Started {
+        nonisolated(unsafe) let tap = tap
+        return await withCheckedContinuation { done in
+            Self.queue.async { [self] in
+                release(keep: !fresh)
+                let ahead = fresh ? nil : waiting
+                waiting = nil
+                var mic = ahead ?? Mic()
+                mic.tap = tap
+                var result = mic.start()
+                if result.problem != nil, ahead != nil {
+                    mic.engine.stop()
+                    mic = Mic()
+                    mic.tap = tap
+                    result = mic.start()
+                }
+                result.setUpAhead = ahead != nil
+                running = mic
+                if result.problem != nil { release(keep: false) }
+                done.resume(returning: result)
+            }
+        }
+    }
+
+    /// Stops recording: the microphone is let go. `keep` holds on to the set-up engine, so the next start is quick
+    /// (setting a new one up takes over a second: presses in that time recorded nothing, 26 Nov).
+    func stop(keep: Bool) {
+        Self.queue.async { [self] in release(keep: keep) }
+    }
+
+    private func release(keep: Bool) { // on the queue only
+        guard let mic = running else { return }
+        mic.engine.inputNode.removeTap(onBus: 0)
+        mic.engine.stop()
+        if keep, waiting == nil { waiting = mic }
+        running = nil
+    }
+}
+
+/// One microphone engine, used for one recording.
 nonisolated final class Mic: @unchecked Sendable {
     let engine = AVAudioEngine()
     var tap: AVAudioNodeTapBlock?
+    private var setUpProblem: String?
+    private var isSetUp = false
+
+    /// The slow part, without recording: switching Apple's voice mode on.
+    func setUp() {
+        guard !isSetUp else { return }
+        isSetUp = true
+        do {
+            try engine.inputNode.setVoiceProcessingEnabled(true)
+            // keep music and calls at their normal volume while you talk
+            engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        } catch {
+            setUpProblem = error.localizedDescription
+        }
+    }
 
     struct Started: Sendable {
+        var setUpAhead = false
         var problem: String?
         var voiceModeProblem: String?
         var sampleRate = 0.0
@@ -150,15 +254,10 @@ nonisolated final class Mic: @unchecked Sendable {
     /// macOS 27.) Apple's voice mode, as in FaceTime: the MacBook microphone delivers several quiet raw channels
     /// (loudest -51 dB while talking); voice mode merges them, raises the voice and lowers the noise.
     func start() -> Started {
+        setUp()
         var result = Started()
+        result.voiceModeProblem = setUpProblem
         let input = engine.inputNode
-        do {
-            try input.setVoiceProcessingEnabled(true)
-            // keep music and calls at their normal volume while you talk
-            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
-        } catch {
-            result.voiceModeProblem = error.localizedDescription
-        }
         let format = input.outputFormat(forBus: 0)
         result.sampleRate = format.sampleRate
         result.channels = format.channelCount

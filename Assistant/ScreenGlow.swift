@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// While you talk to Bloub: a soft glow around the screen (Bloub is looking) and a blue trail behind your pointer that
-/// fades after 1.5 s (what he is following). It lets every click through, and as part of Bloub it is left out of
+/// While you talk to Bloub: a soft glow around the screen (Bloub is looking) and a half see-through blue trail behind
+/// your pointer that fades after 0.8 s (what he is following). It lets every click through, and as part of Bloub it is left out of
 /// his own screenshots, which get their own drawn path.
 final class ScreenGlow {
     private var window: NSPanel?
@@ -49,9 +49,9 @@ final class ScreenGlow {
     }
 }
 
-/// Where the pointer has been in the last 1.5 s, in screen points. Read and written each frame by the view only.
+/// Where the pointer has been in the last 0.8 s, in screen points. Read and written each frame by the view only.
 final class Ink {
-    static let life: TimeInterval = 1.5
+    static let life: TimeInterval = 0.8 // Ben, 26 Nov: fainter and gone sooner
     var frame = CGRect.zero
     var notch: CGRect? // the camera notch, in view points from the top left
     var points: [(at: CGPoint, time: TimeInterval)] = []
@@ -78,7 +78,7 @@ private struct GlowView: View {
                     // screen points (origin bottom left) to this view (origin top left)
                     let local = ink.points.map { (CGPoint(x: $0.at.x - ink.frame.minX, y: ink.frame.maxY - $0.at.y), $0.time) }
                     // A smooth curve through the middles between points, solid colour (see-through pieces overlap
-                    // into dots), getting thinner with age until it is gone after 1.5 s.
+                    // into dots; the whole layer is made see-through instead), getting thinner with age until it is gone.
                     func middle(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
                     for i in local.indices.dropFirst().dropLast() {
                         var piece = Path()
@@ -90,6 +90,7 @@ private struct GlowView: View {
                     }
                 }
             }
+            .opacity(0.5)
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)

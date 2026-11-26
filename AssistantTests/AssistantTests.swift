@@ -1626,7 +1626,7 @@ import PDFKit
         slash.pickSelected(text: &text, inCode: false)
         #expect(text == "/model " && changed.count == 1) // asks which one
         slash.pickSelected(text: &text, inCode: false) // the first model
-        #expect(changed.last == "model:\(AIModel.allCases[0].rawValue)" && text == "")
+        #expect(changed.last == "model:\(AIModel.opus.rawValue)" && text == "")
         text = "/mode Auto"
         slash.pickSelected(text: &text, inCode: true)
         #expect(changed.last == "mode:auto" && text == "")
@@ -3369,5 +3369,161 @@ import PDFKit
         #expect(list.startSubSession(of: second, draft) == nil) // a sub-session gets none of its own
         #expect(list.fork(second)?.origin == nil)               // a copy reports to nobody
         #expect(CodeSessions(file: file).all.first { $0.id == second.id }?.origin == first.id)
+    }
+}
+
+/// Ben, 26 Nov: other providers through the OpenAI format. Stand-ins only: no service is ever called.
+@Suite(.serialized) @MainActor struct ProviderTests {
+    private final class Asked: @unchecked Sendable { var requests: [URLRequest] = []
+        func body(_ i: Int) -> [String: Any] { (try? JSONSerialization.jsonObject(with: requests[i].httpBody ?? Data()) as? [String: Any]) ?? [:] } }
+
+    /// Sets up providers and a fake connection answering `replies` in turn; restores everything afterwards.
+    private func with(_ replies: [[String: Any]], _ test: (Asked) async throws -> Void) async rethrows {
+        _ = SettingsStore.shared // first, so it can't replace these later
+        let setups = ProviderRegistry.setups, keys = ProviderRegistry.keys, send = Compatible.send, open = Compatible.open
+        defer { ProviderRegistry.setups = setups; ProviderRegistry.keys = keys; Compatible.send = send; Compatible.open = open }
+        ProviderRegistry.setups = [.openai: ProviderSetup(models: [CustomModel(id: "m1", priceIn: 2, priceOut: 10), CustomModel(id: "free")]),
+                                   .gemini: ProviderSetup(models: [CustomModel(id: "g1")])]
+        ProviderRegistry.keys = [.openai: "open-key", .gemini: "google-key"]
+        let asked = Asked()
+        nonisolated(unsafe) var left = replies
+        Compatible.send = { request in
+            asked.requests.append(request)
+            let reply = left.isEmpty ? ["choices": [["message": ["content": "Done."], "finish_reason": "stop"]]] : left.removeFirst()
+            return (try JSONSerialization.data(withJSONObject: reply), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        try await test(asked)
+    }
+
+    @Test func modelsSavedBeforeStillReadAndYoursKeepTheirProvider() throws {
+        let old = try JSONDecoder().decode([AIModel].self, from: Data(#"["claude-opus-5-5","openai:m1:fast","nonsense"]"#.utf8))
+        #expect(old[0] == .opus && old[1].provider == .openai && old[1].modelID == "m1:fast" && old[2] == .opus)
+        #expect(String(decoding: try JSONEncoder().encode([AIModel(.kimi, "k")]), as: UTF8.self) == #"["kimi:k"]"#)
+        #expect(AIModel(rawValue: "claude:x") == nil && AIModel(rawValue: "openai:") == nil)
+    }
+
+    @Test func yourOwnAddressMustBeProtected() {
+        #expect(ProviderRegistry.address("https://router.example/v1") != nil)
+        #expect(ProviderRegistry.address("http://localhost:11434/v1") != nil && ProviderRegistry.address("http://127.0.0.1/v1") != nil)
+        for bad in ["http://router.example/v1", "https://me@router.example/v1", "https://router.example/v1?key=1", "ftp://x", "router.example", ""] {
+            #expect(ProviderRegistry.address(bad) == nil)
+        }
+    }
+
+    @Test func yourPricesCountAndAModelWithoutOneDoesNot() async {
+        await with([]) { _ in
+            #expect(AIModel(.openai, "m1").cost(input: 1_000_000, output: 100_000, read: 500_000) == 3)
+            #expect(AIModel(.openai, "free").cost(input: 1_000_000, output: 1_000_000) == 0 && !AIModel(.openai, "free").priced)
+            #expect(AIModel.all.count == 6 && AIModel(.openai, "free").menuName == "free · no price")
+        }
+    }
+
+    @Test func eachKeyGoesOnlyToItsOwnProvider() async throws {
+        try await with([]) { asked in
+            for model in [AIModel(.openai, "m1"), AIModel(.gemini, "g1")] {
+                let body = try JSONSerialization.data(withJSONObject: ["model": model.rawValue, "messages": [["role": "user", "content": "hi"]]])
+                _ = try await AI.call(body: body, key: "claude-secret")
+            }
+            #expect(asked.requests.map { $0.url?.absoluteString } == ["https://api.openai.com/v1/chat/completions",
+                                                                      "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"])
+            #expect(asked.requests.map { $0.value(forHTTPHeaderField: "authorization") } == ["Bearer open-key", "Bearer google-key"])
+            #expect(!asked.requests.contains { String(decoding: $0.httpBody ?? Data(), as: UTF8.self).contains("claude-secret") })
+        }
+    }
+
+    @Test func claudesRequestBecomesTheOpenAIOne() throws {
+        let picture: [String: Any] = ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": "AAAA"]]
+        let claude: [String: Any] = ["max_tokens": 100, "system": [["type": "text", "text": "Be Bloub.", "cache_control": ["type": "ephemeral"]]],
+            "messages": [["role": "user", "content": "Look"],
+                         ["role": "assistant", "content": [["type": "reasoning", "text": "hm"], ["type": "text", "text": "Looking."],
+                             ["type": "tool_use", "id": "t1", "name": "look", "input": ["a": 1], "extra_content": ["sig": "x"]]]],
+                         ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t1", "content": [["type": "text", "text": "seen"], picture], "is_error": true],
+                             ["type": "document", "title": "n.txt", "source": ["type": "text", "data": "notes"]]]]],
+            "tools": [["name": "look", "description": "d", "input_schema": ["type": "object"]], ["type": "web_search_20260209", "name": "web_search"]]]
+        let out = Compatible.body(from: claude, model: AIModel(.openai, "m1"))
+        let messages = try #require(out["messages"] as? [[String: Any]])
+        #expect(messages.compactMap { $0["role"] as? String } == ["system", "user", "assistant", "tool", "user"])
+        #expect(out["model"] as? String == "m1" && out["max_completion_tokens"] as? Int == 100 && (out["tools"] as? [Any])?.count == 1)
+        #expect(messages[2]["reasoning_content"] as? String == "hm" && messages[2]["content"] as? String == "Looking.")
+        let call = try #require((messages[2]["tool_calls"] as? [[String: Any]])?.first)
+        #expect((call["function"] as? [String: Any])?["arguments"] as? String == #"{"a":1}"# && (call["extra_content"] as? [String: String]) == ["sig": "x"])
+        #expect(messages[3]["content"] as? String == "Error: seen" && messages[3]["tool_call_id"] as? String == "t1")
+        let parts = try #require(messages[4]["content"] as? [[String: Any]])
+        #expect(parts.compactMap { $0["type"] as? String } == ["text", "image_url", "text"])
+        #expect((parts[2]["text"] as? String)?.contains("notes") == true)
+        #expect(Compatible.body(from: claude, model: AIModel(.kimi, "k"))["max_tokens"] as? Int == 100)
+    }
+
+    @Test func codeWorksWithAnotherProvider() async throws {
+        let write: [String: Any] = ["choices": [["finish_reason": "tool_calls", "message": ["content": NSNull(), "tool_calls": [
+            ["id": "c1", "type": "function", "function": ["name": "write_file", "arguments": #"{"path":"a.txt","content":"hello"}"#]]]]]],
+            "usage": ["prompt_tokens": 1000, "completion_tokens": 100]]
+        try await with([write]) { asked in
+            let root = tempFolder()
+            let task = CodeTask(workspace: Workspace(root: root, copies: tempFolder()), mode: .auto, model: AIModel(.openai, "m1"), key: "claude-secret")
+            let budget = Budget(file: tempFolder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "pv-\(UUID().uuidString)")!)
+            task.budget = budget
+            task.send("Write a file")
+            for _ in 0..<300 where task.working { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(try String(contentsOf: root.appending(path: "a.txt"), encoding: .utf8) == "hello")
+            #expect(asked.requests.count == 2 && (asked.body(1)["messages"] as? [[String: Any]])?.last?["tool_call_id"] as? String == "c1")
+            let tools = (asked.body(0)["tools"] as? [[String: Any]] ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+            #expect(tools.contains("write_file") && !tools.contains("web_search"))
+            #expect(budget.spentThisMonth == 0.003 && task.modelChoices.allSatisfy { $0.provider == .openai }) // counted with your price; locked
+        }
+    }
+
+    @Test func chatReadsAnotherProvidersAnswerAsItArrives() async throws {
+        try await with([]) { _ in
+            Compatible.open = { _ in
+                (AsyncThrowingStream { out in
+                    for line in [#"data: {"choices":[{"delta":{"content":"Hel"}}]}"#, #"data: {"choices":[{"delta":{"content":"lo"}}]}"#,
+                                 #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"q","function":{"name":"ask_user","arguments":"{\"question\":\"Which?\","}}]}}]}"#,
+                                 #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"options\":[\"A\",\"B\"]}"}}]},"finish_reason":"tool_calls"}]}"#,
+                                 #"data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3}}"#, "data: [DONE]"] { out.yield(line) }
+                    out.finish()
+                }, 200)
+            }
+            var events: [Claude.Event] = []
+            for try await event in AI.stream(model: AIModel(.openai, "m1"), system: "s", turns: [Claude.Turn(role: "user", content: "hi")], key: "") { events.append(event) }
+            #expect(events == [.text("Hel"), .text("lo"), .usage(input: 7, output: 3), .question("Which?", options: ["A", "B"])])
+        }
+    }
+
+    @Test func aRefusedKeySaysWhose() async {
+        await with([]) { _ in
+            Compatible.send = { request in (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!) }
+            do { _ = try await AI.call(body: Data(#"{"model":"openai:m1","messages":[]}"#.utf8), key: ""); Issue.record("it should fail") }
+            catch { #expect((error as? Claude.Failure)?.message.contains("OpenAI didn't accept the key") == true) }
+        }
+    }
+}
+
+/// Ben, 26 Nov: the notch and the microphone start the moment the keys go down, so what it was is decided afterwards.
+@Suite struct ShortcutPressTests {
+    private let quiet: (Double) -> Bool = { _ in false }
+
+    @Test func aTapAndTalkingStartTheSameWay() {
+        var press = ShortcutPress()
+        #expect(press.step(both: true, more: false, typed: quiet, now: 0) == .pressed)
+        #expect(press.step(both: true, more: false, typed: quiet, now: 0.1) == nil)
+        #expect(press.step(both: false, more: false, typed: quiet, now: 0.2) == .tapped)
+        #expect(press.step(both: true, more: false, typed: quiet, now: 1) == .pressed)
+        #expect(press.step(both: true, more: false, typed: quiet, now: 1.31) == .held)
+        #expect(press.step(both: true, more: true, typed: { _ in true }, now: 2) == nil) // while you talk, nothing ends it
+        #expect(press.step(both: false, more: false, typed: quiet, now: 3) == .released)
+        #expect(press.step(both: false, more: false, typed: quiet, now: 3.1) == nil)
+    }
+
+    @Test func anotherAppsShortcutIsLeftAlone() {
+        var press = ShortcutPress()
+        #expect(press.step(both: true, more: false, typed: quiet, now: 0) == .pressed)
+        #expect(press.step(both: true, more: false, typed: { _ in true }, now: 0.1) == .other) // ⌥⌘ and a letter
+        #expect(press.step(both: true, more: false, typed: quiet, now: 1) == nil)
+        #expect(press.step(both: false, more: false, typed: quiet, now: 1.1) == nil)
+        #expect(press.step(both: true, more: true, typed: quiet, now: 2) == nil) // with Shift from the start
+        #expect(press.step(both: false, more: false, typed: quiet, now: 2.1) == nil)
+        #expect(press.step(both: true, more: false, typed: quiet, now: 3) == .pressed)
+        #expect(press.step(both: true, more: true, typed: quiet, now: 3.1) == .other) // Shift joins, as for a screenshot
     }
 }

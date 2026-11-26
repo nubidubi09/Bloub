@@ -13,7 +13,10 @@ struct Helper {
     var budget = Budget.shared
 
     func ask(_ system: String, _ content: String, schema: [String: Any]) async -> [String: Any]? {
-        let body: [String: Any] = ["model": AIModel.haiku.rawValue, "max_tokens": 4000, "system": system,
+        // Claude's small model when you have a Claude key; otherwise the model you chose, which can cost more.
+        let chosen = SettingsStore.shared.model
+        let model = !key().isEmpty || chosen.isClaude ? AIModel.haiku : chosen
+        let body: [String: Any] = ["model": model.rawValue, "max_tokens": 4000, "system": system,
                                    "messages": [["role": "user", "content": content]],
                                    "output_config": ["effort": "low", "format": ["type": "json_schema", "schema": schema]]]
         guard let data = try? JSONSerialization.data(withJSONObject: body), let answer = try? await caller(data, key(), nil),
@@ -21,7 +24,7 @@ struct Helper {
         else { return nil }
         if let usage = json["usage"] as? [String: Any] { // counts toward the monthly limit, like every other request (25 Nov)
             let read = usage["cache_read_input_tokens"] as? Int ?? 0, written = usage["cache_creation_input_tokens"] as? Int ?? 0
-            budget.record(AIModel.haiku.cost(input: (usage["input_tokens"] as? Int ?? 0) + read + written,
+            budget.record(model.cost(input: (usage["input_tokens"] as? Int ?? 0) + read + written,
                                              output: usage["output_tokens"] as? Int ?? 0, read: read, written: written))
         }
         guard json["stop_reason"] as? String != "refusal",
@@ -62,7 +65,7 @@ nonisolated struct MemorySource: Codable, Equatable, Sendable {
 @Observable final class Brain {
     static let shared = Brain(folder: isTestRun ? URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "test-brain-\(UUID().uuidString)")
                                                  : URL.applicationSupportDirectory.appending(path: "Assistant/Brain"),
-                              caller: isTestRun ? nil : Claude.call) // test runs: no memory, no real calls
+                              caller: isTestRun ? nil : AI.call) // test runs: no memory, no real calls
     private(set) var pages: [MemoryPage] = [] // newest first
     let folder: URL
     fileprivate let caller: CodeTask.Caller?

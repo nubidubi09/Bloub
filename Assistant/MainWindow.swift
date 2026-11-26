@@ -570,7 +570,8 @@ final class MainWindow: NSObject, NSWindowDelegate {
         let second = ScriptedClaude(shown == "report" ? [[["type": "text", "text": "Added two tests for the expired token; both pass."]]]
             : [[["type": "text", "text": "I'll write the test next to the other auth tests."],
                 ["type": "tool_use", "id": "w", "name": "write_file", "input": ["path": "SessionTests.swift", "content": "// two tests\n"]]]])
-        let task = CodeTask(workspace: Workspace(root: folder), mode: .ask, model: .sonnet, key: "test", caller: { body, key, thinking in
+        let other = CommandLine.arguments.contains("-providersDemo") // the picture of a session with another provider
+        let task = CodeTask(workspace: Workspace(root: folder), mode: .ask, model: other ? AIModel(.gemini, "your-gemini-model") : .sonnet, key: "test", caller: { body, key, thinking in
             try await (String(decoding: body, as: UTF8.self).contains("Fix the login") ? first : second).call(body, key, thinking)
         })
         code.openCode = true
@@ -845,7 +846,11 @@ struct MainView: View {
             let slash = SlashActions.shared
             slash.openSettings = { page in withAnimation(.spring(duration: 0.35)) { overlays.memory = false; overlays.settings = page } }
             slash.openMemory = { withAnimation(.spring(duration: 0.35)) { overlays.settings = nil; overlays.memory = true } }
-            slash.setModel = { SettingsStore.shared.model = $0; code.current?.model = $0 }
+            slash.setModel = { model in
+                SettingsStore.shared.model = model
+                if let task = code.current, task.modelChoices.contains(model) { task.model = model }
+            }
+            slash.models = { inCode in (inCode ? code.current?.modelChoices : nil) ?? AIModel.all }
             slash.setMode = { SettingsStore.shared.approval = $0; code.current?.mode = $0 }
             slash.toggleBrowser = { if code.current != nil { code.toggle(.browser) } }
             slash.toggleTerminal = { if code.current != nil { code.toggle(.terminal) } }
@@ -1156,8 +1161,8 @@ struct ChatView: View {
                       sendNow: { if let id = store.selected { store.sendNow($0, in: id) } })
             HStack(spacing: 12) { // under the typing row, like Code mode: model, effort, how full the memory is
                 Spacer()
-                ChipMenu(title: settings.model.name, options: AIModel.allCases.map { ($0, $0.name) }) { settings.model = $0 }
-                Text(settings.model == .sonnet ? "High" : "Medium").foregroundStyle(.secondary) // the effort each model answers with
+                ModelMenu(model: settings.model) { settings.model = $0 }
+                if settings.model.isClaude { Text(settings.model == .sonnet ? "High" : "Medium").foregroundStyle(.secondary) } // the effort each Claude model answers with
                 UsageRing(budget: .shared, memory: store.contextUsed(store.selected))
             }
             .font(.system(size: 14))

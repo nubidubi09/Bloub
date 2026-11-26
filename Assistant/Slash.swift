@@ -268,14 +268,14 @@ nonisolated struct SlashToken: Equatable {
 
 /// What the menu shows for what you typed: pure, so it can be tested.
 nonisolated enum SlashMenu {
-    static func items(for text: String, inCode: Bool, skills: [Skill]) -> [SlashItem] {
+    static func items(for text: String, inCode: Bool, skills: [Skill], models: [AIModel] = AIModel.all) -> [SlashItem] {
         guard let token = SlashToken.active(in: text) else { return [] }
         // Second step: "/model so" lists the models that match.
         if let command = token.command {
             let query = token.word.lowercased()
             switch command {
             case "model":
-                return AIModel.allCases.filter { query.isEmpty || $0.name.lowercased().contains(query) }
+                return models.filter { query.isEmpty || $0.name.lowercased().contains(query) }
                     .map { SlashItem(kind: .model($0), icon: "sparkle", title: $0.name, detail: $0.about) }
             case "mode" where inCode:
                 return ApprovalMode.allCases.filter { query.isEmpty || $0.name.lowercased().contains(query) }
@@ -307,6 +307,7 @@ nonisolated enum SlashMenu {
     var openSettings: (SettingsPage) -> Void = { _ in }
     var openMemory: () -> Void = {}
     var setModel: (AIModel) -> Void = { _ in }
+    var models: (_ inCode: Bool) -> [AIModel] = { _ in AIModel.all }
     var setMode: (ApprovalMode) -> Void = { _ in }
     var toggleBrowser: () -> Void = {}
     var toggleTerminal: () -> Void = {}
@@ -331,7 +332,7 @@ nonisolated enum SlashMenu {
     private var closedFor: String?
 
     func items(_ text: String, inCode: Bool, here: [Skill] = []) -> [SlashItem] {
-        closedFor == text ? [] : SlashMenu.items(for: text, inCode: inCode, skills: SkillStore.shared.available(here))
+        closedFor == text ? [] : SlashMenu.items(for: text, inCode: inCode, skills: SkillStore.shared.available(here), models: SlashActions.shared.models(inCode))
     }
 
     func close(_ text: String) { closedFor = text }

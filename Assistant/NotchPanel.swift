@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import SwiftUI
 import os
 
@@ -43,6 +44,8 @@ final class NotchPanel: NSPanel {
         contentView = hosting
         orderFrontRegardless()
         installMouseWatchers()
+        listener.keepsReady = true
+        listener.prepare()
         notchLog.notice("notch window at \(NSStringFromRect(self.frame), privacy: .public)")
     }
 
@@ -57,20 +60,56 @@ final class NotchPanel: NSPanel {
         onOpenApp(chat)
     }
 
-    /// You hold Option and Command: the notch becomes the slim pill and listens.
-    func startListening() {
-        guard !model.listening else { return }
-        withAnimation(.spring(duration: 0.4, bounce: 0.2)) {
-            model.listening = true
-            model.micLevel = 0
-        }
-        if !model.isOpen { open() }
+    private var openBeforePress = false
+
+    /// Option and Command went down: the notch stretches and the microphone starts at once (Ben, 26 Nov). It does not
+    /// take the keyboard yet, so a shortcut of another app that starts with these keys still reaches that app.
+    func pressed() {
+        openBeforePress = model.isOpen
+        if Listener.alreadyAllowed { startListening() } // the first time macOS asks; that waits until you really hold
+    }
+
+    /// Still held: you are talking. Now the screen glows, your pointer is followed, and the keys come to Bloub.
+    func held() {
+        startListening()
+        makeKeyAndOrderFront(nil)
         trail = PointerTrail()
         shots = []
         glow.show()
         follow = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.followPointer() }
         }
+    }
+
+    /// Let go at once: it was a tap. What the microphone took in is thrown away; a closed notch stays open for typing,
+    /// an open one closes.
+    func tapped() {
+        guard model.listening else { toggle(); return }
+        discardListening()
+        if openBeforePress { collapse() } else { makeKeyAndOrderFront(nil) }
+    }
+
+    /// Another key followed: it was a different shortcut. Nothing is kept.
+    func otherShortcut() {
+        guard model.listening else { return }
+        discardListening()
+        if !openBeforePress { collapse() }
+    }
+
+    private func discardListening() {
+        listener.discard()
+        withAnimation(.spring(duration: 0.3)) { model.listening = false }
+    }
+
+    /// The notch becomes the stretched notch and listens.
+    private func startListening() {
+        guard !model.listening else { return }
+        listener.flush() // words from a moment ago go off before this recording takes over
+        withAnimation(.spring(duration: 0.3, bounce: 0.2)) {
+            model.listening = true
+            model.micLevel = 0
+        }
+        if !model.isOpen { open(takingKeys: false) }
         let model = model
         Task { [listener] in
             if let problem = await listener.start(level: { model.micLevel = $0 }) {
@@ -111,6 +150,7 @@ final class NotchPanel: NSPanel {
             notchLog.notice("heard \(said.count) characters")
             withAnimation(.spring(duration: 0.4)) {
                 self.model.listening = false
+                self.model.sending = !said.isEmpty // no flash of the big card while the screenshots arrive
                 if said.isEmpty { // stay open and say why
                     self.model.hint = heardSound ? "Bloub didn't catch that. Hold Option and Command and try again."
                                                  : "Bloub couldn't hear you."
@@ -129,17 +169,92 @@ final class NotchPanel: NSPanel {
     }
 
     #if DEBUG
+    /// For pictures (`-notchShot listening|thinking`): no microphone, no real Claude.
+    func debugShot(_ what: String) {
+        if what == "listening" {
+            open(takingKeys: false)
+            model.listening = true
+            model.micLevel = 0.7
+        } else {
+            open(takingKeys: false)
+            model.sending = true // the same stretched notch as while he thinks
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if let view = self?.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "notch.png"))
+            }
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// `-micTest`: records for a moment six times in a row, with taps between, and writes what arrived each time to
+    /// `bloub-layout/mic.txt`. Nothing heard is kept or sent. Test mode: no real Claude.
+    func micTest() {
+        Task { @MainActor in
+            let ears = listener // the notch's own, set up ahead as in real use
+            try? await Task.sleep(for: .seconds(3))
+            var seen: [String] = ["microphone in use before any hold: \(Self.micInUse())"]
+            for (n, hold) in [1.5, 1.5, 0.1, 1.5, 0.4, 1.5, 1.5, 1.5].enumerated() {
+                let began = ContinuousClock.now
+                var chunks = 0
+                Task { if let problem = await ears.start(level: { _ in }) { seen.append("\(n) problem: \(problem)") } }
+                try? await Task.sleep(for: .seconds(hold))
+                chunks = ears.chunks
+                if hold < 0.2 { ears.discard() } else { ears.stop { _, _ in } }
+                seen.append("\(n) held \(hold)s: \(chunks) chunks after \(ContinuousClock.now - began)")
+                try? await Task.sleep(for: .milliseconds(n == 3 ? 150 : 1200)) // one quick second press
+            }
+            let typing = Listener() // the app's typing box has its own, beside the notch's
+            Task { _ = await typing.start(level: { _ in }) }
+            try? await Task.sleep(for: .seconds(1.8))
+            seen.append("typing box held 1.8s: \(typing.chunks) chunks")
+            typing.stop { _, _ in }
+            try? await Task.sleep(for: .seconds(3))
+            seen.append("microphone in use afterwards: \(Self.micInUse())")
+            let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? seen.joined(separator: "\n").write(to: folder.appending(path: "mic.txt"), atomically: true, encoding: .utf8)
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// Whether anything on this Mac takes sound in right now: what lights the orange dot.
+    private static func micInUse() -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var device = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr else { return false }
+        var running = UInt32(0)
+        size = UInt32(MemoryLayout<UInt32>.size)
+        address.mSelector = kAudioDevicePropertyDeviceIsRunningSomewhere
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &running) == noErr && running != 0
+    }
+
+    /// For the sidebar's self-test: the chat the open notch shows, and a picture of it.
+    var debugShown: String { model.isOpen ? model.question ?? "empty" : "closed" }
+    var debugView: NSView? { contentView }
+
     func debugSend(_ text: String) { // lets a test send a question without typing
         model.text = text
         model.send()
     }
     #endif
 
-    private func open() {
+    /// From the left-edge sidebar: the notch opens on that chat's last question and answer, ready for your reply.
+    func show(chat: UUID) {
+        open(chat: chat)
+        model.store.setUnread(chat, false)
+    }
+
+    private func open(takingKeys: Bool = true, chat: UUID? = nil) {
         ignoresMouseEvents = false
-        makeKeyAndOrderFront(nil)
+        if takingKeys { makeKeyAndOrderFront(nil) } else { orderFrontRegardless() }
         model.greetBig = model.closedAt.map { Date.now.timeIntervalSince($0) > 600 } ?? true // away 10 min: big hello
-        model.chatID = nil // each opening starts fresh; earlier chats wait in the app
+        model.broughtBack = model.store.chat(chat)?.messages.last?.id
+        model.chatID = chat // nil: each opening starts fresh; earlier chats wait in the app and the sidebar
         withAnimation(.spring(duration: 0.5, bounce: 0.22)) {
             model.hovering = false
             model.isOpen = true
@@ -164,6 +279,9 @@ final class NotchPanel: NSPanel {
     private func installMouseWatchers() {
         let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         _ = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] event in
+            #if DEBUG
+            if SidebarDemo.selfTest { return }
+            #endif
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if self.model.isOpen {
@@ -222,7 +340,9 @@ final class NotchPanel: NSPanel {
     static let mascotBox: CGFloat = 40   // Bloub's drawing box; the cloud fills about 84% of its width
     static let hoverGrow: CGFloat = 16   // how much wider the closed notch gets under the pointer
     static let hoverDrop: CGFloat = 5    // and how much taller
-    static let pillSide: CGFloat = 56    // the thinking pill reaches this far past the camera on each side
+    static let pillSide: CGFloat = 50    // talking and thinking: the notch reaches this far past the camera on each side
+    static let pillFlare: CGFloat = 6    // then its corners are the real notch's (as DynamicNotchKit draws them)
+    static let pillRadius: CGFloat = 14
 
     let notch: CGSize
     let maxHeight: CGFloat // the open bar never gets taller than 40% of the screen
@@ -231,11 +351,13 @@ final class NotchPanel: NSPanel {
     var barSize = CGSize.zero // the visible bar, measured by the view
     var listening = false     // you hold Option and Command and talk
     var micLevel = 0.0        // how loud you are while talking, 0 to 1
+    var sending = false       // between your words and his thinking (the screenshot): the notch stays stretched
     var hint: String?         // shown in the typing row instead of "Ask Bloub", for example when talking can't start
     var micTrouble = false    // the microphone heard nothing: offer to choose another one
     var text = ""
     let store: ChatStore
     var chatID: UUID? // the chat this opening of the notch belongs to; nil until you ask something
+    var broughtBack: UUID? // the newest message of a chat picked in the sidebar: it is there at once, not typed out
     var lastTyped = Date.distantPast
     var closedAt: Date?
     var greetBig = true
@@ -254,6 +376,8 @@ final class NotchPanel: NSPanel {
         return last.text
     }
     var thinking: Bool { store.isThinking(chatID) }
+    /// The answer shown was there before this opening.
+    var answerIsOld: Bool { broughtBack != nil && store.chat(chatID)?.messages.last?.id == broughtBack }
     /// The answer just arrived: Bloub reacts to it instead of greeting.
     var answeredRecently: Bool {
         guard let last = store.chat(chatID)?.messages.last, last.role == .assistant else { return false }
@@ -280,7 +404,7 @@ final class NotchPanel: NSPanel {
     /// Sends your question with what Bloub sees: the screenshots taken while you talked, or one of the screen now.
     func send(images: [Data]? = nil) {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty, !thinking else { return } // one question at a time, or the answers get mixed up
+        guard !question.isEmpty, !store.isBusy(chatID) else { sending = false; return } // one question at a time, or the answers get mixed up
         let id = chatID ?? store.newChat()
         let place = Screen.underPointer()
         withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
@@ -288,11 +412,15 @@ final class NotchPanel: NSPanel {
             text = ""
             hint = nil
             micTrouble = false
+            sending = true
         }
         Task {
             var shots = images ?? []
             if images == nil, let place, let shot = await Screen.shot(of: place) { shots = [shot] }
-            withAnimation(.spring(duration: 0.45, bounce: 0.15)) { store.ask(question, in: id, fromNotch: true, images: shots) }
+            withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
+                store.ask(question, in: id, fromNotch: true, images: shots)
+                sending = false
+            }
         }
     }
 }

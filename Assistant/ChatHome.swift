@@ -27,8 +27,8 @@ struct ChatHome: View {
             .padding(.bottom, 26)
             TypingBox(text: $text, busy: store.isBusy(store.selected), send: send, files: files)
             HStack(spacing: 12) {
-                ChipMenu(title: settings.model.name, options: AIModel.allCases.map { ($0, $0.name) }) { settings.model = $0 }
-                Text(settings.model == .sonnet ? "High" : "Medium").foregroundStyle(.secondary) // the effort each model answers with
+                ModelMenu(model: settings.model) { settings.model = $0 }
+                if settings.model.isClaude { Text(settings.model == .sonnet ? "High" : "Medium").foregroundStyle(.secondary) } // the effort each Claude model answers with
                 Spacer()
             }
             .font(.system(size: 14))

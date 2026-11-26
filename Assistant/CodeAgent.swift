@@ -266,7 +266,7 @@ nonisolated struct Workspace: Sendable {
     private let key: () -> String // read at each request, so a new key in Settings counts at once
 
     init(workspace: Workspace, mode: ApprovalMode, model: AIModel, key: @autoclosure @escaping () -> String,
-         caller: @escaping Caller = Claude.call, id: UUID = UUID()) {
+         caller: @escaping Caller = AI.call, id: UUID = UUID()) {
         self.id = id
         self.workspace = workspace
         self.mode = mode
@@ -319,7 +319,7 @@ nonisolated struct Workspace: Sendable {
     }
 
     /// A session from the file, as it was. A change that was still waiting for your OK counts as not done.
-    convenience init(saved: Saved, key: @autoclosure @escaping () -> String, caller: @escaping Caller = Claude.call) {
+    convenience init(saved: Saved, key: @autoclosure @escaping () -> String, caller: @escaping Caller = AI.call) {
         self.init(workspace: Workspace(root: saved.folder, copies: saved.copies), mode: saved.mode, model: saved.model,
                   key: key(), caller: caller, id: saved.id)
         customTitle = saved.customTitle
@@ -659,7 +659,7 @@ nonisolated struct Workspace: Sendable {
     private func ask() async throws -> (content: [[String: Any]], stop: String?) {
         // Cached: tools and instructions, and the whole conversation so far (each round adds to it and reads the rest back).
         var body: [String: Any] = ["model": model.rawValue, "max_tokens": 16000, "system": Claude.cachedSystem(system),
-                                   "tools": ownTools + Claude.clientTools(history: canLookBack) + (Claude.webToolsRefused ? [] : Claude.webTools(model)),
+                                   "tools": ownTools + Claude.clientTools(history: canLookBack) + (model.isClaude && !Claude.webToolsRefused ? Claude.webTools(model) : []),
                                    "messages": Claude.marking(messages, at: messages.count - 1), "output_config": ["effort": "high"], // code work gains from more thought
                                    "thinking": Claude.thinking]
         if model != .haiku { body["fallbacks"] = "default" }
@@ -837,17 +837,23 @@ nonisolated struct Workspace: Sendable {
         Self.tools + (canSpawn ? [Self.subagentTool] : []) + (canPropose ? [Self.subSessionTool] : [])
     }
 
+    /// Sonnet for Claude's sessions; with another provider, the session's own model (your key there, your data there).
+    private var subagentModel: AIModel { model.isClaude ? .sonnet : model }
+
+    /// The models this session can use: once it has begun, only its provider's (their histories don't mix).
+    var modelChoices: [AIModel] { messages.isEmpty ? AIModel.all : AIModel.all.filter { $0.provider == model.provider } }
+
     /// Only after your Allow, in every mode: another AI does one part of the job in this folder, with the same approvals.
     private func spawn(_ input: [String: Any], id: String) async -> [String: Any] {
         func result(_ text: String, error: Bool = false) -> [String: Any] { ["type": "tool_result", "tool_use_id": id, "content": text, "is_error": error] }
         let name = String((input["name"] as? String ?? "Subagent").prefix(60))
         let task = (input["task"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !task.isEmpty else { return result("Write the task for the subagent.", error: true) }
-        let words = "Start a subagent: \(name)\n\(task)\n\nIt works in this folder with Bloub's tools and your approvals, can't start more subagents, and uses \(AIModel.sonnet.name)."
+        let words = "Start a subagent: \(name)\n\(task)\n\nIt works in this folder with Bloub's tools and your approvals, can't start more subagents, and uses \(subagentModel.name)."
         guard await askPage(words, note: "Subagent", path: "subagent") else {
             return result("The user said no to the subagent. Don't ask for the same thing again.", error: true)
         }
-        let helper = CodeTask(workspace: workspace, mode: mode, model: .sonnet, key: self.key(), caller: caller) // same folder, same undo copies
+        let helper = CodeTask(workspace: workspace, mode: mode, model: subagentModel, key: self.key(), caller: caller) // same folder, same undo copies
         helper.isSubagent = true
         helper.host = self
         helper.planApproved = planApproved

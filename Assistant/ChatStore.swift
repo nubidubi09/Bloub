@@ -236,6 +236,10 @@ private nonisolated struct Saved: Codable {
     func recentChats(_ count: Int) -> [Chat] { Array(saved.filter { !$0.archived }.prefix(count)) }
     func isThinking(_ id: UUID?) -> Bool { id.map(thinking.contains) ?? false }
 
+    #if DEBUG
+    func debugAdd(_ chat: Chat) { chats.append(chat) } // sample chats with older dates, for pictures
+    #endif
+
     /// A new, empty chat. It is only saved once it has a message.
     func newChat() -> UUID {
         let chat = Chat()
@@ -357,7 +361,7 @@ private nonisolated struct Saved: Codable {
                 if !chosen.isEmpty { content = Claude.withSkills(SkillStore.block(chosen), content) }
                 asked[asked.count - 1] = Claude.Turn(role: last.role, content: content, images: last.images, files: last.files)
             }
-            let events = asker?(model, system, asked, key) ?? Claude.stream(model: model, system: system, turns: asked, key: key, lookBack: lookBack(excluding: id))
+            let events = asker?(model, system, asked, key) ?? AI.stream(model: model, system: system, turns: asked, key: key, lookBack: lookBack(excluding: id))
             answering[id] = Task {
                 await receive(events, into: id, model: model, usedSkills: chosen.map(\.name))
                 answering[id] = nil

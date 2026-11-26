@@ -20,8 +20,11 @@ struct NotchView: View {
 
     var body: some View {
         let open = model.isOpen
+        let pill = open && (model.thinking || model.listening || model.sending) // the real notch, only stretched (mockup approved 26 Nov)
+        let flare = pill ? NotchModel.pillFlare : NotchModel.flare
+        let radius: CGFloat = pill ? NotchModel.pillRadius : open ? 30 : 10
         VStack(spacing: 0) {
-            if open && (model.thinking || model.listening) {
+            if pill {
                 thinkingPill
                     .transition(reduceMotion ? .identity : .modifier(active: Settle(progress: 0, anchor: .top), identity: Settle(progress: 1, anchor: .top)))
             } else if open {
@@ -34,14 +37,14 @@ struct NotchView: View {
                 .transition(reduceMotion ? .identity : .modifier(active: Settle(progress: 0, anchor: .top), identity: Settle(progress: 1, anchor: .top)))
             }
         }
-        .frame(width: open ? (model.thinking || model.listening ? model.notch.width + 2 * NotchModel.pillSide : NotchModel.barWidth)
+        .frame(width: pill ? model.notch.width + 2 * NotchModel.pillSide : open ? NotchModel.barWidth
                            : model.notch.width + (model.hovering ? NotchModel.hoverGrow : 0))
         .frame(minHeight: model.notch.height + (model.hovering ? NotchModel.hoverDrop : 0), alignment: .top)
-        .padding(.horizontal, NotchModel.flare)
-        .background { background(open: open) }
-        .clipShape(NotchShape(flare: NotchModel.flare, radius: open ? 30 : 10)) // the growing outline uncovers the content
+        .padding(.horizontal, flare)
+        .background { background(open: open && !pill, flare: flare, radius: radius) } // one background for every state, so it grows smoothly
+        .clipShape(NotchShape(flare: flare, radius: radius)) // the growing outline uncovers the content
         .onGeometryChange(for: CGSize.self) { $0.size } action: { model.barSize = $0 }
-        .shadow(color: Color(red: 0, green: 0.16, blue: 0.35).opacity(open ? 0.5 : 0), radius: 14, y: 10)
+        .shadow(color: Color(red: 0, green: 0.16, blue: 0.35).opacity(open && !pill ? 0.5 : 0), radius: 14, y: 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
         .onChange(of: model.isOpen) { typing = model.isOpen }
@@ -68,20 +71,17 @@ struct NotchView: View {
         .onTapGesture(perform: onToggle)
     }
 
-    /// While you talk, and after you send: a slim pill around the camera. Bloub listens or thinks on the left; on
-    /// the right, three orbs bounce with your voice, or pulse while he thinks.
+    /// While you talk, and while Bloub thinks: the notch itself, stretched to both sides, with three dots right of the
+    /// camera. They rise with your voice, or light up in turn while he thinks.
     private var thinkingPill: some View {
         HStack(spacing: 0) {
-            Bloub(center: model.mascotCenter, caret: nil, typedAt: .distantPast,
-                  entrance: model.listening ? .listening : .thinking, maxTravel: 0, maxRight: 0, hidden: 0...0)
-                .id(model.listening) // a fresh Bloub when listening turns into thinking
-                .frame(width: NotchModel.mascotBox, height: NotchModel.mascotBox)
-                .frame(width: NotchModel.pillSide)
-            Spacer(minLength: model.notch.width) // the camera
-            ThinkingDots(level: model.listening ? model.micLevel : nil)
-                .frame(width: NotchModel.pillSide)
+            Spacer(minLength: model.notch.width + NotchModel.pillSide) // the left side and the camera
+            Group {
+                if model.listening { VoiceBars(level: model.micLevel) } else { ThinkingDots() }
+            }
+            .frame(width: NotchModel.pillSide)
         }
-        .frame(height: NotchModel.mascotBox + 4)
+        .frame(height: model.notch.height)
     }
 
     private var room: CGFloat { model.maxHeight - model.bandHeight - NotchModel.rowHeight - Self.bottomPadding }
@@ -104,8 +104,11 @@ struct NotchView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 if let answer = model.answer {
-                    TypingText(text: answer)
-                        .padding(.horizontal, 16)
+                    Group {
+                        if model.answerIsOld { AnswerView(text: answer) } // formatted, as in the app
+                        else { TypingText(text: answer) }
+                    }
+                    .padding(.horizontal, 16)
                 }
             }
             .font(Font(Self.font))
@@ -148,8 +151,8 @@ struct NotchView: View {
     /// Apple's Liquid Glass, tinted only lightly so it bends the light at its edges like HALO's glass; solid black
     /// where it meets the camera; a thin rim from white into light blue and purple. Closed, a black layer covers it,
     /// and that layer melts away as the bar opens. Reduce Transparency makes it solid, Increase Contrast a white edge.
-    private func background(open: Bool) -> some View {
-        let shape = NotchShape(flare: NotchModel.flare, radius: open ? 30 : 10)
+    private func background(open: Bool, flare: CGFloat, radius: CGFloat) -> some View {
+        let shape = NotchShape(flare: flare, radius: radius)
         return ZStack {
             if reduceTransparency {
                 shape.fill(Color(white: 0.08))
@@ -167,6 +170,23 @@ struct NotchView: View {
                                         startPoint: .top, endPoint: .bottom)), lineWidth: 1)
             shape.fill(.black).opacity(open ? 0 : 1)
         }
+    }
+}
+
+/// Three short bars that grow with your voice.
+struct VoiceBars: View {
+    let level: Double // how loud, 0 to 1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(0..<3, id: \.self) { i in
+                Capsule().fill(.white).frame(width: 4, height: 5 + level * [8, 12, 9][i])
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(duration: 0.18, bounce: 0.5), value: level)
+        .accessibilityElement()
+        .accessibilityLabel("Listening")
     }
 }
 
@@ -226,9 +246,9 @@ struct NotchShape: Shape {
     var flare: CGFloat
     var radius: CGFloat
 
-    var animatableData: CGFloat {
-        get { radius }
-        set { radius = newValue }
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(flare, radius) }
+        set { (flare, radius) = (newValue.first, newValue.second) }
     }
 
     func path(in r: CGRect) -> Path {

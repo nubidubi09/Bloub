@@ -633,7 +633,7 @@ private struct SessionView: View {
                       goesIn: task.runs.first?.run.state == .working ? "Goes in when the subagent finishes" : "Goes in after this step",
                       takeBack: { task.takeBack(sentNow: $0) })
             CodeBar(folder: task.workspace.root, model: task.model, mode: task.mode, used: Double(task.lastRead) / 1_000_000,
-                    pickModel: { task.model = $0 }, pickMode: { task.mode = $0 })
+                    pickModel: { task.model = $0 }, choices: task.modelChoices, pickMode: { task.mode = $0 })
         }
         .frame(minWidth: CodeView.chatMin)
         .onAppear { seen = Set(task.entries.map(\.id)); if text.isEmpty { text = task.draft } }
@@ -910,19 +910,27 @@ private struct CodeBar: View {
     let mode: ApprovalMode
     let used: Double
     let pickModel: (AIModel) -> Void
+    var choices: [AIModel]? = nil          // a begun session: only its provider's
     let pickMode: (ApprovalMode) -> Void
 
     var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
         HStack(spacing: 12) {
             Label(folder?.lastPathComponent ?? "No folder", ink: "folder", size: 16).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 8)
             Group {
-                ChipMenu(title: model.name, options: AIModel.allCases.map { ($0, $0.name) }, pick: pickModel)
-                Text("High").foregroundStyle(.secondary) // Code mode thinks harder than chat
+                ModelMenu(model: model, choices: choices, pick: pickModel)
+                if model.isClaude { Text("High").foregroundStyle(.secondary) } // Code mode asks Claude to think harder than chat
                 ChipMenu(title: mode.name, options: ApprovalMode.allCases.map { ($0, $0.name) }, pick: pickMode)
                 UsageRing(budget: .shared, memory: used)
             }
             .fixedSize() // the choices keep their size; the folder name gives way
+        }
+        if !model.isClaude { // mockup approved 26 Nov
+            Text("No web search with this model." + (choices?.contains(.opus) == false
+                 ? " This session stays with \(model.provider.name); start a new one to change provider." : ""))
+                .font(.system(size: 12.5)).foregroundStyle(.tertiary).multilineTextAlignment(.trailing)
+        }
         }
         .font(.system(size: 14))
         .foregroundStyle(.secondary)
@@ -934,10 +942,28 @@ private struct CodeBar: View {
 }
 
 /// A small choice in a bar: a click opens our glass list of options just above it.
+/// The model menu: Claude's three, then yours, under their provider's name.
+struct ModelMenu: View {
+    let model: AIModel
+    var choices: [AIModel]? = nil
+    let pick: (AIModel) -> Void
+
+    var body: some View {
+        _ = SettingsStore.shared.providers // redraw when you add or remove one
+        let list = choices ?? AIModel.all
+        var menu = ChipMenu(title: model.name, options: list.map { ($0, $0.menuName) },
+                            heading: list.contains { !$0.isClaude } ? { $0.provider.name } : nil, pick: pick)
+        menu.startsOpen = CommandLine.arguments.contains("-openModelMenu") // for its picture
+        return menu
+    }
+}
+
 struct ChipMenu<Value: Hashable>: View {
     let title: String
     let options: [(Value, String)]
+    var heading: ((Value) -> String)? = nil // a line above the first option of each group
     let pick: (Value) -> Void
+    var startsOpen = false
     @State private var open = false
     @FocusState private var chosen: Int? // the option the keyboard is on
 
@@ -950,10 +976,15 @@ struct ChipMenu<Value: Hashable>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onAppear { if startsOpen { open = true } }
         .overlay(alignment: .bottomTrailing) {
             if open {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(options.indices, id: \.self) { i in
+                        if let heading, i == 0 || heading(options[i - 1].0) != heading(options[i].0) {
+                            Text(heading(options[i].0)).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+                                .padding(.horizontal, 10).padding(.top, 5)
+                        }
                         Button(options[i].1) {
                             pick(options[i].0)
                             withAnimation(.spring(duration: 0.25)) { open = false }
@@ -968,7 +999,7 @@ struct ChipMenu<Value: Hashable>: View {
                 }
                 .buttonStyle(GlassMenuRow())
                 .padding(6)
-                .frame(width: 180)
+                .frame(width: heading == nil ? 180 : 250)
                 .glassCard()
                 .fixedSize()
                 .offset(y: -26) // just above the chip
@@ -1009,15 +1040,16 @@ private struct EnvironmentPanel: View {
                     separator
                 }
                 heading("Context")
+                let claude = task.model.isClaude // only Claude's memory size is known; others show what was last read
                 HStack {
-                    Text("\(Int((Double(used) / 10_000).rounded()))% used")
+                    Text(claude ? "\(Int((Double(used) / 10_000).rounded()))% used" : "Last request")
                     Spacer()
-                    Text("\(used.formatted(.number.notation(.compactName))) / 1M").foregroundStyle(.secondary)
+                    Text(used.formatted(.number.notation(.compactName)) + (claude ? " / 1M" : " tokens")).foregroundStyle(.secondary)
                 }
                 .font(.system(size: 15))
                 .monospacedDigit()
                 .padding(.bottom, 6)
-                ContextBar(task: task).padding(.bottom, 6)
+                if claude { ContextBar(task: task).padding(.bottom, 6) }
                 EnvRow(icon: "chevron-right", title: "Details", turn: detailsOpen ? 90 : 0) {
                     withAnimation(.spring(duration: 0.3)) { detailsOpen.toggle() }
                 }

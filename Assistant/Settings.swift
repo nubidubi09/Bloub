@@ -4,46 +4,6 @@ import Security
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The models you can choose. Prices are Anthropic's, per million tokens, input / output (checked 12 Nov 2026).
-nonisolated enum AIModel: String, CaseIterable, Codable {
-    case opus = "claude-opus-5-5", sonnet = "claude-sonnet-5-5", haiku = "claude-haiku-5-5"
-
-    var name: String {
-        switch self {
-        case .opus: "Opus 5.5"
-        case .sonnet: "Sonnet 5.5"
-        case .haiku: "Haiku 5.5"
-        }
-    }
-
-    /// Dollars per million tokens: (input, output).
-    var price: (input: Double, output: Double) {
-        switch self {
-        case .opus: (4, 20)
-        case .sonnet: (2, 10)
-        case .haiku: (0.10, 0.50)
-        }
-    }
-
-    /// What a request costs in dollars. `input` is everything Claude read; `read` of it came back from the cache
-    /// (a small part of the price: 5% on Opus and Sonnet, 10% on Haiku) and `written` was stored in it (125% for the
-    /// 5-minute cache, 200% for the 1-hour one). Docs read 25 Nov.
-    func cost(input: Int, output: Int, read: Int = 0, written: Int = 0, longCache: Bool = Claude.cacheHour) -> Double {
-        let fresh = Double(max(0, input - read - written))
-        let readRate = self == .haiku ? 0.10 : 0.05
-        let input = fresh + Double(read) * readRate + Double(written) * (longCache ? 2 : 1.25)
-        return (input * price.input + Double(output) * price.output) / 1_000_000
-    }
-
-    var about: String {
-        switch self {
-        case .opus: "The most capable. $4 in / $20 out per million tokens."
-        case .sonnet: "Fast and strong. $2 in / $10 out per million tokens."
-        case .haiku: "The quickest and cheapest. $0.10 in / $0.50 out per million tokens."
-        }
-    }
-}
-
 /// Light or dark: like the Mac, or always one of them (Ben: "a light mode switch in the app, not just Apple's").
 enum Appearance: String, CaseIterable {
     case system, light, dark
@@ -108,6 +68,24 @@ enum ApprovalMode: String, CaseIterable, Codable {
     }
     var picture: NSImage?
     var key: String { didSet { Keychain.save(key, account: "ai-key") } }
+    /// Other providers you added (Ben, 26 Nov): kept in the settings, their keys only in the Keychain. Test runs keep
+    /// neither, so they never touch yours.
+    var providers: [Provider: ProviderSetup] = [:] {
+        didSet {
+            ProviderRegistry.setups = providers
+            if !isTestRun, let data = try? JSONEncoder().encode(providers) { defaults.set(data, forKey: "providers") }
+            if !model.isClaude && !AIModel.all.contains(model) { model = .opus } // the one you used was removed
+        }
+    }
+    var providerKeys: [Provider: String] = [:] {
+        didSet {
+            ProviderRegistry.keys = providerKeys
+            for provider in Provider.others where providerKeys[provider] != oldValue[provider] {
+                if !isTestRun { Keychain.save(providerKeys[provider] ?? "", account: "ai-key-\(provider.rawValue)") }
+                providers[provider, default: ProviderSetup()].hasKey = !(providerKeys[provider] ?? "").isEmpty
+            }
+        }
+    }
 
     static let avatarColors: [Color] = [.white, Color(red: 0.45, green: 0.65, blue: 1), Color(red: 0.62, green: 0.48, blue: 1),
                                         Color(red: 1, green: 0.82, blue: 0.3)]
@@ -117,6 +95,13 @@ enum ApprovalMode: String, CaseIterable, Codable {
     private init() {
         name = defaults.string(forKey: "name") ?? NSFullUserName()
         bloubColor = defaults.integer(forKey: "bloubColor")
+        let kept = (isTestRun ? nil : defaults.data(forKey: "providers")).flatMap { try? JSONDecoder().decode([Provider: ProviderSetup].self, from: $0) } ?? [:]
+        let keys = Dictionary(uniqueKeysWithValues: Provider.others.filter { kept[$0]?.hasKey == true }
+            .compactMap { provider in Keychain.read(account: "ai-key-\(provider.rawValue)").map { (provider, $0) } })
+        ProviderRegistry.setups = kept
+        ProviderRegistry.keys = keys
+        providers = kept
+        providerKeys = keys
         model = AIModel(rawValue: defaults.string(forKey: "model") ?? "") ?? .opus
         approval = ApprovalMode(rawValue: defaults.string(forKey: "approval") ?? "") ?? .plan
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
@@ -415,11 +400,7 @@ struct SettingsView: View {
             }
             .font(.system(size: 15))
         case .ai:
-            GlassField(title: "Your Claude key", text: $settings.key, secret: true)
-            Text("Kept in the Mac's Keychain, never in a file.")
-                .font(.system(size: 14)).foregroundStyle(.secondary)
-            GlassPicker(selection: $settings.model, options: AIModel.allCases.map { ($0, $0.name) })
-            Text(settings.model.about).font(.system(size: 14)).foregroundStyle(.secondary)
+            ProvidersSettings(settings: settings)
             LimitField(budget: .shared)
             GlassPicker(selection: $settings.cacheHour, options: [(false, "Remember 5 minutes"), (true, "Remember 1 hour")])
             Text(settings.cacheHour

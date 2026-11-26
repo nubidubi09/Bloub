@@ -12,7 +12,7 @@ import os
 /// Tests and the debug launch switches never touch your key or ask for permissions.
 #if DEBUG
 nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutBrowser", "-layoutCommands", "-layoutCustomize", "-browserDemo", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar", "-attachDemo", "-enterDemo", "-menuDemo"].contains($0) }
+    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutBrowser", "-layoutCommands", "-layoutCustomize", "-browserDemo", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar", "-attachDemo", "-enterDemo", "-menuDemo", "-notchShot", "-micTest", "-sidebarChats", "-sidebarShot"].contains($0) }
 #else
 nonisolated let isTestRun = false // the shipped app has no test switches
 #endif
@@ -34,6 +34,7 @@ struct AssistantApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var notch: NotchPanel?
+    private var sidebar: EdgeSidebar?
     private var mainWindow: MainWindow?
     private var shortcut: ModifierShortcut?
     let store: ChatStore = AppDelegate.makeStore()
@@ -132,10 +133,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.mainWindow = mainWindow
         let notch = NotchPanel(store: store, onOpenApp: { mainWindow.show(chat: $0) })
         self.notch = notch
-        shortcut = ModifierShortcut(onTap: { notch.toggle() },
-                                    onHoldStart: { notch.startListening() },
-                                    onHoldEnd: { notch.stopListening() })
+        sidebar = EdgeSidebar(store: store, onPick: { notch.show(chat: $0) }, onOpenApp: { mainWindow.show() })
+        shortcut = ModifierShortcut { event in
+            switch event {
+            case .pressed: notch.pressed()
+            case .held: notch.held()
+            case .tapped: notch.tapped()
+            case .released: notch.stopListening()
+            case .other: notch.otherShortcut()
+            }
+        }
         #if DEBUG
+        if CommandLine.arguments.contains("-sidebarChats") || CommandLine.arguments.contains("-sidebarShot") { SidebarDemo.seed(store) }
+        if CommandLine.arguments.contains("-sidebarShot"), let sidebar { SidebarDemo.shoot(sidebar, notch) }
         if CommandLine.arguments.contains("-suggestionDemo") { SuggestionDemo.seed() } // suggestions and a skill's history, for their pictures
         if CommandLine.arguments.contains("-cycleNotch") { // lets a test open and close the notch without a click
             notch.toggle()
@@ -165,6 +175,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let i = args.firstIndex(of: "-spend"), i + 1 < args.count, let percent = Double(args[i + 1]) { // self-test: a $50 cap, this much used
             Budget.shared.cap = 50
             Budget.shared.record(50 * percent / 100)
+        }
+        if args.contains("-providersDemo") { // made-up providers, for pictures; test runs keep nothing
+            SettingsStore.shared.providers = [.gemini: ProviderSetup(models: [CustomModel(id: "your-gemini-model", priceIn: 1, priceOut: 4), CustomModel(id: "a-second-model")]),
+                                              .own: ProviderSetup(models: [CustomModel(id: "local-model", priceIn: 0, priceOut: 0)], name: "My Mac", address: "http://localhost:11434/v1")]
+            SettingsStore.shared.providerKeys = [.gemini: "test-key"]
         }
         if args.contains("-layoutSettings") {
             if let i = args.firstIndex(of: "-page"), i + 1 < args.count, let page = SettingsPage(rawValue: args[i + 1]) { // "AI", "Usage"…
@@ -240,6 +255,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mainWindow.show()
             mainWindow.checkLayout(fullScreen: full) // scripts/check-layout.mjs reads what it saves
         }
+        if CommandLine.arguments.contains("-micTest") { notch.micTest() }
+        if let i = CommandLine.arguments.firstIndex(of: "-notchShot"), i + 1 < CommandLine.arguments.count { notch.debugShot(CommandLine.arguments[i + 1]) }
         if CommandLine.arguments.contains("-sendNotch") { // open, ask, think, answer, close, open again
             notch.toggle()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { notch.debugSend("Hi") }

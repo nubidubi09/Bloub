@@ -5,8 +5,9 @@ Bloub is a small cloud with eyes, written in Swift, and runs on Claude with your
 
 ![A chat with Bloub](docs/images/chat.jpg)
 
-> **Early project.** It is not signed by Apple, so it builds on your own Mac. It needs a very new macOS (see
-> [Requirements](#requirements)).
+> **Early project, use it at your own risk.** Expect faults. The code has **not been security audited** and is not
+> guaranteed to be secure: read [Its limits](#safety) before you give it a folder or a key. It is not signed by
+> Apple, so it builds on your own Mac, and it needs a very new macOS (see [Requirements](#requirements)).
 
 ## Install
 
@@ -41,9 +42,13 @@ stored in your Mac's Keychain.
 
 ### In the notch
 
-Tap **⌥⌘** and type, or hold it and talk. He can look at your screen when you ask him about it.
-macOS asks for permission the first time: Input Monitoring (the shortcut), Microphone and Speech Recognition
+Tap **⌥⌘** and type, or hold it and talk: the notch stretches to both sides, with bars that move with your voice
+and dots while he thinks. Each question you ask there goes with a picture of your screen, so you can ask about what
+you see. macOS asks for permission the first time: Input Monitoring (the shortcut), Microphone and Speech Recognition
 (talking), and Screen Recording (looking at your screen).
+
+**Your latest chats** are at the left edge of the screen. Touch the edge, click the small handle, and pick a chat to
+see its last answer in the notch and reply. You can search all your chats there, or lock the list so it stays open.
 
 ### Chat
 
@@ -78,6 +83,16 @@ know, pick its folder and press Start. Its report comes back to the first sessio
 Also: slash commands (type `/`), skills you can install from a GitHub link after reading them, and a choice of
 Opus 5.5, Sonnet 5.5 or Haiku 5.5.
 
+### Other providers (untested)
+
+In **Settings → AI** you can add **OpenAI**, **Google Gemini**, **Kimi** or **your own address** (any service with
+the OpenAI chat format, including a model on your Mac), type your models and their prices, and pick them in Chat and
+Code.
+
+**This has never been tried against the real services**, only against stand-ins in the tests. It may fail or behave
+differently, especially with files and commands in Code. Web search, page reading and shown thinking work with Claude
+only, PDFs reach other models as text, and a model without a price does not count toward your monthly limit.
+
 ## Safety
 
 What the app enforces:
@@ -95,10 +110,12 @@ Its limits, so you know them:
   or a command that uploads them, runs without asking.
 - Data hidden in a web address's path or site name is not detected.
 - An AI can be wrong or be misled by what it reads. Use **Ask first** for anything that matters, and keep backups.
+- These protections are checked by the project's own tests only. Nobody independent has reviewed them, and there is
+  **no warranty** (see the [licence](LICENSE)).
 
 ## Privacy
 
-- Sent to Anthropic: your messages, attached files, screenshots when you ask about your screen, the contents of
+- Sent to Anthropic (or to the other provider you pick, which then receives the same things): your messages, attached files, a screenshot with each question you ask in the notch (if Screen Recording is allowed), the contents of
   files and command results Bloub reads in Code, what he sees in the browser, past chats he looks up, and the memory
   notes that go with a question. Web search runs there too.
 - Websites opened in the browser receive the usual requests; the address bar searches with DuckDuckGo. Installing a
