@@ -4,3 +4,6 @@ xcuserdata/
 .build-check/
 GATES.md
 .build-release/
+build/
+.build/
+.impeccable/
