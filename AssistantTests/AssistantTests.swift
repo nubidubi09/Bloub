@@ -2010,6 +2010,32 @@ import PDFKit
         Brain.shared.delete("same")
     }
 
+    @Test func aClickOutsideTheOpenMenuOnlyClosesIt() {
+        let overlays = Overlays(), box = CGRect(x: 100, y: 100, width: 220, height: 200)
+        #expect(!overlays.clickOutside(at: .zero, panel: nil))                            // nothing open: the click goes where it was meant
+        overlays.open(.chat(UUID()), at: .zero)
+        #expect(!overlays.clickOutside(at: CGPoint(x: 150, y: 150), panel: box))          // on the menu: the menu gets it
+        #expect(overlays.menu != nil)
+        overlays.hovered = .chat(UUID())                                                  // a row still counted as pointed at
+        #expect(!overlays.rightClick(at: .zero))                                          // does not move the menu there
+        #expect(overlays.clickOutside(at: CGPoint(x: 500, y: 500), panel: box))
+        #expect(overlays.menu == nil)
+        overlays.open(.chat(UUID()), at: .zero)
+        #expect(overlays.clickOutside(at: CGPoint(x: 150, y: 150), panel: nil))           // can't be measured: you still get out
+        overlays.ask(.deleteAllChats)
+        overlays.closeMenu()                                                              // another app: the question stays
+        #expect(overlays.dialog != nil)
+        #expect(overlays.clickOutside(at: .zero, panel: box))
+        #expect(overlays.dialog == nil)
+        overlays.open(.chat(UUID()), at: .zero)
+        overlays.closeMenu()
+        #expect(overlays.menu == nil)
+        let before = overlays.closes
+        overlays.open(.chat(UUID()), at: .zero)
+        overlays.ask(.deleteAllChats)                                                     // a menu item that asks: the menu is rebuilt away
+        #expect(overlays.menu == nil && overlays.dialog != nil && overlays.closes > before)
+    }
+
     @Test func theOpenProjectFallsBackToYoursWhenItIsEmpty() {
         let overlays = Overlays()
         let yours = Brain(folder: tempFolder(), caller: nil)
@@ -3151,5 +3177,63 @@ import PDFKit
         await until { !task.working && claude.sent.count == 2 }
         #expect((claude.sent[0]["tools"] as? [[String: Any]])?.contains { $0["name"] as? String == "start_subagent" } == false)
         #expect(actions(task).isEmpty && result(claude.sent.last)?["is_error"] as? Bool == true)
+    }
+}
+
+/// The security pass before shipping (26 Nov).
+@MainActor struct SecurityTests {
+    @Test func commandsThatDeleteAskEvenInAutomatic() {
+        for command in ["rm -rf build", "cd a && /bin/rm x", "find . -name '*.o' -delete", "ls | xargs rm", "bash -c \"rm x\"", "echo $(rm x)",
+                        "git clean -fd", "git reset --hard HEAD~1", "git push -f", "git checkout -- .", "git branch -D old", "sudo ls"] {
+            #expect(CommandRules.destroys(command), "\(command)")
+        }
+        for command in ["swift build", "xcodebuild test", "npm run clean", "ls -la", "git status", "git commit -m 'form'", "git checkout main", "grep -rf patterns ."] {
+            #expect(!CommandRules.destroys(command), "\(command)")
+        }
+    }
+
+    @Test func answersOnlyKeepHarmlessLinks() {
+        let text = Markdown.inline("[a](https://example.com) [b](file:///Applications/Calculator.app) [c](x-apple.systempreferences:x) [d](mailto:a@example.com)")
+        #expect(text.runs.compactMap { $0.link?.scheme }.sorted() == ["https", "mailto"])
+    }
+
+    @Test func filesThatCouldRunAreNotOpened() {
+        for name in ["a.command", "a.app", "a.terminal", "a.sh", "a.py", "a.webloc", "Makefile"] { #expect(!SafeOpen.opens(URL(fileURLWithPath: "/tmp/\(name)")), "\(name)") }
+        for name in ["a.md", "a.PNG", "a.swift"] { #expect(SafeOpen.opens(URL(fileURLWithPath: "/tmp/\(name)")), "\(name)") }
+    }
+
+    @Test func hiddenAndReversingCharactersShow() {
+        #expect(PageRules.visible("echo \u{202E}cba\n\tok") == "echo \u{FFFD}cba\n\tok")
+    }
+
+    @Test func gitInternalsStayClosedWhateverTheCapitals() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "sec-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let workspace = Workspace(root: root)
+        for path in [".git/config", ".GIT/config", "sub/.Git/hooks/pre-commit"] {
+            #expect(throws: (any Error).self) { try workspace.write(path, "x") }
+        }
+    }
+
+    @Test func onlyAnAddressCarryingDataAsks() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "sec-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let task = CodeTask(workspace: Workspace(root: root), mode: .auto, model: .sonnet, key: "test", caller: ScriptedClaude([
+            [["type": "tool_use", "id": "t0", "name": "open_in_browser", "input": ["target": "https://example.invalid/page"]]],
+            [["type": "tool_use", "id": "t1", "name": "open_in_browser", "input": ["target": "https://example.invalid/?k=secret"]]],
+            [["type": "text", "text": "Done."]],
+        ]).call)
+        task.send("Open it")
+        var card: CodeTask.Entry?
+        for _ in 0..<200 where card == nil {
+            try await Task.sleep(for: .milliseconds(10))
+            card = task.entries.first { if case .action(let a) = $0.kind { a.state == .asking && a.words.contains("?k=secret") } else { false } }
+        }
+        let asked = try #require(card)
+        var opened: Int { task.entries.filter { if case .browser = $0.kind { true } else { false } }.count }
+        #expect(opened == 1) // the plain address, without a question; the one with data is still waiting
+        task.answer(asked.id, yes: false)
+        for _ in 0..<200 where task.working { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(opened == 1)
     }
 }

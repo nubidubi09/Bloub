@@ -16,6 +16,7 @@ import SwiftUI
     var menu: (target: Target, at: CGPoint)?
     var dialog: Ask?
     var text = ""                  // what is typed into a dialog
+    private(set) var closes = 0    // a new number rebuilds the menu layer, so nothing that was closed can stay drawn
     var settings: SettingsPage? {  // Settings open in the window on this page; nil = the chats
         didSet { if settings != nil { memory = false; customize = false } }
     }
@@ -36,7 +37,7 @@ import SwiftUI
 
     /// A right-click at `point` (window points, top left): opens the menu if it was on a chat or section.
     func rightClick(at point: CGPoint) -> Bool {
-        guard let hovered else { return false }
+        guard menu == nil, dialog == nil, let hovered else { return false }
         open(hovered, at: point)
         return true
     }
@@ -46,18 +47,31 @@ import SwiftUI
     }
 
     func ask(_ what: Ask, text: String = "") {
+        close() // the menu it came from goes at once
         self.text = text
-        withAnimation(.spring(duration: 0.3, bounce: 0.15)) {
-            menu = nil
-            dialog = what
-        }
+        withAnimation(.spring(duration: 0.3, bounce: 0.15)) { dialog = what }
     }
+
+    /// A click at `point` while a menu or dialog is open: outside it, the click only closes it and is used up.
+    /// `panel` is where the menu or dialog is right now; if that can't be told, the click counts as outside, so you can
+    /// always get away from it.
+    func clickOutside(at point: CGPoint, panel: CGRect?) -> Bool {
+        guard menu != nil || dialog != nil, panel?.contains(point) != true else { return false }
+        close()
+        return true
+    }
+
+    /// You went somewhere else (another window or app): a menu closes; a question stays, with what you typed.
+    func closeMenu() { if menu != nil { close() } }
 
     func close() {
         hovered = nil // the row may be gone; the pointer sets it again when it moves
-        withAnimation(.spring(duration: 0.25)) {
+        var now = Transaction()
+        now.disablesAnimations = true // an animated removal could leave the closed menu on screen (Ben, 26 Nov)
+        withTransaction(now) {
             menu = nil
             dialog = nil
+            closes += 1
         }
     }
 }
@@ -81,6 +95,7 @@ struct OverlayLayer: View {
                 if let menu = overlays.menu, menu.target == .profile { // pops up from your profile, bottom left
                     GlassMenu(store: store, code: code, overlays: overlays, target: menu.target)
                         .frame(width: 220)
+                        .background(WindowProbe(name: "overlay"))
                         .padding(.leading, 12)
                         .padding(.bottom, 56)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -93,6 +108,7 @@ struct OverlayLayer: View {
                         .id(menu.target) // a fresh menu per chat, so "Move to section" starts folded
                         .frame(width: 220)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { menuHeight = $0 }
+                        .background(WindowProbe(name: "overlay"))
                         .offset(x: max(8, x), y: max(8, y))
                         .transition(.asymmetric(insertion: .scale(scale: 0.9, anchor: .topLeading).combined(with: .opacity),
                                                 removal: .identity)) // gone at once: a fading menu stayed, unseen, and took your clicks
@@ -100,11 +116,13 @@ struct OverlayLayer: View {
                 if let ask = overlays.dialog {
                     GlassDialog(store: store, code: code, overlays: overlays, ask: ask)
                         .frame(width: 340)
+                        .background(WindowProbe(name: "overlay"))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.asymmetric(insertion: .modifier(active: Settle(progress: 0, anchor: .center), identity: Settle(progress: 1, anchor: .center)),
                                                 removal: .identity)) // like the menu: nothing may stay behind and take clicks
                 }
             }
+            .id(overlays.closes)
         }
         .ignoresSafeArea()
     }

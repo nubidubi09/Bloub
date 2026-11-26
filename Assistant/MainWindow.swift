@@ -18,7 +18,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
                                                     : CodeSessions.defaultFile) // test runs never touch your sessions
     private let sidebarPreferences: SidebarPreferences
     private var window: NSWindow?
-    private var rightClicks: Any?
+    private var clicks: Any?
 
     init(store: ChatStore) {
         self.store = store
@@ -47,6 +47,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
     }
 
     private func make() {
+        #if DEBUG
+        if CommandLine.arguments.contains("-menuCode") { code.openCode = true } // before the window first draws
+        #endif
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 660),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                          backing: .buffered, defer: false)
@@ -66,13 +69,32 @@ final class MainWindow: NSObject, NSWindowDelegate {
         w.delegate = self
         window = w
         place.window = w
-        // Right-clicks open our glass menu instead of Apple's.
-        rightClicks = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] event in
-            guard let self, let window = self.window, event.window === window, let content = window.contentView else { return event }
+        // Right-clicks open our glass menu instead of Apple's. And a click outside an open menu or dialog closes it here,
+        // before any view gets it: the clear SwiftUI layer underneath did not close it every time for Ben (25 Nov).
+        clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            guard let self, let window = self.window, let content = window.contentView else { return event }
+            guard event.window === window else { self.overlays.closeMenu(); return event } // the notch, another window
             let point = CGPoint(x: event.locationInWindow.x, y: content.bounds.height - event.locationInWindow.y)
-            return self.overlays.rightClick(at: point) ? nil : event
+            let panel = WindowProbe.frame("overlay") // asked at the click, so it is never out of date
+            #if DEBUG
+            Self.noteClick(point, panel: panel, open: self.overlays.menu != nil || self.overlays.dialog != nil)
+            #endif
+            if self.overlays.clickOutside(at: point, panel: panel) { return nil }
+            if event.type == .rightMouseDown, self.overlays.rightClick(at: point) { return nil }
+            return event
         }
     }
+
+    #if DEBUG
+    /// One line per click (`bloub-menu.log` in the temporary folder), so a menu that won't go away can be looked up:
+    /// "closed" with a drawn panel means the app closed it and the screen did not.
+    private static func noteClick(_ point: CGPoint, panel: CGRect?, open: Bool) {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-menu.log")
+        let line = Data("\(Date.now.ISO8601Format()) click \(Int(point.x)),\(Int(point.y)) \(open ? "open" : "closed") drawn \(panel.map { "\($0.integral)" } ?? "no")\n".utf8)
+        if let file = try? FileHandle(forWritingTo: url) { defer { try? file.close() }; _ = try? file.seekToEnd(); try? file.write(contentsOf: line) }
+        else { try? line.write(to: url) }
+    }
+    #endif
 
     // Bloub's eyes follow the mouse from the middle of the window.
     func windowDidMove(_ notification: Notification) {
@@ -177,9 +199,12 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func demoCommands() {
         let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-commands-demo-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let long = CommandLine.arguments.contains("-askLong") // a long command, left asking: for the picture of the question
+        let first = long ? "npm test -- --reporter=dot && node scripts/build.js --target release --minify --sourcemap && "
+            + "rm -rf ./dist/cache && cp -R assets dist/assets && echo finished-the-whole-thing" : "ls"
         let script = ScriptedClaude([
             [["type": "text", "text": "I'll check the folder and run the build."],
-             ["type": "tool_use", "id": "t1", "name": "run_command", "input": ["command": "ls"]],
+             ["type": "tool_use", "id": "t1", "name": "run_command", "input": ["command": first]],
              ["type": "tool_use", "id": "t2", "name": "run_command", "input": ["command": "swift build"]]],
             [["type": "text", "text": "The folder is empty and there is nothing to build yet. Want me to start with a Package.swift?"]],
         ])
@@ -187,6 +212,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         code.openCode = true
         code.adopt(task)
         task.send("Build this project.")
+        if long { return }
         Task { // allows each command as it asks, the way you would
             for _ in 0..<100 {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -231,6 +257,16 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func demoMenu() {
         guard isTestRun else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [self] in
+            if CommandLine.arguments.contains("-menuCode") { // the closing test in Code mode
+                let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-menu-code")
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let task = CodeTask(workspace: Workspace(root: folder), mode: .auto, model: .sonnet, key: "test",
+                                    caller: ScriptedClaude([[["type": "text", "text": "Done."]]]).call)
+                code.adopt(task)
+                task.send("Look around")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in closeByClicking(.session(task.id), row: nil) }
+                return
+            }
             if code.openCode, let first = code.current {
                 if let fork = code.fork(first) { code.archive(code.fork(fork) ?? fork, true) }
                 overlays.open(.session(first.id), at: CGPoint(x: 232, y: 330))
@@ -250,6 +286,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
                 overlays.open(.chat(ids[1]), at: CGPoint(x: 232, y: 300))
                 if CommandLine.arguments.contains("-menuKeys") { pressMenuKeys(on: ids[1]) }
                 if CommandLine.arguments.contains("-menuClicks") { overlays.close(); clickRows(ids) }
+                if CommandLine.arguments.contains("-menuClose") { overlays.close(); closeByClicking(.chat(ids[1]), row: ids[1]) }
             }
         }
     }
@@ -347,6 +384,106 @@ final class MainWindow: NSObject, NSWindowDelegate {
             let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try? seen.joined(separator: "\n").write(to: folder.appending(path: "clicks.txt"), atomically: true, encoding: .utf8)
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// Self-test (`-menuDemo -menuClose`, add `-menuCode` for Code mode): clicks outside an open menu and dialog must close
+    /// them, clicks on them must not. Writes one line per try to `bloub-layout/close.txt` and a picture of the open menu
+    /// (`close.png`), then quits. Needs no focus: the window's own click watcher is what is tested.
+    private func closeByClicking(_ target: Overlays.Target, row: UUID?) {
+        Task { @MainActor in
+            func pause() async { try? await Task.sleep(for: .milliseconds(700)) }
+            guard let window, let content = window.contentView else { NSApp.terminate(nil); return }
+            let size = content.bounds.size, at = CGPoint(x: 262, y: 320)
+            let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "bloub-layout")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var seen: [String] = []
+            func event(_ type: NSEvent.EventType, _ point: CGPoint) { // top-left points
+                if let event = NSEvent.mouseEvent(with: type, location: CGPoint(x: point.x, y: size.height - point.y), modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(event, atStart: false) }
+            }
+            func click(_ point: CGPoint, right: Bool = false) async {
+                event(right ? .rightMouseDown : .leftMouseDown, point)
+                event(right ? .rightMouseUp : .leftMouseUp, point)
+                await pause()
+            }
+            func expect(_ name: String, open: Bool) {
+                let isOpen = overlays.menu != nil || overlays.dialog != nil
+                let shown = WindowProbe.frame("overlay") != nil // the state alone once said "closed" while you still saw it
+                seen.append("\(isOpen == open && shown == open ? "ok   " : "WRONG") \(name): \(isOpen ? "open" : "closed"), \(shown ? "on screen" : "not on screen")")
+            }
+            if let row, let frame = RowFrames.all[row] {
+                overlays.hovered = target; await pause()
+                await click(CGPoint(x: frame.maxX - 12, y: frame.midY))
+                expect("the dots open it", open: true)
+                await click(CGPoint(x: frame.maxX - 12, y: frame.midY))
+                expect("the same dots again", open: false)
+            }
+            let main = size.width * 0.65
+            if CommandLine.arguments.contains("-menuFork") { // Ben, 25 Nov: after a fork the menu has to close again
+                func ids() -> [UUID] { code.openCode ? code.all.map(\.id) : store.chats.map(\.id) }
+                let before = Set(ids())
+                overlays.close(); await pause()
+                overlays.open(target, at: at); await pause()
+                if let menu = WindowProbe.frame("overlay") { await click(CGPoint(x: menu.minX + 60, y: menu.minY + 6 + 16 + 3 * 33)) }
+                let fork = ids().first { !before.contains($0) }
+                seen.append("\(fork == nil ? "WRONG" : "ok   ") Fork chosen by click")
+                expect("the menu after choosing Fork", open: false)
+                for (name, id) in [("the fork", fork), ("the fork again", fork), ("the original", before.first)] {
+                    guard let id, let frame = RowFrames.all[id] else { seen.append("WRONG no row for \(name)"); continue }
+                    let item: Overlays.Target = code.openCode ? .session(id) : .chat(id)
+                    overlays.hovered = item; await pause()
+                    await click(CGPoint(x: frame.maxX - 20, y: frame.midY))
+                    seen.append("menu on \(name) measured: \(WindowProbe.frame("overlay").map { "\($0.integral)" } ?? "NOT MEASURED")")
+                    expect("dots on \(name) open it", open: true)
+                    await click(CGPoint(x: main, y: size.height / 2))
+                    expect("click outside, after a fork, \(name)", open: false)
+                    overlays.close(); await pause()
+                }
+            }
+            for (name, point) in [("sidebar rows", CGPoint(x: 90, y: 300)), ("empty sidebar", CGPoint(x: 90, y: size.height - 130)),
+                                  ("middle of the main area", CGPoint(x: main, y: size.height / 2)), ("bottom of the main area", CGPoint(x: main, y: size.height - 60)),
+                                  ("top bar, main area", CGPoint(x: main, y: 24)), ("top bar, sidebar", CGPoint(x: 230, y: 24)),
+                                  ("right edge", CGPoint(x: size.width - 6, y: size.height / 2)), ("top right corner", CGPoint(x: size.width - 20, y: 20))] {
+                overlays.close(); await pause()
+                overlays.open(target, at: at); await pause()
+                await click(point)
+                expect("click \(name)", open: false)
+            }
+            overlays.close(); await pause()
+            overlays.open(target, at: at); await pause()
+            if let view = content.superview, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "close.png"))
+            }
+            let menu = WindowProbe.frame("overlay") ?? .zero
+            seen.append("menu measured at \(Int(menu.minX)),\(Int(menu.minY)) size \(Int(menu.width))x\(Int(menu.height))")
+            for (name, point) in [("its top edge", CGPoint(x: menu.midX, y: menu.minY + 2)), ("its left edge", CGPoint(x: menu.minX + 2, y: menu.midY)),
+                                  ("its bottom edge", CGPoint(x: menu.midX, y: menu.maxY - 2))] {
+                await click(point)
+                expect("click on the menu, \(name)", open: true)
+            }
+            overlays.hovered = nil // the pointer is not on a row
+            await click(CGPoint(x: main, y: size.height / 2), right: true)
+            expect("right-click in the main area", open: false)
+            if case .chat(let id) = target { overlays.ask(.deleteChat(id)) } else if case .session(let id) = target { overlays.ask(.deleteSession(id)) }
+            await pause()
+            let dialog = WindowProbe.frame("overlay") ?? .zero
+            seen.append("question measured at \(Int(dialog.minX)),\(Int(dialog.minY)) size \(Int(dialog.width))x\(Int(dialog.height))")
+            await click(CGPoint(x: dialog.minX + 4, y: dialog.midY))
+            expect("click on the delete question", open: true)
+            await click(CGPoint(x: 90, y: size.height / 2))
+            expect("click outside the delete question", open: false)
+            overlays.open(.profile, at: .zero); await pause()
+            let profile = WindowProbe.frame("overlay") ?? .zero
+            seen.append("profile menu measured at \(Int(profile.minX)),\(Int(profile.minY)) size \(Int(profile.width))x\(Int(profile.height))")
+            await click(CGPoint(x: profile.midX, y: profile.minY + 2))
+            expect("click on the profile menu", open: true)
+            await click(CGPoint(x: main, y: size.height / 2))
+            expect("click outside the profile menu", open: false)
+            try? seen.joined(separator: "\n").write(to: folder.appending(path: "close.txt"), atomically: true, encoding: .utf8)
             NSApp.terminate(nil)
         }
     }
@@ -586,7 +723,10 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     // Answers that arrive while the window is not in front count as unread.
     func windowDidBecomeKey(_ notification: Notification) { store.appFocused = true }
-    func windowDidResignKey(_ notification: Notification) { store.appFocused = false }
+    func windowDidResignKey(_ notification: Notification) {
+        store.appFocused = false
+        overlays.closeMenu() // a click on the desktop or in another app also puts the menu away
+    }
 }
 
 /// Where the window is on screen, for Bloub's eyes.
