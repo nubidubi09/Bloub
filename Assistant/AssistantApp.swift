@@ -203,6 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             store.selected = id
             let args = CommandLine.arguments
             store.ask(args.firstIndex(of: "-ask").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } ?? "Hi Bloub, what can you do?", in: id)
+            if args.contains("-queueDemo") { store.queue("I have no time on Tuesday", in: id) } // with -endlessAnswer: waiting
             mainWindow.show()
             mainWindow.checkLayout(fullScreen: false, name: "chat")
         }

@@ -228,6 +228,7 @@ nonisolated struct Workspace: Sendable {
     private(set) var working = false
     var draft = ""                          // what you typed here and didn't send: it is still there when you come back
     private(set) var queued: [String] = [] // messages you wrote while he worked: sent one by one when he is done
+    private(set) var sendingNow: [String] = [] // the ones you pressed Send now on: he reads them at his next step
     private var runTask: Task<Void, Never>?
     private var stopRequested = false
     private(set) var thinkingNow = "" // the summary of what he thinks right now, while he works (Ben, 24 Nov)
@@ -430,6 +431,34 @@ nonisolated struct Workspace: Sendable {
 
     func unqueue(_ index: Int) { if queued.indices.contains(index) { queued.remove(at: index) } }
 
+    /// Send now on a waiting message (Ben, 26 Nov): he reads it at his next step. If he isn't working, it goes at once.
+    func sendNow(_ index: Int) {
+        guard queued.indices.contains(index) else { return }
+        let text = queued.remove(at: index)
+        if working { sendingNow.append(text) } else { send(text) }
+    }
+
+    func takeBack(sentNow index: Int) { if sendingNow.indices.contains(index) { sendingNow.remove(at: index) } }
+
+    /// What you sent now goes in with this step's results, so he reads it before he goes on. A skill you name at its
+    /// start applies to it, as with any message.
+    private func takeSentNow() -> [[String: Any]] {
+        defer { sendingNow = [] }
+        return sendingNow.map { text in
+            entries.append(Entry(kind: .you(text)))
+            guard let picked = skillStore.uses(text, here: skills) else { return ["type": "text", "text": text] }
+            return ["type": "text", "text": Claude.withSkills(SkillStore.block(picked.skills), picked.rest.isEmpty ? "Please use this skill." : picked.rest)]
+        }
+    }
+
+    /// The subagents of this session for the panel: the working one first, then the newest.
+    var runs: [(id: UUID, run: SubagentRun)] {
+        let all = entries.reversed().compactMap { entry -> (id: UUID, run: SubagentRun)? in
+            if case .subagent(let run) = entry.kind { (entry.id, run) } else { nil }
+        }
+        return all.filter { $0.run.state == .working } + all.filter { $0.run.state != .working }
+    }
+
     /// "Add a skill…": reads the link and puts the review in this session, without asking Claude anything.
     func reviewSkill(_ link: String) {
         guard !working else { return }
@@ -444,6 +473,9 @@ nonisolated struct Workspace: Sendable {
             }
             working = false
             didChange?()
+            queued = sendingNow + queued
+            sendingNow = []
+            if !queued.isEmpty { send(queued.removeFirst()) }
         }
     }
 
@@ -527,6 +559,8 @@ nonisolated struct Workspace: Sendable {
 
     private func run() async {
         var cited: [Source] = [], read: [Claude.Step] = [] // the pages behind his answer, for the sources line at the end
+        // Sent now, but there was no next step (he was finishing, or you stopped him): it goes first, right after.
+        defer { queued = sendingNow + queued; sendingNow = [] }
         do {
             for _ in 0..<40 { // a safety stop, not a plan: a task rarely needs this many rounds
                 if stopRequested || Task.isCancelled {
@@ -578,7 +612,7 @@ nonisolated struct Workspace: Sendable {
                 }
                 var results: [[String: Any]] = []
                 for use in uses { results.append(await perform(use)) }
-                messages.append(["role": "user", "content": results])
+                messages.append(["role": "user", "content": results + (stopRequested || Task.isCancelled ? [] : takeSentNow())])
             }
             entries.append(Entry(kind: .notice("Bloub stopped after 40 rounds. Tell him to go on if the task isn't done.")))
         } catch {

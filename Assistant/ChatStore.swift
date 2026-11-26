@@ -148,6 +148,18 @@ private nonisolated struct Saved: Codable {
         if !text.isEmpty { queued[id, default: []].append(text) }
     }
     func unqueue(_ index: Int, in id: UUID) { if queued[id]?.indices.contains(index) == true { queued[id]?.remove(at: index) } }
+    /// Send now on a waiting message (Ben, 26 Nov): it goes first, and the answer being written is cut off; what came
+    /// so far stays.
+    func sendNow(_ index: Int, in id: UUID) {
+        guard queued[id]?.indices.contains(index) == true, let text = queued[id]?.remove(at: index) else { return }
+        queued[id]?.insert(text, at: 0)
+        if thinking.contains(id) || answering[id] != nil { stop(id) } else { sendNext(id) }
+    }
+    private func sendNext(_ id: UUID) {
+        guard let next = queued[id]?.first else { return }
+        queued[id]?.removeFirst()
+        ask(next, in: id)
+    }
     private(set) var typedOut: Set<UUID> = []       // answers that finished typing themselves: a row built again doesn't type them again
     func markTyped(_ id: UUID) { typedOut.insert(id) }
     @ObservationIgnored var skillStore = SkillStore.shared
@@ -338,7 +350,7 @@ private nonisolated struct Saved: Codable {
         }
         let model = settings.model, key = settings.key, system = Self.personality(inNotch: fromNotch) + Self.toolsGuidance + (SettingsStore.shared.lookBack ? Claude.lookBackGuidance : "") + (skill?.skills.map(\.instructions).joined() ?? "")
         func start(_ memory: String, _ chosen: [Skill]) { // then he learns from the answer, quietly, after it arrived
-            if stopping.remove(id) != nil { thinking.remove(id); return } // stopped while his memory was being read
+            if stopping.remove(id) != nil { thinking.remove(id); sendNext(id); return } // stopped while his memory was being read
             var asked = turns // notes go in front of your newest question, not into the instructions (caching)
             if let last = asked.last {
                 var content = Claude.withMemory(memory, last.content)
@@ -349,10 +361,7 @@ private nonisolated struct Saved: Codable {
             answering[id] = Task {
                 await receive(events, into: id, model: model, usedSkills: chosen.map(\.name))
                 answering[id] = nil
-                if let next = queued[id]?.first { // the next message you queued
-                    queued[id]?.removeFirst()
-                    ask(next, in: id)
-                }
+                sendNext(id) // the next message you queued
                 if let reply = chat(id)?.messages.last, reply.role == .assistant, reply.notice != true, reply.stopped != true {
                     if settings.learns, let evidence = LearningEvidence.chat(question: question, previousAnswer: turns.dropLast().last { $0.role == "assistant" }?.content, answer: reply.text) {
                         let source = MemorySource(kind: .chat, id: id.uuidString, title: chat(id)?.title ?? "Chat")

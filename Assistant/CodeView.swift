@@ -575,7 +575,10 @@ private struct SessionView: View {
             }
             TypingRow(text: $text, prompt: "Type / for commands", busy: task.working, inCode: true, here: task.skills,
                       send: { task.send(text); text = "" }, stop: { task.stop() },
-                      queue: { task.queue($0) }, queued: task.queued, unqueue: { task.unqueue($0) })
+                      queue: { task.queue($0) }, queued: task.queued, unqueue: { task.unqueue($0) },
+                      sendNow: { task.sendNow($0) }, sentNow: task.sendingNow,
+                      goesIn: task.runs.first?.run.state == .working ? "Goes in when the subagent finishes" : "Goes in after this step",
+                      takeBack: { task.takeBack(sentNow: $0) })
             CodeBar(folder: task.workspace.root, model: task.model, mode: task.mode, used: Double(task.lastRead) / 1_000_000,
                     pickModel: { task.model = $0 }, pickMode: { task.mode = $0 })
         }
@@ -740,6 +743,10 @@ struct TypingRow: View {
     var queue: ((String) -> Void)? = nil   // while he works: Return or ↵ puts your message in line
     var queued: [String] = []              // what is in line
     var unqueue: ((Int) -> Void)? = nil
+    var sendNow: ((Int) -> Void)? = nil    // Send now on a waiting message
+    var sentNow: [String] = []             // Code: pressed, waiting for his next step
+    var goesIn = ""
+    var takeBack: (Int) -> Void = { _ in }
     @FocusState private var typing: Bool
     @State private var slash = SlashController()
     @State private var dictation = Dictation()
@@ -752,7 +759,10 @@ struct TypingRow: View {
                 AttachTray(attachments: files.attachments, folder: files.folder, refused: files.refused, remove: files.remove)
                     .padding(.top, 4)
             }
-            if let unqueue { QueueTray(items: queued, remove: unqueue).padding(.top, 4) }
+            if let unqueue {
+                QueueTray(items: queued, remove: unqueue, sendNow: sendNow, sentNow: sentNow, goesIn: goesIn, takeBack: takeBack)
+                    .padding(.top, 4)
+            }
             if let problem = dictation.problem {
                 Text(problem).font(.system(size: 13)).foregroundStyle(.red).padding(.horizontal, 6)
             }
@@ -924,6 +934,12 @@ private struct EnvironmentPanel: View {
                 EnvRow(icon: "web", title: "Browser", value: sessions.browserOpen ? "Open" : "Closed",
                        help: sessions.browserOpen ? "Close the browser" : "Open the browser") { sessions.toggle(.browser) }
                 separator
+                let runs = task.runs
+                if !runs.isEmpty { // appears with the first subagent (mockup approved 26 Nov)
+                    heading("Running tasks")
+                    ForEach(runs, id: \.id) { item in TaskRow(run: item.run) { task.stopSubagent() } }
+                    separator
+                }
                 heading("Context")
                 HStack {
                     Text("\(Int((Double(used) / 10_000).rounded()))% used")
@@ -983,6 +999,79 @@ private struct EnvironmentPanel: View {
     }
 
     private var separator: some View { Divider().padding(.vertical, 14) }
+}
+
+/// A subagent in the panel: while it works, what Bloub asked it to do, with Stop; afterwards what it cost, and it opens
+/// to the task and the report.
+private struct TaskRow: View {
+    let run: CodeTask.SubagentRun
+    let stop: () -> Void
+    @State private var open = CommandLine.arguments.contains("-tasksOpen") // for pictures
+
+    var body: some View {
+        let working = run.state == .working
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 8) {
+                InkIcon(working ? "clock" : run.state == .finished ? "check" : "close", size: 13)
+                    .foregroundStyle(working ? bloubTint : run.state == .finished ? Color.green : Color.secondary)
+                    .padding(.top, 2)
+                Button { toggle() } label: {
+                    HStack(alignment: .top, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(run.name).font(.system(size: 14, weight: .medium)).multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !working { Text(ending).font(.system(size: 12.5)).foregroundStyle(.secondary) }
+                        }
+                        Spacer(minLength: 4)
+                        if !working { chevron.padding(.top, 3) }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(run.name), \(working ? "working" : ending)")
+                .accessibilityHint(open ? "Hides its task" : "Shows its task")
+                if working { Button("Stop", action: stop).buttonStyle(PillButtonStyle()).accessibilityLabel("Stop \(run.name)") }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                if open {
+                    if !working { label("Task Bloub gave it") }
+                    words(run.task)
+                    if !run.report.isEmpty {
+                        label("Its report")
+                        words(run.report)
+                    }
+                } else if working {
+                    Text(run.task).font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(2)
+                }
+                if working {
+                    Button { toggle() } label: {
+                        HStack(spacing: 4) { chevron; Text(open ? "Less" : "Whole task") }
+                            .font(.system(size: 12)).foregroundStyle(.secondary).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.leading, 21)
+        }
+        .padding(.vertical, 5)
+    }
+
+    private var chevron: some View {
+        InkIcon("chevron-right", size: 10).rotationEffect(.degrees(open ? 90 : 0)).foregroundStyle(.secondary)
+    }
+    private func toggle() { withAnimation(.spring(duration: 0.3)) { open.toggle() } }
+    private func label(_ text: String) -> some View {
+        Text(text).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 3)
+    }
+    private func words(_ text: String) -> some View {
+        Text(text).font(.system(size: 12.5)).foregroundStyle(.secondary).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+    private var ending: String {
+        let cost = run.cost > 0 ? MessageRow.price(run.cost) : ""
+        let how = run.state == .stopped ? "Stopped" : run.state == .failed ? "Didn't finish" : cost.isEmpty ? "Finished" : ""
+        return [how, cost].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }
 
 /// One line of the environment panel: an icon, what it is, and a value on the right. Lines that do something

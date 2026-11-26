@@ -540,10 +540,16 @@ final class MainWindow: NSObject, NSWindowDelegate {
             [["type": "text", "text": "I wrote release-notes.md with one line per change."]],
             [["type": "text", "text": "Done: the notes are in release-notes.md."]],
         ])
-        let task = CodeTask(workspace: Workspace(root: folder), mode: .auto, model: .opus, key: "test", caller: script.call)
+        let queued = CommandLine.arguments.contains("-queueDemo") // it stays working (its write asks), with messages waiting
+        let task = CodeTask(workspace: Workspace(root: folder), mode: queued ? .ask : .auto, model: .opus, key: "test", caller: script.call)
         code.openCode = true
         code.adopt(task)
         task.send("Finish the login fix and write the release notes")
+        if queued {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                task.queue("Also mention the logout fix"); task.queue("Keep it short"); task.sendNow(0)
+            }
+        }
         if CommandLine.arguments.contains("-subagentAllow") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 if let ask = task.entries.last(where: { if case .action(let a) = $0.kind { a.state == .asking } else { false } }) { task.answer(ask.id, yes: true) }
@@ -1115,7 +1121,8 @@ struct ChatView: View {
                       stop: { if let id = store.selected { store.stop(id) } }, files: files,
                       queue: { if let id = store.selected { store.queue($0, in: id) } },
                       queued: store.selected.flatMap { store.queued[$0] } ?? [],
-                      unqueue: { if let id = store.selected { store.unqueue($0, in: id) } })
+                      unqueue: { if let id = store.selected { store.unqueue($0, in: id) } },
+                      sendNow: { if let id = store.selected { store.sendNow($0, in: id) } })
             HStack(spacing: 12) { // under the typing row, like Code mode: model, effort, how full the memory is
                 Spacer()
                 ChipMenu(title: settings.model.name, options: AIModel.allCases.map { ($0, $0.name) }) { settings.model = $0 }

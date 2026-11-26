@@ -85,29 +85,61 @@ struct QueueButton: View {
     }
 }
 
-/// Your queued messages, above the typing box: each can be taken back.
+/// The small rimmed button inside a list: Send now, Stop.
+struct PillButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(configuration.isPressed ? 0.14 : 0.07)))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.primary.opacity(0.12), lineWidth: 1))
+            .contentShape(Rectangle())
+            .fixedSize()
+    }
+}
+
+/// Your waiting messages, above the typing box: each can be sent now or taken back.
 struct QueueTray: View {
     let items: [String]
     let remove: (Int) -> Void
+    var sendNow: ((Int) -> Void)? = nil
+    var sentNow: [String] = []            // Code: you pressed Send now, he reads them at his next step
+    var goesIn = ""                       // when that is
+    var takeBack: (Int) -> Void = { _ in }
 
     var body: some View {
-        if !items.isEmpty {
+        if !items.isEmpty || !sentNow.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                    HStack(spacing: 8) {
-                        InkIcon("return", size: 13).foregroundStyle(.secondary)
-                        Text(item).lineLimit(1).truncationMode(.tail)
-                        Spacer(minLength: 6)
-                        Button { remove(index) } label: { InkIcon("close", size: 10).frame(width: 20, height: 20).contentShape(Rectangle()) }
-                            .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Take back this queued message")
-                    }
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(.secondary)
+                ForEach(Array(sentNow.enumerated()), id: \.offset) { index, item in
+                    row(item, remove: { takeBack(index) }) { Text(goesIn).font(.system(size: 12.5)).foregroundStyle(bloubTint) }
                 }
-                Text("Sent when he is done").font(.system(size: 12)).foregroundStyle(.tertiary)
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    row(item, remove: { remove(index) }) {
+                        if let sendNow {
+                            Button("Send now") { sendNow(index) }.buttonStyle(PillButtonStyle()).growsOnHover()
+                                .accessibilityLabel("Send now: \(item)")
+                        }
+                    }
+                }
+                if !items.isEmpty { Text("Sent when he is done").font(.system(size: 12)).foregroundStyle(.tertiary) }
             }
             .padding(.horizontal, 6)
             .padding(.bottom, 2)
         }
+    }
+
+    private func row(_ item: String, remove: @escaping () -> Void, @ViewBuilder trailing: () -> some View) -> some View {
+        HStack(spacing: 8) {
+            InkIcon("return", size: 13).foregroundStyle(.secondary)
+            Text(item).lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary)
+            Spacer(minLength: 6)
+            trailing()
+            Button(action: remove) { InkIcon("close", size: 10).frame(width: 20, height: 20).contentShape(Rectangle()) }
+                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Take back this queued message")
+        }
+        .font(.system(size: 13.5))
+        .frame(minHeight: 24)
     }
 }

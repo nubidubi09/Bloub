@@ -1220,6 +1220,67 @@ import PDFKit
         #expect(task.queued.isEmpty)
     }
 
+    @Test func sendNowGoesInAtHisNextStep() async {
+        let claude = ScriptedClaude([[["type": "tool_use", "id": "t1", "name": "write_file", "input": ["path": "a.txt", "content": "x"]]],
+                                     [["type": "text", "text": "both done"]], [["type": "text", "text": "later done"]]], pause: .zero)
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .ask, model: .sonnet, key: "k", caller: claude.call)
+        task.budget = budget()
+        task.send("first")
+        await until { task.entries.contains { if case .action(let a) = $0.kind { a.state == .asking } else { false } } }
+        task.queue("later")
+        task.queue("also this")
+        task.sendNow(1)
+        #expect(task.queued == ["later"] && task.sendingNow == ["also this"] && claude.sent.count == 1) // nothing is cut off
+        if let ask = actions(task).first { task.answer(ask.id, yes: true) }
+        await until { claude.sent.count == 3 && !task.working }
+        let step = ((claude.sent[1]["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]]) ?? []
+        #expect(step.compactMap { $0["type"] as? String } == ["tool_result", "text"] && step.last?["text"] as? String == "also this")
+        let said = task.entries.compactMap { if case .you(let t) = $0.kind { t } else { nil } }
+        #expect(said == ["first", "also this", "later"] && task.sendingNow.isEmpty && task.queued.isEmpty)
+    }
+
+    @Test func sendNowDuringHisLastAnswerGoesFirstAndCanBeTakenBack() async {
+        let claude = ScriptedClaude([[["type": "text", "text": "one"]], [["type": "text", "text": "two"]], [["type": "text", "text": "three"]]], pause: .zero)
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.budget = budget()
+        task.send("first") // these run before he gets his first answer
+        task.queue("taken back")
+        task.sendNow(0)
+        task.takeBack(sentNow: 0)
+        task.queue("later")
+        task.queue("urgent")
+        task.sendNow(1)
+        await until { claude.sent.count == 3 && !task.working }
+        let said = task.entries.compactMap { if case .you(let t) = $0.kind { t } else { nil } }
+        #expect(said == ["first", "urgent", "later"])
+    }
+
+    @Test func chatSendNowCutsTheAnswerOffAndGoesFirst() async {
+        nonisolated(unsafe) var asked: [String] = []
+        let s = ChatStore(file: tempFolder().appending(path: "c.json")) { _, _, turns, _ in
+            asked.append(turns.last?.content ?? "")
+            let first = asked.count == 1
+            return AsyncThrowingStream { go in
+                Task {
+                    go.yield(.text(first ? "half" : "ok"))
+                    if first { try? await Task.sleep(for: .seconds(20)) } // still writing
+                    go.yield(.usage(input: 5, output: 2)); go.finish()
+                }
+            }
+        }
+        s.budget = budget()
+        let id = s.newChat()
+        s.ask("first", in: id)
+        s.queue("second", in: id)
+        s.queue("urgent", in: id)
+        for _ in 0..<100 where s.chat(id)?.messages.count != 2 { try? await Task.sleep(for: .milliseconds(20)) }
+        s.sendNow(1, in: id)
+        for _ in 0..<300 where asked.count < 3 || s.isBusy(id) { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(asked == ["first", "urgent", "second"])
+        let half = s.chat(id)?.messages.first { $0.role == .assistant }
+        #expect(half?.text == "half" && half?.stopped == true)
+    }
+
     @Test func chatSendsQueuedMessagesOneByOne() async {
         nonisolated(unsafe) var asked: [String] = []
         let s = ChatStore(file: tempFolder().appending(path: "c.json")) { _, _, turns, _ in
