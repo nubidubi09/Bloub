@@ -18,9 +18,9 @@ An AI assistant for the Mac. He lives in the notch and has a full app window wit
 Bloub is a small cloud with eyes, written in Swift, and runs on Claude with your own API key.
 
 <p align="center">
-  <a href="docs/images/demo.mp4"><img src="docs/images/demo.webp" alt="A 45-second walkthrough: Bloub notices an unstarted talk, writes the outline and asks; the notch, a long chat, code, browser, subagents, connectors, memory and approvals" width="100%"></a>
+  <a href="https://nubidubi09.github.io/Bloub/"><img src="docs/images/demo.webp" alt="A 45-second walkthrough: Bloub notices an unstarted talk, writes the outline and asks; the notch, a long chat, code, browser, subagents, connectors, memory and approvals" width="100%"></a>
 </p>
-<p align="center"><sub>45 seconds, animated from the app's screens. <a href="docs/images/demo.mp4">Watch it in full quality</a>.</sub></p>
+<p align="center"><sub>45 seconds, animated from the app's screens. <a href="https://nubidubi09.github.io/Bloub/">Watch it in full quality</a>.</sub></p>
 
 <table>
 <tr><td><b>Works before you ask</b></td><td>Looks at your calendar and chats on his own, prepares what you need and asks when something is missing</td></tr>
@@ -218,6 +218,8 @@ Its limits, so you know them:
   ID are in the Keychain.
 - No analytics, no account.
 
+The full text: [privacy policy](PRIVACY.md) and [terms of use](TERMS.md).
+
 ## Build it in Xcode
 
 ```bash
@@ -252,6 +254,8 @@ xcodebuild test -project Assistant.xcodeproj -scheme Assistant -only-testing:Ass
 Bloub is built by Ben together with Claude Code and GitHub Copilot, one small step at a time.
 
 If you like the little cloud, a ⭐ on this repo helps others find him.
+
+Want to help? Read [CONTRIBUTING.md](CONTRIBUTING.md). Found a security problem? See [SECURITY.md](SECURITY.md).
 
 ## Licence
 
