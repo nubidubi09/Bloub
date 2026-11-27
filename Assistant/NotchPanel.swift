@@ -39,9 +39,16 @@ final class NotchPanel: NSPanel {
         level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         let hosting = NSHostingView(rootView: NotchView(model: model, onToggle: { [weak self] in self?.toggle() },
-                                                        onOpenApp: { [weak self] in self?.openInApp() }))
+                                                        onOpenApp: { [weak self] in self?.openInApp() },
+                                                        onSeeNews: { [weak self] in self?.collapse(); self?.onOpenActivity() }))
         hosting.sizingOptions = [] // the window's size is set here, never by SwiftUI
         contentView = hosting
+        model.onAnswer = { [weak self] words, item in
+            guard let self, !Autopilot.shared.overLimit else { return } // the card says so; your words stay
+            model.text = ""
+            collapse()
+            Task { await Autopilot.shared.answer(words, to: item) }
+        }
         orderFrontRegardless()
         installMouseWatchers()
         listener.keepsReady = true
@@ -171,7 +178,16 @@ final class NotchPanel: NSPanel {
     #if DEBUG
     /// For pictures (`-notchShot listening|thinking`): no microphone, no real Claude.
     func debugShot(_ what: String) {
-        if what == "listening" {
+        if what == "news" || what == "ask" { // with -autonomyDemo: he brings you something, or asks you
+            open(takingKeys: false)
+            model.news = Autopilot.shared.items.first { what == "news" || $0.asking }
+        } else if what == "question" { // with -connectorDemo -connectorAsk: a tool waits for your OK
+            let id = model.store.newChat()
+            model.store.ask("Put the meeting points into a new Notion page", in: id, fromNotch: true)
+            if CommandLine.arguments.contains("-calendarAsk") { ConnectorsDemo.askEvents(.shared, chat: id) }
+            open(takingKeys: false, chat: id) // a picture must not take your typing
+            ConnectorsDemo.ask(.shared, chat: id)
+        } else if what == "listening" {
             open(takingKeys: false)
             model.listening = true
             model.micLevel = 0.7
@@ -243,6 +259,15 @@ final class NotchPanel: NSPanel {
     }
     #endif
 
+    /// Bloub brings you something he did on his own: the notch opens on it, unless you are using it.
+    func announce(_ item: ActivityItem) {
+        guard !model.isOpen else { return }
+        open(takingKeys: false)
+        model.news = item
+    }
+
+    var onOpenActivity: () -> Void = {}
+
     /// From the left-edge sidebar: the notch opens on that chat's last question and answer, ready for your reply.
     func show(chat: UUID) {
         open(chat: chat)
@@ -253,6 +278,8 @@ final class NotchPanel: NSPanel {
         ignoresMouseEvents = false
         if takingKeys { makeKeyAndOrderFront(nil) } else { orderFrontRegardless() }
         model.greetBig = model.closedAt.map { Date.now.timeIntervalSince($0) > 600 } ?? true // away 10 min: big hello
+        let chat = chat ?? (model.request == nil ? nil : model.chatID) // a question of the notch's chat still waits: back to it
+        model.news = nil
         model.broughtBack = model.store.chat(chat)?.messages.last?.id
         model.chatID = chat // nil: each opening starts fresh; earlier chats wait in the app and the sidebar
         withAnimation(.spring(duration: 0.5, bounce: 0.22)) {
@@ -357,6 +384,8 @@ final class NotchPanel: NSPanel {
     var text = ""
     let store: ChatStore
     var chatID: UUID? // the chat this opening of the notch belongs to; nil until you ask something
+    var news: ActivityItem? // what Bloub brought you on his own
+    var onAnswer: (String, UUID) -> Void = { _, _ in } // your answer to the question he brought
     var broughtBack: UUID? // the newest message of a chat picked in the sidebar: it is there at once, not typed out
     var lastTyped = Date.distantPast
     var closedAt: Date?
@@ -376,6 +405,8 @@ final class NotchPanel: NSPanel {
         return last.text
     }
     var thinking: Bool { store.isThinking(chatID) }
+    /// A connector's tool waiting for your OK in this chat.
+    var request: ConnectorStore.Request? { store.connectors.requests.first { $0.chat == chatID } }
     /// The answer shown was there before this opening.
     var answerIsOld: Bool { broughtBack != nil && store.chat(chatID)?.messages.last?.id == broughtBack }
     /// The answer just arrived: Bloub reacts to it instead of greeting.
@@ -404,6 +435,10 @@ final class NotchPanel: NSPanel {
     /// Sends your question with what Bloub sees: the screenshots taken while you talked, or one of the screen now.
     func send(images: [Data]? = nil) {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let news, news.asking, self.question == nil { // this answers him, it doesn't start a chat
+            if !question.isEmpty { onAnswer(question, news.id) }
+            return
+        }
         guard !question.isEmpty, !store.isBusy(chatID) else { sending = false; return } // one question at a time, or the answers get mixed up
         let id = chatID ?? store.newChat()
         let place = Screen.underPointer()

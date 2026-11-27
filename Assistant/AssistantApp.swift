@@ -12,7 +12,7 @@ import os
 /// Tests and the debug launch switches never touch your key or ask for permissions.
 #if DEBUG
 nonisolated let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutBrowser", "-layoutCommands", "-layoutCustomize", "-browserDemo", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar", "-attachDemo", "-enterDemo", "-menuDemo", "-notchShot", "-micTest", "-sidebarChats", "-sidebarShot"].contains($0) }
+    || CommandLine.arguments.contains { ["-cycleNotch", "-sendNotch", "-openApp", "-openSettings", "-openSidebarSettings", "-layoutWindow", "-layoutFull", "-layoutCode", "-layoutCodeNew", "-layoutCodeFull", "-layoutBrowser", "-layoutCommands", "-layoutCustomize", "-browserDemo", "-layoutChat", "-layoutSettings", "-layoutMemory", "-layoutSidebar", "-askDelete", "-flipSidebar", "-dragSidebar", "-attachDemo", "-enterDemo", "-menuDemo", "-notchShot", "-micTest", "-sidebarChats", "-sidebarShot", "-connectorDemo", "-autonomyTrial", "-autonomyDemo", "-layoutActivity"].contains($0) }
 #else
 nonisolated let isTestRun = false // the shipped app has no test switches
 #endif
@@ -59,6 +59,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     go.yield(.question("Should I plan it with you first, or just start building?", options: ["Plan first", "Just build it"]))
                     go.yield(.usage(input: 50, output: 20)); go.finish(); return
                 }
+                if args.contains("-calendarAsk") { go.yield(.step(.connector("Used Mac Calendar · Read events"))); return } // waits at the new events
+                if args.contains("-connectorAsk") { // he searched, and now waits at a tool question
+                    go.yield(.step(.connector("Used Notion · Search")))
+                    return
+                }
                 if args.contains("-historyDemo") { // he looked back through your history (H5), for its picture
                     go.yield(.step(.lookedBack(query: "token refresh", hits: [
                         HistoryHit(kind: .session, id: UUID().uuidString, title: "walk-app: fix login", date: .now, snippet: "…ran swift test after the token refresh change and it passed; refresh runs before every request…", folder: "walk-app"),
@@ -71,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     go.yield(.text("This function adds two numbers and returns the sum."))
                     go.yield(.usage(input: 50, output: 20)); go.finish(); return
                 }
+                if skillDemo == "written" { go.yield(.saveSkill("---\nname: explain-code\ndescription: Explain code with a tiny example\n---\nSay what it does, then show one example.\n")); go.yield(.usage(input: 50, output: 5)); go.finish(); return }
                 if skillDemo != nil { go.yield(.installSkill("github.com/acme/skills/tree/main/skills/explain-code")); go.yield(.usage(input: 50, output: 5)); go.finish(); return }
                 if search || live { // a web search answer (P4a), finished or caught halfway, for its pictures
                     go.yield(.thinking("The question is about today's height, which changed when new antennas were added. "))
@@ -117,6 +123,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        // The goal test: no window, no notch, no microphone. It writes its report and quits.
+        if let i = CommandLine.arguments.firstIndex(of: "-autonomyTrial"), CommandLine.arguments.indices.contains(i + 1) {
+            let folder = URL(fileURLWithPath: CommandLine.arguments[i + 1])
+            Task {
+                await AutopilotTrial.run(into: folder)
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        #endif
         NSApp.appearance = SettingsStore.shared.appearance.look // light, dark, or like the Mac
         // Only one Bloub: a second copy (started twice, or another build) hands over to the older one and quits.
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
@@ -143,8 +160,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .other: notch.otherShortcut()
             }
         }
+        // Bloub on his own (off until you switch him on in Settings): what he reads from the app, and how he tells you.
+        let pilot = Autopilot.shared, chats = store
+        pilot.world.chats = { [weak mainWindow] in chats.historyDocs() + (mainWindow?.sessionDocs ?? []) }
+        pilot.world.announce = { [weak notch] item in
+            notch?.announce(item)
+            if !isTestRun { Banners.shared.post(item) }
+        }
+        notch.onOpenActivity = { mainWindow.showActivity() }
+        chats.finished = { pilot.changed(after: .seconds(120)) }
+        mainWindow.whenSessionsFinish { pilot.changed(after: .seconds(120)) }
+        if !isTestRun {
+            Banners.shared.open = { mainWindow.showActivity() }
+            Banners.shared.start()
+            pilot.start()
+        }
         #if DEBUG
+        if CommandLine.arguments.contains("-autonomyDemo") { AutopilotDemo.seed(pilot) }
         if CommandLine.arguments.contains("-sidebarChats") || CommandLine.arguments.contains("-sidebarShot") { SidebarDemo.seed(store) }
+        if CommandLine.arguments.contains("-connectorDemo") {
+            ConnectorsDemo.seed(.shared)
+            if CommandLine.arguments.contains("-openApp"), CommandLine.arguments.contains("-connectorAsk") { // a waiting question to try by hand
+                let id = store.newChat()
+                store.selected = id
+                store.ask("Put the meeting points into a new Notion page", in: id)
+                ConnectorsDemo.ask(.shared, chat: id)
+            }
+        }
         if CommandLine.arguments.contains("-sidebarShot"), let sidebar { SidebarDemo.shoot(sidebar, notch) }
         if CommandLine.arguments.contains("-suggestionDemo") { SuggestionDemo.seed() } // suggestions and a skill's history, for their pictures
         if CommandLine.arguments.contains("-cycleNotch") { // lets a test open and close the notch without a click
@@ -218,6 +260,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             store.selected = id
             let args = CommandLine.arguments
             store.ask(args.firstIndex(of: "-ask").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } ?? "Hi Bloub, what can you do?", in: id)
+            if args.contains("-connectorAsk") { ConnectorsDemo.ask(.shared, chat: id) }
+            if args.contains("-calendarAsk") { ConnectorsDemo.askEvents(.shared, chat: id) }
             if args.contains("-queueDemo") { store.queue("I have no time on Tuesday", in: id) } // with -endlessAnswer: waiting
             mainWindow.show()
             mainWindow.checkLayout(fullScreen: false, name: "chat")
@@ -230,6 +274,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("-browserDemo") { // the same, left open for Ben to try (test mode: no real Claude)
             mainWindow.demoBrowser()
             mainWindow.show()
+        }
+        if CommandLine.arguments.contains("-layoutActivity") {
+            mainWindow.demoActivity()
+            mainWindow.checkLayout(fullScreen: false, name: "activity")
         }
         if CommandLine.arguments.contains("-layoutCustomize") {
             mainWindow.demoCustomize()

@@ -11,6 +11,7 @@ import SwiftUI
         case addSkill // a GitHub link to a skill
         case deleteAllChats
         case subSession(UUID) // "New sub-session…" under this Code session
+        case allowAll(UUID)   // every tool of this connector without asking
     }
 
     var hovered: Target?           // set by the sidebar rows as the pointer moves over them
@@ -19,14 +20,22 @@ import SwiftUI
     var text = ""                  // what is typed into a dialog
     private(set) var closes = 0    // a new number rebuilds the menu layer, so nothing that was closed can stay drawn
     var settings: SettingsPage? {  // Settings open in the window on this page; nil = the chats
-        didSet { if settings != nil { memory = false; customize = false } }
+        didSet { if settings != nil { memory = false; page = nil } }
     }
     var memory = false {           // Memory open in the window, like Settings: its folders on the left, a page on the right
-        didSet { if memory { settings = nil; customize = false } }
+        didSet { if memory { settings = nil; page = nil } }
     }
-    var customize = false {        // the Customize page: skills, connectors and plugins
-        didSet { if customize { settings = nil; memory = false } }
+    var customizeTab = CustomizeView.Tab.skills // which tab Customize opens on, once
+    /// A page in the window's main area, beside your chats or sessions: one at a time.
+    enum Page { case customize, activity }
+    var page: Page? {
+        didSet { if page != nil { settings = nil; memory = false } }
     }
+    var customize: Bool {          // the Customize page: skills, connectors and plugins; `false` closes any page
+        get { page == .customize }
+        set { page = newValue ? .customize : nil }
+    }
+    var activity: Bool { page == .activity } // what Bloub did on his own
     var memoryQuery = ""           // Memory's search
     var memoryPage: String?        // the page Memory shows (its slug); nil = the first one
     var memoryProject: String?     // H1: the project folder's path whose memory is open; nil = your own memory
@@ -334,6 +343,12 @@ struct GlassDialog: View {
                 SubSessionForm(draft: Binding(get: { code.subDraft(id) }, set: { code.subDrafts[id] = $0 }),
                                firstFolder: code.all.first { $0.id == id }?.workspace.root.path ?? "")
                 Text("You write it: nothing is sent until Start.").font(.system(size: 13)).foregroundStyle(.secondary)
+            } else if case .allowAll(let id) = ask {
+                let connector = ConnectorStore.shared.connector(id)
+                Text(connector?.kind == .calendar ? "Bloub could then read your events without asking you. Adding events still shows them to you first." :
+                     "Bloub could then read, change and delete things in \(connector?.name ?? "it") without asking you."
+                     + (connector?.service?.movesMoney == true ? " That includes payments and anything else that moves money." : ""))
+                    .font(.system(size: 15)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if case .addSkill = ask {
                 GlassField(title: "github.com/owner/repo/…", text: $overlays.text)
                     .focused($typing)
@@ -351,7 +366,7 @@ struct GlassDialog: View {
                     .keyboardShortcut(.cancelAction)
                     .buttonStyle(SolidButtonStyle())
                 Button(confirmTitle, action: confirm)
-                    .keyboardShortcut(isForm ? nil : .defaultAction) // Return in a long brief must not start it
+                    .keyboardShortcut(isForm || isAllowAll ? nil : .defaultAction) // Return must not start a long brief or allow all
                     .buttonStyle(SolidButtonStyle(prominent: true, destructive: isDelete))
                     .disabled(emptyBrief)
             }
@@ -371,6 +386,7 @@ struct GlassDialog: View {
 
     private var isSessionDelete: Bool { if case .deleteSession = ask { true } else { false } }
     private var isForm: Bool { if case .subSession = ask { true } else { false } }
+    private var isAllowAll: Bool { if case .allowAll = ask { true } else { false } }
     private var emptyBrief: Bool {
         guard case .subSession(let id) = ask else { return false }
         return code.subDraft(id).brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -383,6 +399,7 @@ struct GlassDialog: View {
         case .subSession(let id): "New sub-session of \u{201C}\(code.all.first { $0.id == id }?.title ?? "")\u{201D}"
         case .renameSession: "Rename session"
         case .addSkill: "Add a skill"
+        case .allowAll(let id): "Allow all \(ConnectorStore.shared.connector(id)?.tools.count ?? 0) \(ConnectorStore.shared.connector(id)?.name ?? "") tools?"
         case .deleteAllChats: "Delete all your chats?"
         case .deleteSession: "Delete this session?"
         case .newSection, .newSessionSection: "New section"
@@ -401,6 +418,7 @@ struct GlassDialog: View {
         case .newSection, .newSessionSection: "Create"
         case .addSkill: "Read it"
         case .subSession: "Start"
+        case .allowAll: "Allow all"
         default: "Save"
         }
     }
@@ -427,6 +445,7 @@ struct GlassDialog: View {
             case .renameSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.rename(task, to: name) }
             case .deleteSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.delete(task) }
             case .subSession(let id): code.startDrafted(id)
+            case .allowAll(let id): ConnectorStore.shared.setAll(.allow, in: id)
             case .deleteMemory(let slug?, let project): Overlays.memory(of: project).delete(slug)
             case .deleteMemory(nil, let project): Overlays.memory(of: project).forgetAll()
             }

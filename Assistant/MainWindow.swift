@@ -41,6 +41,13 @@ final class MainWindow: NSObject, NSWindowDelegate {
             if overlays.settings == nil { overlays.settings = .profile }
         }
         if window == nil { make() }
+        #if DEBUG
+        if CommandLine.arguments.contains("-quiet") { // pictures: the window opens behind yours, your typing stays where it is
+            window?.orderBack(nil)
+            if CommandLine.arguments.contains("-tall"), let window { window.setFrame(NSRect(x: window.frame.minX, y: 0, width: window.frame.width, height: 2000), display: true) } // the whole page
+            return windowDidResize(Notification(name: NSWindow.didResizeNotification))
+        }
+        #endif
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
         windowDidResize(Notification(name: NSWindow.didResizeNotification)) // also measures the title bar
@@ -53,7 +60,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 660),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                          backing: .buffered, defer: false)
-        w.title = "Assistant"
+        w.title = "Bloub"
         w.titleVisibility = .hidden // like Claude: no title, our own row of buttons next to the traffic lights
         w.toolbar = NSToolbar(identifier: "main") // an empty toolbar gives the taller title bar with centred traffic lights
         w.toolbarStyle = .unified
@@ -65,7 +72,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         hosting.sceneBridgingOptions = [] // SwiftUI adds nothing to the title bar; the row is ours
         w.contentView = hosting
         w.center()
-        w.setFrameAutosaveName("MainWindow")
+        if !isTestRun { w.setFrameAutosaveName("MainWindow") } // test windows never change your saved window size
         w.delegate = self
         window = w
         place.window = w
@@ -121,6 +128,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func checkLayout(fullScreen: Bool, name: String? = nil) {
         guard let w = window else { return }
         if fullScreen { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { w.toggleFullScreen(nil) } }
+        if CommandLine.arguments.contains("-narrow") { // the smallest the window gets
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { w.setFrame(NSRect(origin: w.frame.origin, size: w.minSize), display: true) }
+        }
         var wait = name == "codenew" ? 3.2 : name == "browser" ? 3.4 : fullScreen ? 4
             : CommandLine.arguments.contains("-richAnswer") ? 6 : 1.5 // codenew: Bloub has peeked up; rich: typed out; browser: he looks
         let args = CommandLine.arguments
@@ -134,6 +144,11 @@ final class MainWindow: NSObject, NSWindowDelegate {
             if let frame = w.contentView?.superview, let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
                 frame.cacheDisplay(in: frame.bounds, to: rep) // the whole window with its title bar
                 try? rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "\(name).png"))
+            }
+            if let popover = NSApp.windows.first(where: { $0 !== w && $0.isVisible && String(describing: type(of: $0)).contains("Popover") }),
+               let view = popover.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "\(name)-popover.png"))
             }
             let facts: [String: Any] = ["fullScreen": w.styleMask.contains(.fullScreen), "window": w.contentView?.bounds.height ?? 0,
                                         "searchTop": WindowProbe.top(name: name == "memory" ? "memory-search" : "search") ?? -1,
@@ -151,6 +166,16 @@ final class MainWindow: NSObject, NSWindowDelegate {
         }
     }
     #endif
+
+    /// Opens the Activity page (the notch's "See it", a banner).
+    func showActivity() {
+        overlays.page = .activity
+        show()
+    }
+
+    /// Every Code session, for Bloub on his own.
+    var sessionDocs: [HistoryDoc] { code.allDocs() }
+    func whenSessionsFinish(_ then: @escaping () -> Void) { code.finished = then }
 
     #if DEBUG
     /// Code mode self-test: a stand-in Claude in a temporary folder (ask first) writes a note, which the test allows,
@@ -171,6 +196,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         code.openCode = true
         code.terminalOpen = true
         code.adopt(task)
+        if CommandLine.arguments.contains("-connectorAsk") { ConnectorsDemo.ask(task.connectors, chat: task.id) } // a tool question in Code
         if CommandLine.arguments.contains("-hoverDots") { overlays.hovered = .session(task.id) } // the row as it looks pointed at
         task.send("Fix the typo in hello.txt and leave me a note.")
         let args = CommandLine.arguments
@@ -684,11 +710,33 @@ final class MainWindow: NSObject, NSWindowDelegate {
         code.openCode = true
         overlays.customize = true
         show()
+        scrollForPicture()
+    }
+
+    private func scrollForPicture() { // pictures further down a page: -scroll 700
+        let args = CommandLine.arguments
+        if isTestRun, let i = args.firstIndex(of: "-scroll"), args.indices.contains(i + 1), let y = Double(args[i + 1]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                func scrolls(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls) }
+                guard let content = self?.window?.contentView,
+                      let page = scrolls(content).max(by: { $0.frame.width < $1.frame.width }) else { return } // the page, not the sidebar
+                let end = max(0, (page.documentView?.frame.height ?? 0) - page.contentView.bounds.height)
+                page.contentView.scroll(to: NSPoint(x: 0, y: min(y, end)))
+                page.reflectScrolledClipView(page.contentView)
+            }
+        }
+    }
+
+    func demoActivity() {
+        showActivity()
+        scrollForPicture()
     }
 
     func demoSettings(_ page: SettingsPage) {
         overlays.settings = page
         show()
+        if isTestRun, CommandLine.arguments.contains("-askAllowAll"), let first = ConnectorStore.shared.all.first { overlays.ask(.allowAll(first.id)) } // its confirmation
+        scrollForPicture()
     }
 
     func demoSidebarSettings() {
@@ -835,7 +883,7 @@ struct MainView: View {
                 .overlay(alignment: .topTrailing) {
                     if sidebarPreferences.position == .right { rightModePicker }
                 }
-            if overlays.settings == nil && !overlays.memory && !overlays.customize { FloatingBloub(place: place) } // over everything but the menus
+            if overlays.settings == nil && !overlays.memory && overlays.page == nil { FloatingBloub(place: place) } // over everything but the menus
             OverlayLayer(store: store, code: code, overlays: overlays)
         }
         .onChange(of: store.selected) { history.visit(store.selected) }
@@ -855,6 +903,8 @@ struct MainView: View {
             slash.toggleBrowser = { if code.current != nil { code.toggle(.browser) } }
             slash.toggleTerminal = { if code.current != nil { code.toggle(.terminal) } }
             slash.addSkill = { overlays.ask(.addSkill, text: "") }
+            slash.openConnectors = { withAnimation(.spring(duration: 0.35)) { overlays.customizeTab = .connectors; overlays.customize = true } }
+            slash.discuss = { item in withAnimation(.spring(duration: 0.35)) { overlays.page = nil; let id = store.discuss(item); mode = .chat; store.selected = id } }
             overlays.sourceExists = { source in // a fact's source: does that chat or session still exist?
                 guard let id = UUID(uuidString: source.id) else { return false }
                 return source.kind == .chat ? store.chat(id) != nil : code.all.contains { $0.id == id }
@@ -863,6 +913,7 @@ struct MainView: View {
                 guard let id = UUID(uuidString: source.id) else { return }
                 withAnimation(.spring(duration: 0.35)) {
                     overlays.memory = false
+                    overlays.customize = false
                     if source.kind == .chat { mode = .chat; store.selected = id }
                     else if let task = code.all.first(where: { $0.id == id }) { mode = .code; code.current = task }
                 }
@@ -954,6 +1005,7 @@ struct MainView: View {
         withAnimation(.spring(duration: 0.35)) {
             overlays.settings = nil
             overlays.memory = false
+            overlays.customize = false
             mode = .chat
             store.selected = id
         }
@@ -987,7 +1039,9 @@ struct MainView: View {
             ZStack {
                 Backdrop()
                 Group {
-                    if overlays.customize {
+                    if overlays.activity {
+                        ActivityPage(overlays: overlays)
+                    } else if overlays.customize {
                         CustomizeView(overlays: overlays)
                     } else if overlays.memory {
                         MemoryPageView(brain: .shared, overlays: overlays)
@@ -1001,7 +1055,7 @@ struct MainView: View {
                         }
                     }
                 }
-                .padding(.top, mode == .code && overlays.settings == nil && !overlays.memory && !overlays.customize ? 0 : rowRoom)
+                .padding(.top, mode == .code && overlays.settings == nil && !overlays.memory && overlays.page == nil ? 0 : rowRoom)
                 .environment(\.layoutDirection, .leftToRight)
             }
         }
@@ -1123,14 +1177,23 @@ struct ChatView: View {
                                     .transition(.modifier(active: Settle(progress: 0, anchor: .bottom, rise: 16),
                                                           identity: Settle(progress: 1, anchor: .bottom, rise: 16)))
                             }
+                            let questions = store.connectors.requests.filter { $0.chat == chat.id } // tools waiting for your OK
                             if store.isThinking(chat.id) {
                                 if let steps = store.liveSteps[chat.id], !steps.isEmpty { // what he's doing on the web, as it happens
                                     WebSteps(steps: steps, live: true).padding(.leading, MessageRow.gutter)
                                 }
-                                ThinkingDots(ink: .primary) // floating Bloub sits beside the dots while he thinks
-                                    .background(WindowProbe(name: "home"))
+                                if questions.isEmpty {
+                                    ThinkingDots(ink: .primary) // floating Bloub sits beside the dots while he thinks
+                                        .background(WindowProbe(name: "home"))
+                                        .padding(.leading, MessageRow.gutter)
+                                        .id("thinking")
+                                }
+                            }
+                            ForEach(questions) { request in
+                                ToolRequestCard(request: request, store: store.connectors)
+                                    .background { if store.isThinking(chat.id) { WindowProbe(name: "home") } } // he waits beside it
                                     .padding(.leading, MessageRow.gutter)
-                                    .id("thinking")
+                                    .id(request.id)
                             }
                         }
                         .frame(maxWidth: 720, alignment: .leading)
@@ -1145,6 +1208,13 @@ struct ChatView: View {
                         guard let last = chat.messages.last, last.role == .user else { return }
                         withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(last.id, anchor: .top) }
                     }
+                    .onChange(of: store.connectors.requests.first { $0.chat == chat.id }?.id, initial: true) { _, id in // the question comes into view
+                        guard let id else { return }
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(250)) // once its row is there, also when you open the chat
+                            withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(id, anchor: .bottom) }
+                        }
+                    }
                 }
             }
             input
@@ -1158,7 +1228,8 @@ struct ChatView: View {
                       queue: { if let id = store.selected { store.queue($0, in: id) } },
                       queued: store.selected.flatMap { store.queued[$0] } ?? [],
                       unqueue: { if let id = store.selected { store.unqueue($0, in: id) } },
-                      sendNow: { if let id = store.selected { store.sendNow($0, in: id) } })
+                      sendNow: { if let id = store.selected { store.sendNow($0, in: id) } },
+                      plug: store.plug(store.selected))
             HStack(spacing: 12) { // under the typing row, like Code mode: model, effort, how full the memory is
                 Spacer()
                 ModelMenu(model: settings.model) { settings.model = $0 }
@@ -1179,6 +1250,7 @@ struct ChatView: View {
         guard !question.isEmpty || !pending.isEmpty, !store.isBusy(store.selected) else { return } // one question at a time
         let id = store.selected ?? store.newChat()
         let attachments = pending
+        if store.selected == nil { store.keepHomeSwitches(in: id) }
         store.setDraft(store.selected, "") // sent: the draft of where you were (the home screen, or this chat) is gone
         withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
             store.selected = id

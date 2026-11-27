@@ -8,8 +8,10 @@ struct NotchView: View {
     @Bindable var model: NotchModel
     let onToggle: () -> Void
     let onOpenApp: () -> Void
+    var onSeeNews: () -> Void = {}
     @FocusState private var typing: Bool
     @State private var conversationHeight: CGFloat = 0
+    @State private var requestHeight: CGFloat = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -20,7 +22,7 @@ struct NotchView: View {
 
     var body: some View {
         let open = model.isOpen
-        let pill = open && (model.thinking || model.listening || model.sending) // the real notch, only stretched (mockup approved 26 Nov)
+        let pill = open && model.request == nil && (model.thinking || model.listening || model.sending) // the real notch, only stretched (mockup approved 26 Nov)
         let flare = pill ? NotchModel.pillFlare : NotchModel.flare
         let radius: CGFloat = pill ? NotchModel.pillRadius : open ? 30 : 10
         VStack(spacing: 0) {
@@ -31,7 +33,16 @@ struct NotchView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     band
                     if let question = model.question { conversation(question) }
-                    input
+                    if let news = model.news, model.question == nil {
+                        NewsCard(item: news, model: model, typing: $typing, see: onSeeNews, later: onToggle)
+                            .padding(.horizontal, Self.textInset - 14).padding(.bottom, 6)
+                    }
+                    if let request = model.request { // a tool waits for your OK: it stays in sight above the typing row
+                        ToolRequestCard(request: request, store: model.store.connectors, notch: true)
+                            .padding(.horizontal, Self.textInset - 14)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { requestHeight = $0 }
+                    }
+                    if !(model.news?.asking == true && model.question == nil) { input } // a question brings its own field
                 }
                 .padding(.bottom, Self.bottomPadding)
                 .transition(reduceMotion ? .identity : .modifier(active: Settle(progress: 0, anchor: .top), identity: Settle(progress: 1, anchor: .top)))
@@ -84,14 +95,17 @@ struct NotchView: View {
         .frame(height: model.notch.height)
     }
 
-    private var room: CGFloat { model.maxHeight - model.bandHeight - NotchModel.rowHeight - Self.bottomPadding }
+    private var room: CGFloat { // what is left for the conversation
+        max(0, model.maxHeight - model.bandHeight - NotchModel.rowHeight - Self.bottomPadding - (model.request == nil ? 0 : requestHeight))
+    }
 
     /// Where the end of your text is, seen from Bloub's home spot (points, y down). Nil while the row is empty.
     private var caret: CGVector? {
         guard !model.text.isEmpty else { return nil }
         let width = NSAttributedString(string: model.text, attributes: [.font: Self.font]).size().width
         let x = Self.textInset + min(width, NotchModel.barWidth - 2 * Self.textInset)
-        let y = model.bandHeight + (model.question == nil ? 0 : min(conversationHeight, room)) + NotchModel.rowHeight / 2
+        let y = model.bandHeight + (model.question == nil ? 0 : min(conversationHeight, room)) + (model.request == nil ? 0 : requestHeight)
+            + NotchModel.rowHeight / 2
         return CGVector(dx: x - model.home.x, dy: y - model.home.y)
     }
 

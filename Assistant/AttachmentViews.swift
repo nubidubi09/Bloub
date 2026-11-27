@@ -1,8 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The + in the typing row: choose files to attach.
+/// The + in the typing row: choose files to attach (with connectors it opens `PlusButton`'s list first).
 struct AttachButton: View {
+    var help = "Attach images, PDFs or text files"
     let action: () -> Void
 
     var body: some View {
@@ -14,8 +15,8 @@ struct AttachButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help("Attach images, PDFs or text files")
-        .accessibilityLabel("Attach files")
+        .help(help)
+        .accessibilityLabel(help)
     }
 
     /// The Mac's own file picker, several files at once.

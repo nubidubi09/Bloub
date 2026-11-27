@@ -15,8 +15,9 @@ nonisolated struct Finding: Codable, Equatable, Sendable {
     var excerpt: String
 }
 
-/// A skill Bloub found on GitHub, waiting for your answer. Everything here comes from the app's own reading of the
-/// text: Claude never sees the skill's instructions at this stage, so they can't talk him into calling it harmless.
+/// A skill waiting for your answer: one Bloub found on GitHub or wrote himself. The findings come from the app's own
+/// reading of the text; a GitHub skill's instructions never reach Claude at this stage, so they can't talk him into
+/// calling it harmless.
 nonisolated struct SkillReview: Codable, Equatable, Sendable {
     enum State: String, Codable, Sendable { case waiting, installedEverywhere, installedHere, declined }
     var name: String
@@ -27,14 +28,27 @@ nonisolated struct SkillReview: Codable, Equatable, Sendable {
     var notKept: [String]   // other files in the folder: never kept, never run
     var findings: [Finding]
     var state = State.waiting
+    var byBloub: Bool?      // he wrote it (Ben, 27 Nov)
+    var replaces: Bool?     // he wrote it, and you already have a skill of this name
     var flagged: Bool { !findings.isEmpty }
+
+    static let unusable = "That skill can't be used: it needs a header with a name (lowercase-with-hyphens, not a command's name) "
+        + "and a description between --- lines, then the instructions, \(Skill.maxBody) letters at most."
+
+    /// A skill Bloub wrote: the same card and the same checks as one from GitHub. Nil when it can't be used.
+    @MainActor static func written(_ text: String, in store: SkillStore) -> SkillReview? {
+        guard text.count <= Skill.maxBody, let skill = Skill.parse(text, folderName: ""), !SlashCommand.allNames.contains(skill.name) else { return nil }
+        return SkillReview(name: skill.name, description: skill.description, source: "Written by Bloub", commit: "", text: text,
+                           notKept: [], findings: SkillScan.findings(in: text), byBloub: true,
+                           replaces: store.skills.contains { $0.name == skill.name })
+    }
 }
 
 /// A link to a skill on GitHub.
 nonisolated struct GitHubLink: Equatable, Sendable {
     var owner: String
     var repo: String
-    var ref: String?  // a branch, tag or commit; nil: the repository's own default
+    var ref: String? = nil // a branch, tag or commit; nil: the repository's own default
     var path: String  // folder (or the SKILL.md) inside the repository; "" = the top
 
     /// The first GitHub link in some text: github.com/owner/repo, …/tree/main/skills/x, …/blob/main/skills/x/SKILL.md.
@@ -133,19 +147,77 @@ nonisolated enum SkillFetcher {
         }
     }
 
-    /// Reads the skill a link points to, at one exact commit, and scans it.
-    static func review(_ link: GitHubLink, fetch: Fetch = live) async throws -> SkillReview {
-        func json(_ url: String) async throws -> Any {
-            guard let url = URL(string: url) else { throw Problem.notFound }
-            return try JSONSerialization.jsonObject(with: try await fetch(url))
+    static let most = 10 // skills shown at once from one repository
+
+    /// A link to one skill reads that skill. A repository or folder holding several reads each of them (Ben, 27 Nov);
+    /// every one still waits for your click.
+    static func reviews(_ link: GitHubLink, fetch: Fetch = live) async throws -> (reviews: [SkillReview], note: String?) {
+        do { return ([try await review(link, fetch: fetch)], nil) } catch Problem.several, Problem.noSkill {}
+        let (base, commit) = try await head(link, fetch: fetch)
+        let tree = (try await json("\(base)/git/trees/\(commit)?recursive=1", fetch: fetch) as? [String: Any])?["tree"] as? [[String: Any]] ?? []
+        let files = tree.filter { $0["type"] as? String == "blob" }.compactMap { $0["path"] as? String }
+        let found = skillFiles(files, under: link.path)
+        guard !found.isEmpty else { throw Problem.noSkill(link.shown) }
+        var reviews: [SkillReview] = [], left: [String] = []
+        for file in found.prefix(most) {
+            let folder = file.split(separator: "/").dropLast().joined(separator: "/"), prefix = folder.isEmpty ? "" : folder + "/"
+            let leaf = folder.split(separator: "/").last.map(String.init) ?? link.repo
+            let path = file.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? file
+            guard let url = URL(string: "https://raw.githubusercontent.com/\(link.owner)/\(link.repo)/\(commit)/\(path)") else { continue }
+            let data = try await fetch(url)
+            guard data.count <= maxBytes, let text = String(data: data, encoding: .utf8), let skill = Skill.parse(text, folderName: leaf) else { left.append(leaf); continue }
+            let others = Set(files.filter { $0.hasPrefix(prefix) && $0 != file }.compactMap { $0.dropFirst(prefix.count).split(separator: "/").first.map(String.init) })
+            reviews.append(SkillReview(name: skill.name, description: skill.description,
+                                       source: GitHubLink(owner: link.owner, repo: link.repo, path: folder).shown, commit: String(commit.prefix(7)),
+                                       text: text, notKept: others.sorted(), findings: SkillScan.findings(in: text)))
         }
+        guard !reviews.isEmpty else { throw Problem.tooBig }
+        var note: [String] = []
+        if found.count > 1 { note.append("This repository holds \(found.count) skills. Each one waits for your OK below.") }
+        if found.count > most { note.append("These are the first \(most): send another skill's own link for it.") }
+        if !left.isEmpty { note.append("Left out, too long or unreadable: \(left.joined(separator: ", ")).") }
+        return (reviews, note.isEmpty ? nil : note.joined(separator: " "))
+    }
+
+    /// One SKILL.md for each skill name below `path`: repositories often carry a copy for every AI tool, and copies in
+    /// tests aren't skills to install.
+    static func skillFiles(_ files: [String], under path: String) -> [String] {
+        var best: [String: (rank: Int, file: String)] = [:]
+        for file in files {
+            var folders = file.split(separator: "/").map(String.init)
+            guard folders.popLast()?.lowercased() == "skill.md" else { continue }
+            let folder = folders.joined(separator: "/")
+            guard path.isEmpty || folder == path || folder.hasPrefix(path + "/") else { continue }
+            let below = folders.dropFirst(path.split(separator: "/").count)
+            guard !below.contains(where: { ["test", "tests", "fixtures", "node_modules"].contains($0.lowercased()) }) else { continue }
+            let top = folders.first ?? ""
+            let kind = ["", "skill", "skills"].contains(top) ? 0 : top == ".claude" ? 1 : top == ".agents" ? 2 : top.hasPrefix(".") ? 4 : 3
+            let rank = kind * 10_000 + file.count, name = Skill.slug(folders.last ?? "")
+            if best[name].map({ rank < $0.rank }) ?? true { best[name] = (rank, file) }
+        }
+        return best.sorted { $0.key < $1.key }.map(\.value.file)
+    }
+
+    private static func json(_ url: String, fetch: Fetch) async throws -> Any {
+        guard let url = URL(string: url) else { throw Problem.notFound }
+        return try JSONSerialization.jsonObject(with: try await fetch(url))
+    }
+
+    /// The repository's address and the exact commit the link means.
+    private static func head(_ link: GitHubLink, fetch: Fetch) async throws -> (base: String, commit: String) {
         let base = "https://api.github.com/repos/\(link.owner)/\(link.repo)"
         var ref = link.ref
-        if ref == nil { ref = (try await json(base) as? [String: Any])?["default_branch"] as? String }
+        if ref == nil { ref = (try await json(base, fetch: fetch) as? [String: Any])?["default_branch"] as? String }
         guard let ref else { throw Problem.notFound }
-        guard let commit = (try await json("\(base)/commits/\(ref)") as? [String: Any])?["sha"] as? String else { throw Problem.notFound }
+        guard let commit = (try await json("\(base)/commits/\(ref)", fetch: fetch) as? [String: Any])?["sha"] as? String else { throw Problem.notFound }
+        return (base, commit)
+    }
+
+    /// Reads the skill a link points to, at one exact commit, and scans it.
+    static func review(_ link: GitHubLink, fetch: Fetch = live) async throws -> SkillReview {
+        let (base, commit) = try await head(link, fetch: fetch)
         let dir = link.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? link.path
-        let listing = try await json("\(base)/contents/\(dir)?ref=\(commit)")
+        let listing = try await json("\(base)/contents/\(dir)?ref=\(commit)", fetch: fetch)
         guard let entries = listing as? [[String: Any]] else { throw Problem.noSkill(link.shown) }
         func name(_ e: [String: Any]) -> String { e["name"] as? String ?? "" }
         guard let file = entries.first(where: { name($0).lowercased() == "skill.md" }), let raw = file["download_url"] as? String,

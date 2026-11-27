@@ -244,6 +244,9 @@ nonisolated struct Workspace: Sendable {
     @ObservationIgnored var budget = Budget.shared // tests bring their own
     @ObservationIgnored var skillStore = SkillStore.shared
     var skills: [Skill] = []      // skills installed only for this session
+    @ObservationIgnored var connectors = ConnectorStore.shared // tests bring their own
+    private(set) var connectorsOff: Set<UUID> = []             // switched off for this session (the + by the typing box)
+    @ObservationIgnored private var connected: Connected?      // what he was offered with the latest request
     private var skillsInUse: [Skill] = [] // the skills used in the latest message, if any
     private(set) var entries: [Entry] = [] { didSet { onEntries?(entries) } }
     private(set) var working = false
@@ -309,13 +312,15 @@ nonisolated struct Workspace: Sendable {
         var skills: [Skill]?     // skills installed only for this session
         var pinned: Bool?, unread: Bool?, section: UUID?, parent: UUID?, folded: Bool?, archived: Bool?
         var origin: UUID?
+        var connectorsOff: [UUID]?
     }
 
     var saved: Saved {
         Saved(id: id, folder: workspace.root, copies: workspace.copies, mode: mode, model: model, entries: entries,
               messages: (try? JSONSerialization.data(withJSONObject: messages)) ?? Data("[]".utf8), cost: cost,
               planApproved: planApproved, lastRead: lastRead, customTitle: customTitle, skills: skills.isEmpty ? nil : skills,
-              pinned: pinned, unread: unread, section: section, parent: parent, folded: folded, archived: archived, origin: origin)
+              pinned: pinned, unread: unread, section: section, parent: parent, folded: folded, archived: archived, origin: origin,
+              connectorsOff: connectorsOff.isEmpty ? nil : Array(connectorsOff))
     }
 
     /// A session from the file, as it was. A change that was still waiting for your OK counts as not done.
@@ -331,6 +336,7 @@ nonisolated struct Workspace: Sendable {
         folded = saved.folded ?? false
         archived = saved.archived ?? false
         skills = saved.skills ?? []
+        connectorsOff = Set(saved.connectorsOff ?? [])
         entries = saved.entries.map { entry in
             if case .subagent(var run) = entry.kind, run.state == .working { // the app was closed while it worked
                 run.state = .stopped
@@ -368,7 +374,9 @@ nonisolated struct Workspace: Sendable {
         what you changed. Every file change can be undone by the user. Before deleting a file, say why. \
         You can ask the user a question with quick answers (ask_user), only when their answer changes what you do next. \
         When they ask you to install or add a skill from a GitHub link, call install_skill with the link and say nothing more: \
-        the app reads and checks the skill and asks them itself. \
+        the app reads and checks the skill and asks them itself. When they ask you to make or change a skill, call save_skill \
+        with the whole SKILL.md: the app shows it and asks them. Don't write it as a file in their folders unless they ask \
+        for a file; a file does not appear in their / menu. \
         To show the user what you built, open it with open_in_browser (a file of the project like index.html, or a \
         web address such as http://localhost:3000 for a server you started); they see it next to the chat. Check your \
         work with look_at_browser, which gives you a picture, the text of the page and a numbered list of its links, buttons \
@@ -409,6 +417,7 @@ nonisolated struct Workspace: Sendable {
                 messages[i]["content"] = takeReports() + said
             }
             for skill in chosen { entries.append(Entry(kind: .web(.usedSkill(skill.name)))) }
+            await listConnectors()
             await run()
             asking = nil
             thinkingNow = ""
@@ -423,6 +432,16 @@ nonisolated struct Workspace: Sendable {
             }
             if case .bloub(let answer) = said?.kind { await brain?.learn(question: text, answer: answer, source: MemorySource(kind: .session, id: id.uuidString, title: title), project: projectBrain) }
         }
+    }
+
+    func setConnector(_ connector: UUID, on: Bool) {
+        if on { connectorsOff.remove(connector) } else { connectorsOff.insert(connector) }
+        didChange?()
+    }
+
+    /// Each connector's tools are listed once per run, before Bloub can use them. A subagent gets none.
+    private func listConnectors() async {
+        if !isSubagent { await connectors.ready(connectors.unlisted(off: connectorsOff)) }
     }
 
     /// H3: after verified work, or a correction from you, the reviewer may suggest a skill. It waits for your answer.
@@ -496,7 +515,7 @@ nonisolated struct Workspace: Sendable {
         working = true
         Task {
             if let parsed = GitHubLink.find(in: link) {
-                do { entries.append(Entry(kind: .review(try await SkillFetcher.review(parsed, fetch: skillFetch)))) }
+                do { try await showSkills(parsed) }
                 catch { entries.append(Entry(kind: .notice((error as? SkillFetcher.Problem)?.message ?? SkillFetcher.Problem.network.message))) }
             } else {
                 entries.append(Entry(kind: .notice("That doesn't look like a GitHub link to a skill.")))
@@ -507,6 +526,13 @@ nonisolated struct Workspace: Sendable {
             sendingNow = []
             if !queued.isEmpty { send(queued.removeFirst()) }
         }
+    }
+
+    /// What a GitHub link holds, one card per skill, each waiting for your click.
+    private func showSkills(_ link: GitHubLink) async throws {
+        let found = try await SkillFetcher.reviews(link, fetch: skillFetch)
+        if let note = found.note { entries.append(Entry(kind: .notice(note))) }
+        for review in found.reviews { entries.append(Entry(kind: .review(review))) }
     }
 
     /// Your answer to a question he asked: he reads it as the tool's result and goes on.
@@ -544,6 +570,7 @@ nonisolated struct Workspace: Sendable {
         working = true
         stopRequested = false
         runTask = Task {
+            await listConnectors()
             await run()
             asking = nil
             thinkingNow = ""
@@ -657,9 +684,13 @@ nonisolated struct Workspace: Sendable {
     }
 
     private func ask() async throws -> (content: [[String: Any]], stop: String?) {
+        // Connector tools: the same switches and questions as in Chat; while a plan waits, every use asks.
+        connected = isSubagent ? nil : connectors.connected(in: id, off: connectorsOff, askAlways: mode == .plan && !planApproved)
+        let extra = connected?.tools ?? []
         // Cached: tools and instructions, and the whole conversation so far (each round adds to it and reads the rest back).
-        var body: [String: Any] = ["model": model.rawValue, "max_tokens": 16000, "system": Claude.cachedSystem(system),
-                                   "tools": ownTools + Claude.clientTools(history: canLookBack) + (model.isClaude && !Claude.webToolsRefused ? Claude.webTools(model) : []),
+        var body: [String: Any] = ["model": model.rawValue, "max_tokens": 16000,
+                                   "system": Claude.cachedSystem(system + (connected == nil ? "" : ChatStore.connectorGuidance)),
+                                   "tools": ownTools + Claude.clientTools(history: canLookBack) + (model.isClaude && !Claude.webToolsRefused ? Claude.webTools(model) : []) + extra,
                                    "messages": Claude.marking(messages, at: messages.count - 1), "output_config": ["effort": "high"], // code work gains from more thought
                                    "thinking": Claude.thinking]
         if model != .haiku { body["fallbacks"] = "default" }
@@ -673,7 +704,7 @@ nonisolated struct Workspace: Sendable {
             answer = try await caller(try JSONSerialization.data(withJSONObject: body), key(), show)
         } catch Claude.Failure.other(let why) where !Claude.webToolsRefused && (why.contains("web_search") || why.contains("web_fetch")) {
             Claude.webToolsRefused = true // the account has the web switched off: the same request without it
-            body["tools"] = ownTools + Claude.clientTools(history: canLookBack)
+            body["tools"] = ownTools + Claude.clientTools(history: canLookBack) + extra
             answer = try await caller(try JSONSerialization.data(withJSONObject: body), key(), show)
         }
         guard let json = try JSONSerialization.jsonObject(with: answer) as? [String: Any],
@@ -770,12 +801,19 @@ nonisolated struct Workspace: Sendable {
             entries.append(Entry(kind: .web(.lookedBack(query: query, hits: hits))))
             didChange?()
             return result(HistoryIndex.briefing(for: query, hits: hits))
+        case "save_skill":
+            guard let review = SkillReview.written(input["text"] as? String ?? "", in: skillStore) else {
+                return result(SkillReview.unusable, error: true)
+            }
+            entries.append(Entry(kind: .review(review)))
+            didChange?()
+            return result("The user has been shown the skill and will decide. It is not in their menu until they say yes.")
         case "install_skill":
             guard let link = GitHubLink.find(in: input["url"] as? String ?? "") else { return result("That is not a GitHub link to a skill.", error: true) }
             do {
-                entries.append(Entry(kind: .review(try await SkillFetcher.review(link, fetch: skillFetch))))
+                try await showSkills(link)
                 didChange?()
-                return result("The user has been shown the skill and will decide. Don't describe or install it; say nothing more about it.")
+                return result("The user has been shown what the link holds and will decide. Don't describe or install it; say nothing more about it.")
             } catch {
                 let words = (error as? SkillFetcher.Problem)?.message ?? SkillFetcher.Problem.network.message
                 entries.append(Entry(kind: .notice(words)))
@@ -827,7 +865,11 @@ nonisolated struct Workspace: Sendable {
         case "click", "type_text", "scroll":
             return await actInPage(name, input, id: id)
         default:
-            return result("There is no tool called \(name).", error: true)
+            guard let connected, connected.names.contains(name) else { return result("There is no tool called \(name).", error: true) }
+            let done = await connected.use(name, MCP.data(input))
+            entries.append(Entry(kind: .web(.connector(done.line))))
+            didChange?()
+            return result(done.reply, error: done.failed)
         }
     }
 
@@ -953,6 +995,8 @@ nonisolated struct Workspace: Sendable {
         let task = CodeTask(workspace: Workspace(root: folder), mode: mode, model: model, key: self.key(), caller: caller)
         task.budget = budget
         task.skillStore = skillStore
+        task.connectors = connectors
+        task.connectorsOff = connectorsOff
         return task
     }
 

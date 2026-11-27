@@ -244,8 +244,8 @@ enum SidebarItemID {
     }
 }
 
-/// The Mac's Keychain, for the AI key.
-enum Keychain {
+/// The Mac's Keychain, for the AI key and connector sign-ins.
+nonisolated enum Keychain {
     private static let service = "com.notchassistant.Assistant"
 
     static func read(account: String) -> String? {
@@ -294,7 +294,8 @@ struct Avatar: View {
 
 /// The pages of Settings, listed where your chats usually are.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case profile = "Profile", general = "General", ai = "AI", usage = "Usage", skills = "Skills", code = "Code mode", shortcut = "Shortcut",
+    case profile = "Profile", general = "General", ai = "AI", usage = "Usage", skills = "Skills", connectors = "Connectors", autonomy = "On his own", code = "Code mode",
+         shortcut = "Shortcut",
          sidebar = "Sidebar", data = "Data"
     var id: Self { self }
 
@@ -306,6 +307,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .ai: "sparkle"
         case .usage: "usage"
         case .skills: "bookmark"
+        case .connectors: "web"
+        case .autonomy: "sparkle"
         case .code: "code"
         case .shortcut: "shortcut"
         case .sidebar: "sidebar"
@@ -351,9 +354,15 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text(page.rawValue).font(.system(size: 25, weight: .semibold))
-                VStack(alignment: .leading, spacing: 10) { content }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .solidCard()
+                if page == .connectors {
+                    ConnectorPermissions(overlays: overlays) // one card for each connector
+                } else if page == .autonomy {
+                    AutonomySettingsPage(overlays: overlays)
+                } else {
+                    VStack(alignment: .leading, spacing: 10) { content }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .solidCard()
+                }
             }
             .padding(28)
             .frame(maxWidth: 560, alignment: .leading)
@@ -363,6 +372,7 @@ struct SettingsView: View {
 
     @ViewBuilder private var content: some View {
         switch page {
+        case .connectors, .autonomy: EmptyView() // their own cards, above
         case .profile:
             HStack(spacing: 16) {
                 Avatar(settings: settings, size: 64)

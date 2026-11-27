@@ -138,6 +138,11 @@ nonisolated struct Skill: Identifiable, Equatable, Sendable, Codable {
 
     /// Saves a reviewed skill for every chat and session: its SKILL.md and where it came from. Only the text is kept.
     @discardableResult func install(_ review: SkillReview, on date: Date = .now) -> Bool {
+        if review.byBloub == true { // kept with its history, so an older version can be brought back
+            return skills.contains { $0.name == review.name }
+                ? update(review.name, document: review.text, reason: "Bloub rewrote it and you said yes", source: nil, date: date)
+                : create(document: review.text, reason: "Bloub wrote it and you said yes", source: nil, date: date)
+        }
         let dir = folder.appending(path: review.name)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -304,8 +309,10 @@ nonisolated enum SlashMenu {
 /// What the menu does when a line is picked. The window sets these; the typing boxes only call them.
 @MainActor final class SlashActions {
     static let shared = SlashActions()
+    var discuss: (ActivityItem) -> Void = { _ in } // "Talk about it" on the Activity page (set by the window)
     var openSettings: (SettingsPage) -> Void = { _ in }
     var openMemory: () -> Void = {}
+    var openConnectors: () -> Void = {}     // Customize → Connectors
     var setModel: (AIModel) -> Void = { _ in }
     var models: (_ inCode: Bool) -> [AIModel] = { _ in AIModel.all }
     var setMode: (ApprovalMode) -> Void = { _ in }

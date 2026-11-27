@@ -1,14 +1,14 @@
 import ServiceManagement
 import SwiftUI
 
-/// Customize (Ben, 24 Nov, like Claude's): what Bloub can do beyond his own: Skills (yours, and how to find more),
-/// Connectors and Plugins (not there yet, said honestly). A page like Settings and Memory, in the window's main area.
+/// Customize (Ben, 24 Nov, like Claude's): what Bloub can do beyond his own: Skills and Connectors (yours, and how to
+/// find more) and Plugins (not there yet, said honestly). A page like Settings and Memory, in the window's main area.
 struct CustomizeView: View {
     let overlays: Overlays
-    private enum Tab: String, CaseIterable { case skills = "Skills", connectors = "Connectors", plugins = "Plugins" }
+    enum Tab: String, CaseIterable { case skills = "Skills", connectors = "Connectors", plugins = "Plugins" }
     private enum Scope: String, CaseIterable { case yours = "Yours", discover = "Discover" }
-    @State private var tab = CommandLine.arguments.contains("-tabConnectors") ? Tab.connectors : Tab.skills // self-test pictures
-    @State private var scope = CommandLine.arguments.contains("-tabDiscover") ? Scope.discover : Scope.yours
+    @State private var tab = Tab.skills
+    @State private var scope = CommandLine.arguments.contains("-tabDiscover") ? Scope.discover : Scope.yours // skills only
     @State private var query = ""
     @State private var link = ""
     private let store = SkillStore.shared
@@ -18,13 +18,17 @@ struct CustomizeView: View {
             VStack(alignment: .leading, spacing: 22) {
                 Text("Customize").font(.system(size: 30, weight: .semibold))
                 HStack(spacing: 14) {
-                    Segmented(options: Tab.allCases, selection: $tab) { $0.rawValue }
-                    if tab == .skills { Segmented(options: Scope.allCases, selection: $scope) { $0.rawValue } }
+                    let tabs = Segmented(options: Tab.allCases, selection: $tab) { $0.rawValue }.fixedSize()
+                    let scopes = Group { if tab == .skills { Segmented(options: Scope.allCases, selection: $scope) { $0.rawValue }.fixedSize() } }
+                    ViewThatFits(in: .horizontal) { // side by side, or one above the other in a narrow window
+                        HStack(spacing: 14) { tabs; scopes }
+                        VStack(alignment: .leading, spacing: 8) { tabs; scopes }
+                    }
                     Spacer(minLength: 12)
                     if tab == .skills && scope == .yours {
                         SearchField(text: $query, prompt: "Search skills").frame(width: 220)
                     }
-                    Menu {
+                    if tab != .connectors { Menu {
                         Button("Skill from a GitHub link…") { SlashActions.shared.addSkill() }
                         Button("Show the skills folder in Finder") { NSWorkspace.shared.open(store.folder) }
                         Divider()
@@ -32,13 +36,11 @@ struct CustomizeView: View {
                     } label: {
                         Label("Add", ink: "plus", size: 15).font(.system(size: 15, weight: .medium))
                     }
-                    .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
+                    .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize() }
                 }
                 switch tab {
                 case .skills: if scope == .yours { yours } else { discover }
-                case .connectors:
-                    soon("Connectors", icon: "web",
-                         "Connectors will let Bloub work with your calendar, notes and other apps. Nothing is connected yet.")
+                case .connectors: ConnectorsPage(overlays: overlays)
                 case .plugins:
                     soon("Plugins", icon: "plus",
                          "Plugins will bundle skills and connectors you can switch on together. They are not built yet.")
@@ -49,7 +51,11 @@ struct CustomizeView: View {
             .padding(.vertical, 28)
             .frame(maxWidth: .infinity)
         }
-        .onAppear { store.reload() }
+        .onAppear {
+            store.reload()
+            tab = CommandLine.arguments.contains("-tabConnectors") ? .connectors : overlays.customizeTab // self-test pictures
+            overlays.customizeTab = .skills
+        }
     }
 
     private var yours: some View {

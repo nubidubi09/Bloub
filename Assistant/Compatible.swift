@@ -13,9 +13,10 @@ nonisolated enum AI {
     }
 
     /// An answer for Chat, as it arrives.
-    static func stream(model: AIModel, system: String, turns: [Claude.Turn], key: String, lookBack: Claude.LookBack? = nil) -> AsyncThrowingStream<Claude.Event, Error> {
-        model.isClaude ? Claude.stream(model: model, system: system, turns: turns, key: key, lookBack: lookBack)
-                       : Compatible.stream(model: model, system: system, turns: turns, lookBack: lookBack)
+    static func stream(model: AIModel, system: String, turns: [Claude.Turn], key: String, lookBack: Claude.LookBack? = nil,
+                       connected: Connected? = nil) -> AsyncThrowingStream<Claude.Event, Error> {
+        model.isClaude ? Claude.stream(model: model, system: system, turns: turns, key: key, lookBack: lookBack, connected: connected)
+                       : Compatible.stream(model: model, system: system, turns: turns, lookBack: lookBack, connected: connected)
     }
 }
 
@@ -215,15 +216,17 @@ nonisolated enum Compatible {
         }
     }
 
-    static func stream(model: AIModel, system: String, turns: [Claude.Turn], lookBack: Claude.LookBack?) -> AsyncThrowingStream<Claude.Event, Error> {
+    static func stream(model: AIModel, system: String, turns: [Claude.Turn], lookBack: Claude.LookBack?, connected: Connected? = nil) -> AsyncThrowingStream<Claude.Event, Error> {
         let provider = model.provider
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     var messages = turns.map(Claude.message)
                     var used = (input: 0, output: 0)
-                    for round in 0..<3 {
-                        let claude: [String: Any] = ["system": system, "messages": messages, "tools": Claude.clientTools(history: lookBack != nil && round < 2)]
+                    let limit = connected == nil ? 3 : Claude.connectorRounds + 3
+                    for round in 0..<limit {
+                        let claude: [String: Any] = ["system": system, "messages": messages,
+                                                     "tools": Claude.clientTools(history: lookBack != nil && round < 2) + (connected?.tools ?? [])]
                         var body = body(from: claude, model: model)
                         body["stream"] = true
                         body["stream_options"] = ["include_usage": true]
@@ -271,14 +274,9 @@ nonisolated enum Compatible {
                             if let extra = c.extra { call["extra_content"] = extra }
                             return use(call, number: i)
                         }
-                        if let lookBack, round < 2, !uses.isEmpty, uses.allSatisfy({ $0["name"] as? String == "search_history" }) {
-                            var results: [[String: Any]] = []
-                            for call in uses {
-                                let query = (call["input"] as? [String: Any])?["query"] as? String ?? ""
-                                let found = await lookBack(query)
-                                continuation.yield(.step(.lookedBack(query: query, hits: found.hits)))
-                                results.append(["type": "tool_result", "tool_use_id": call["id"] as? String ?? "", "content": found.briefing])
-                            }
+                        if round < limit - 1, let results = try await Claude.results(for: uses, round: round, lookBack: lookBack, connected: connected,
+                                                                                      say: { continuation.yield($0) }) {
+                            if !words.isEmpty { continuation.yield(.text("\n\n")) }
                             messages.append(["role": "assistant", "content": (words.isEmpty ? [] : [["type": "text", "text": words]]) + uses])
                             messages.append(["role": "user", "content": results])
                             continue
@@ -289,6 +287,8 @@ nonisolated enum Compatible {
                                 continuation.yield(.question(question, options: Array((input["options"] as? [String] ?? []).prefix(4))))
                             } else if call["name"] as? String == "install_skill", let url = input["url"] as? String {
                                 continuation.yield(.installSkill(url))
+                            } else if call["name"] as? String == "save_skill", let text = input["text"] as? String {
+                                continuation.yield(.saveSkill(text))
                             }
                         }
                         if reason == "content_filter" { continuation.yield(.declined("\(provider.name) declined this request.")) }

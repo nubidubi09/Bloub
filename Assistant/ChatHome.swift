@@ -25,7 +25,8 @@ struct ChatHome: View {
                 Color.clear.frame(width: 50, height: 1) // keeps the greeting centred
             }
             .padding(.bottom, 26)
-            TypingBox(text: $text, busy: store.isBusy(store.selected), send: send, files: files)
+            TypingBox(text: $text, busy: store.isBusy(store.selected), send: send, files: files,
+                      plug: store.plug(store.selected))
             HStack(spacing: 12) {
                 ModelMenu(model: settings.model) { settings.model = $0 }
                 if settings.model.isClaude { Text(settings.model == .sonnet ? "High" : "Medium").foregroundStyle(.secondary) } // the effort each Claude model answers with
@@ -68,6 +69,7 @@ struct TypingBox: View {
     var busy = false
     let send: () -> Void
     var files: TypingFiles? = nil
+    var plug: ConnectorPlug? = nil
     @FocusState private var typing: Bool
     @State private var slash = SlashController()
     @State private var dictation = Dictation()
@@ -86,7 +88,7 @@ struct TypingBox: View {
                 .slashKeys(slash, text: $text, inCode: false)
                 .onSubmit { if !slash.pickSelected(text: &text, inCode: false), !empty { send() } }
             HStack {
-                if let files { AttachButton(action: files.attach) }
+                PlusButton(attach: files?.attach, plug: plug)
                 Spacer()
                 MicButton(dictation: dictation, text: $text)
                 SendButton(empty: empty, action: send)

@@ -89,7 +89,13 @@ struct SkillReviewView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            (Text(review.name).fontWeight(.semibold) + Text(review.description.isEmpty ? " has no description." : " says: \(review.description)"))
+            Group {
+                if review.byBloub == true {
+                    Text("I wrote ") + Text(review.name).fontWeight(.semibold) + Text(review.description.isEmpty ? "." : ": \(review.description)")
+                } else {
+                    Text(review.name).fontWeight(.semibold) + Text(review.description.isEmpty ? " has no description." : " says: \(review.description)")
+                }
+            }
                 .font(.system(size: 17))
                 .fixedSize(horizontal: false, vertical: true)
             if review.flagged {
@@ -129,6 +135,9 @@ struct SkillReviewView: View {
             QuestionBox(text: "Install it anyway?", options: ["Don't install", "Install anyway…"], allowOther: false) {
                 if $0 == "Install anyway…" { withAnimation(.spring(duration: 0.3)) { anyway = true } } else { resolve(.decline) }
             }
+        } else if review.replaces == true {
+            QuestionBox(text: "You already have /\(review.name). Replace it? The old version is kept in Settings \u{2192} Skills.",
+                        options: ["Replace it", "Don't replace"], allowOther: false) { resolve($0 == "Replace it" ? .everywhere : .decline) }
         } else {
             QuestionBox(text: "Want me to install it for all your chats and sessions, or only for this one?",
                         options: ["Everywhere", "Only this session", "Don't install"], allowOther: false) {
@@ -161,7 +170,7 @@ struct SkillTextSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(review.name).font(.system(size: 18, weight: .semibold))
-                Text("\(review.source) · \(review.commit)").font(.system(size: 13, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
+                Text([review.source, review.commit].filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: 13, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 Button(action: close) { InkIcon("close", size: 14).frame(width: 26, height: 26).contentShape(Rectangle()) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(.cancelAction).accessibilityLabel("Close")

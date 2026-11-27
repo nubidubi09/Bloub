@@ -10,6 +10,8 @@ import os
     }
     private(set) var sections: [ChatSection] = [] // your own groups of sessions (25 Nov), kept beside the sessions file
     var folder: URL?                      // the folder the next new session works in
+    var homeConnectorsOff: Set<UUID> = [] // switched off on the new-session screen, for the session you start there
+    @ObservationIgnored var finished: (() -> Void)? // after any session's turn
     var subDrafts: [UUID: CodeTask.SubProposal] = [:] // what you typed for a new sub-session: kept if the box closes
     var terminalOpen = false
     private(set) var browserOpen = false
@@ -139,6 +141,12 @@ import os
         save()
     }
 
+    func plug(_ task: CodeTask?) -> ConnectorPlug {
+        ConnectorPlug(store: task?.connectors ?? .shared, place: "session", off: { task?.connectorsOff ?? self.homeConnectorsOff }, set: { id, on in
+            if let task { task.setConnector(id, on: on) } else if on { self.homeConnectorsOff.remove(id) } else { self.homeConnectorsOff.insert(id) }
+        })
+    }
+
     func newSession() {
         current = nil
         folder = folder ?? recentFolders.first
@@ -206,6 +214,8 @@ import os
         guard let folder else { return }
         let settings = SettingsStore.shared
         let task = CodeTask(workspace: Workspace(root: folder), mode: settings.approval, model: settings.model, key: SettingsStore.shared.key)
+        for connector in homeConnectorsOff { task.setConnector(connector, on: false) } // what you switched off here
+        homeConnectorsOff = []
         adopt(task)
         task.send(text)
     }
@@ -232,6 +242,17 @@ import os
         return HistoryIndex.docs(of: sessions, inFolder: folder, excluding: id) + (chatDocs?() ?? [])
     }
 
+    /// Every session, for Bloub on his own: his own work looks at all your folders.
+    func allDocs() -> [HistoryDoc] {
+        all.map { other in
+            let said = other.entries.compactMap { entry -> (String, Bool)? in
+                switch entry.kind { case .you(let said): (said, true); case .bloub(let said): (said, false); default: nil }
+            }
+            return HistoryDoc(kind: .session, id: other.id.uuidString, title: other.title, date: other.entries.last?.date ?? .distantPast,
+                              texts: said.map(\.0), yours: said.map(\.1), folder: other.workspace.root.path)
+        }
+    }
+
     /// Your search in Code: where your words are in this folder's sessions and in your chats, and, by name only, the sessions
     /// of other folders (Ben, 25 Nov). Their messages are never looked into.
     func historyHits(_ query: String) -> [HistoryHit] {
@@ -254,6 +275,7 @@ import os
             guard let self, let task else { return }
             self.report(task) // a sub-session tells the one that started it
             if self.current !== task { task.unread = true } // done while you were elsewhere: a dot, like a chat
+            self.finished?() // Bloub on his own looks again a little later
         }
         task.showBrowser = { [weak self, weak task] in // Bloub opened or looks at a page: you see it at once
             guard let self, self.current === task else { return }
@@ -339,13 +361,19 @@ struct SessionSidebar: View {
                     Button {} label: { Label("Scheduled", ink: "clock") }.help("Coming later")
                         .buttonStyle(GlassMenuRow())
                 } else {
-                    Button { overlays.customize = true } label: {
+                    Button {
+                        withAnimation(.spring(duration: 0.35)) {
+                            if overlays.customize { sessions.newSession() } // pressed again: back to the home screen
+                            overlays.customize.toggle()
+                        }
+                    } label: {
                         Label("Customize", ink: "sliders")
                     }
                     .help("Skills, connectors and plugins")
                     .buttonStyle(GlassMenuRow())
                 }
             }
+            ActivityRow(overlays: overlays)
             }
             .padding(.vertical, 4)
             List {
@@ -510,10 +538,10 @@ private struct NewSession: View {
             .frame(width: 320)
             Spacer()
             TypingRow(text: $text, prompt: sessions.folder == nil ? "Choose a folder first" : "Describe a task for Bloub",
-                      busy: sessions.folder == nil, inCode: true) {
+                      busy: sessions.folder == nil, inCode: true, send: {
                 sessions.start(text)
                 text = ""
-            }
+            }, plug: sessions.plug(nil))
             CodeBar(folder: sessions.folder, model: SettingsStore.shared.model, mode: SettingsStore.shared.approval, used: 0,
                     pickModel: { SettingsStore.shared.model = $0 }, pickMode: { SettingsStore.shared.approval = $0 })
         }
@@ -601,7 +629,9 @@ private struct SessionView: View {
                                     .id(id)
                             }
                         }
-                        if task.working {
+                        let questions = task.connectors.requests.filter { $0.chat == task.id } // a connector tool waits for your OK
+                        ForEach(questions) { ToolRequestCard(request: $0, store: task.connectors).padding(.leading, MessageRow.gutter).id($0.id) }
+                        if task.working, questions.isEmpty {
                             ThinkingDots(ink: .primary).background(WindowProbe(name: "home")).padding(.leading, MessageRow.gutter).id("working")
                         }
                         if task.planWaiting {
@@ -625,13 +655,17 @@ private struct SessionView: View {
                     guard let last = task.entries.last else { return }
                     if case .you = last.kind { withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(last.id, anchor: .top) } }
                 }
+                .onChange(of: task.connectors.requests.first { $0.chat == task.id }?.id, initial: true) { _, question in
+                    guard let question else { return }
+                    Task { try? await Task.sleep(for: .milliseconds(250)); withAnimation(.spring(duration: 0.4)) { scroller.scrollTo(question, anchor: .center) } }
+                }
             }
             TypingRow(text: $text, prompt: "Type / for commands", busy: task.working, inCode: true, here: task.skills,
                       send: { task.send(text); text = "" }, stop: { task.stop() },
                       queue: { task.queue($0) }, queued: task.queued, unqueue: { task.unqueue($0) },
                       sendNow: { task.sendNow($0) }, sentNow: task.sendingNow,
                       goesIn: task.runs.first?.run.state == .working ? "Goes in when the subagent finishes" : "Goes in after this step",
-                      takeBack: { task.takeBack(sentNow: $0) })
+                      takeBack: { task.takeBack(sentNow: $0) }, plug: sessions.plug(task))
             CodeBar(folder: task.workspace.root, model: task.model, mode: task.mode, used: Double(task.lastRead) / 1_000_000,
                     pickModel: { task.model = $0 }, choices: task.modelChoices, pickMode: { task.mode = $0 })
         }
@@ -815,6 +849,8 @@ struct TypingRow: View {
     var sentNow: [String] = []             // Code: pressed, waiting for his next step
     var goesIn = ""
     var takeBack: (Int) -> Void = { _ in }
+    var plug: ConnectorPlug? = nil         // which connectors this chat or session may use
+    @State private var width: CGFloat = 0
     @FocusState private var typing: Bool
     @State private var slash = SlashController()
     @State private var dictation = Dictation()
@@ -835,8 +871,8 @@ struct TypingRow: View {
                 Text(problem).font(.system(size: 13)).foregroundStyle(.red).padding(.horizontal, 6)
             }
             HStack(alignment: .bottom, spacing: 10) {
-                if let files { AttachButton(action: files.attach) }
-                TextField(prompt, text: $text, axis: .vertical)
+                PlusButton(attach: files?.attach, plug: plug)
+                TextField(inCode && busy && width < 400 ? "Type /" : prompt, text: $text, axis: .vertical) // a narrow column keeps one line
                     .textFieldStyle(.plain)
                     .font(.system(size: 17))
                     .lineLimit(1...8)
@@ -855,8 +891,9 @@ struct TypingRow: View {
             }
         }
         .background(WindowProbe(name: "input")) // floating Bloub watches you type here
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onChange(of: text) { FloatingBloub.lastTyped = .now }
-        .padding(.leading, files == nil ? 18 : 8)
+        .padding(.leading, files == nil && plug?.store.all.isEmpty != false ? 18 : 8)
         .padding(.trailing, 8)
         .padding(.vertical, 8)
         .haloGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), cornerRadius: 22, glow: typing)
@@ -1055,7 +1092,8 @@ private struct EnvironmentPanel: View {
                 }
                 if detailsOpen { ContextBreakdown(task: task).padding(.vertical, 4) }
                 separator
-                EnvRow(title: "Connectors", value: "Later", quiet: true)
+                let on = task.connectors.all.filter { $0.offersTools && !task.connectorsOff.contains($0.id) }.count
+                EnvRow(title: "Connectors", value: on == 0 ? "None" : "\(on) on", help: "Manage connectors") { SlashActions.shared.openConnectors() }
                 EnvRow(title: "Skills and plugins", value: "Later", quiet: true)
                 separator
                 heading("Outputs")

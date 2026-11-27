@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import XCTest
 import Testing
+import os
 import SwiftTerm
 import SwiftUI
 import WebKit
@@ -1690,6 +1691,31 @@ import PDFKit
     }
     private func tempBudget() -> Budget { Budget(file: tempFolder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "si-\(UUID().uuidString)")!) }
 
+    @Test func aRepositoryWithSeveralSkillsShowsEachOnce() async throws {
+        let paths = [".agents/skills/tidy/SKILL.md", ".claude/skills/tidy/SKILL.md", ".claude/skills/tidy/reference/a.md",
+                     "extras/second/SKILL.md", "tests/x/skills/audit/SKILL.md", "README.md"]
+        #expect(SkillFetcher.skillFiles(paths, under: "") == ["extras/second/SKILL.md", ".claude/skills/tidy/SKILL.md"])
+        #expect(SkillFetcher.skillFiles(paths, under: "tests/x") == ["tests/x/skills/audit/SKILL.md"]) // you asked for it
+        let base = "https://api.github.com/repos/acme/skills", clean = clean
+        let fetch: SkillFetcher.Fetch = { url in
+            let a = url.absoluteString
+            if a == base { return try JSONSerialization.data(withJSONObject: ["default_branch": "main"]) }
+            if a == "\(base)/commits/main" { return try JSONSerialization.data(withJSONObject: ["sha": "abcdef1234567890"]) }
+            if a.hasPrefix("\(base)/contents/") { return try JSONSerialization.data(withJSONObject: [["name": ".claude", "type": "dir"]]) }
+            if a == "\(base)/git/trees/abcdef1234567890?recursive=1" {
+                return try JSONSerialization.data(withJSONObject: ["tree": paths.map { ["path": $0, "type": "blob"] }])
+            }
+            if a.hasPrefix("https://raw.githubusercontent.com/acme/skills/abcdef1234567890/") {
+                return Data(clean.replacingOccurrences(of: "explain-code", with: a.contains("second") ? "second" : "tidy").utf8)
+            }
+            throw SkillFetcher.Problem.notFound
+        }
+        let found = try await SkillFetcher.reviews(GitHubLink(owner: "acme", repo: "skills", path: ""), fetch: fetch)
+        #expect(found.reviews.map(\.name) == ["second", "tidy"])
+        #expect(found.reviews[1].notKept == ["reference"] && found.reviews[1].source == "github.com/acme/skills/.claude/skills/tidy")
+        #expect(found.note == "This repository holds 2 skills. Each one waits for your OK below.")
+    }
+
     @Test func githubLinksAreRead() {
         #expect(GitHubLink.find(in: "Install this: github.com/acme/skills/tree/main/skills/explain-code please")
                 == GitHubLink(owner: "acme", repo: "skills", ref: "main", path: "skills/explain-code"))
@@ -1830,6 +1856,40 @@ import PDFKit
         #expect(store.skills.isEmpty && task.skills.isEmpty)
         let tools = (claude.sent.first?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
         #expect(tools.contains("ask_user") && tools.contains("install_skill"))
+    }
+
+    @Test func aSkillBloubWritesGoesInOnlyAfterYourYesAndKeepsTheOldOne() async throws {
+        func write(_ words: String) -> [[String: Any]] {
+            [["type": "tool_use", "id": "w1", "name": "save_skill", "input": ["text": "---\nname: notion-style\ndescription: My pages\n---\n\(words)\n"]]]
+        }
+        let claude = ScriptedClaude([write("Blue banner."), [["type": "text", "text": "Done."]], write("Green banner."), [["type": "text", "text": "Done."]],
+                                     [["type": "tool_use", "id": "w2", "name": "save_skill", "input": ["text": "no header"]]]])
+        let task = CodeTask(workspace: Workspace(root: tempFolder(), copies: tempFolder()), mode: .auto, model: .sonnet, key: "k", caller: claude.call)
+        task.budget = tempBudget()
+        let store = SkillStore(folder: tempFolder().appending(path: "Skills"), seed: false)
+        task.skillStore = store
+        func card() -> (id: UUID, review: SkillReview)? {
+            task.entries.reversed().lazy.compactMap { if case .review(let review) = $0.kind { (id: $0.id, review: review) } else { nil } }.first
+        }
+        task.send("make a skill for my pages")
+        await until { !task.working }
+        let first = try #require(card())
+        #expect(first.review.byBloub == true && first.review.replaces == false && store.skills.isEmpty) // nothing before your yes
+        task.resolveReview(first.id, .everywhere)
+        #expect(store.skills.map(\.name) == ["notion-style"] && store.skills[0].version == 1)
+        task.send("make it green")
+        await until { !task.working }
+        let second = try #require(card())
+        #expect(second.review.replaces == true && store.skills[0].body == "Blue banner.")
+        task.resolveReview(second.id, .everywhere)
+        #expect(store.skills[0].body == "Green banner." && store.skills[0].version == 2)
+        #expect(store.text(of: "notion-style", version: 1)?.contains("Blue banner.") == true) // the old one is kept
+        task.send("a broken one")
+        await until { !task.working && claude.sent.count >= 6 }
+        #expect(task.entries.filter { if case .review = $0.kind { true } else { false } }.count == 2)
+        let reply = ((claude.sent.last?["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.first
+        #expect(reply?["is_error"] as? Bool == true)
+        #expect(Claude.clientTools().compactMap { $0["name"] as? String }.contains("save_skill"))
     }
 
     @Test func theStreamTurnsTheToolsIntoEvents() throws {
@@ -3487,6 +3547,27 @@ import PDFKit
             var events: [Claude.Event] = []
             for try await event in AI.stream(model: AIModel(.openai, "m1"), system: "s", turns: [Claude.Turn(role: "user", content: "hi")], key: "") { events.append(event) }
             #expect(events == [.text("Hel"), .text("lo"), .usage(input: 7, output: 3), .question("Which?", options: ["A", "B"])])
+        }
+    }
+
+    @Test func anotherProviderCanUseAConnectorTool() async throws {
+        try await with([]) { _ in
+            let rounds = OSAllocatedUnfairLock(initialState: 0)
+            Compatible.open = { _ in
+                let round = rounds.withLock { $0 += 1; return $0 }
+                let lines = round == 1
+                    ? [#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t","function":{"name":"c0_search","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#, "data: [DONE]"]
+                    : [#"data: {"choices":[{"delta":{"content":"Done"}}]}"#, "data: [DONE]"]
+                return (AsyncThrowingStream { out in lines.forEach { out.yield($0) }; out.finish() }, 200)
+            }
+            let connected = Connected(names: ["c0_search"], definitions: Data(#"[{"name":"c0_search","input_schema":{"type":"object"}}]"#.utf8),
+                                      use: { _, _ in ("Used Notes · search", "two pages", false) })
+            var events: [Claude.Event] = []
+            for try await event in AI.stream(model: AIModel(.openai, "m1"), system: "s", turns: [Claude.Turn(role: "user", content: "hi")], key: "", connected: connected) {
+                if case .usage = event { continue }
+                events.append(event)
+            }
+            #expect(events == [.step(.connector("Used Notes · search")), .text("Done")] && rounds.withLock { $0 } == 2)
         }
     }
 

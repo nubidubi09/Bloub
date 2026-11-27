@@ -1,0 +1,15 @@
+{
+  "fill" : { "solid" : "srgb:0.02000,0.02000,0.02000,1.00000" },
+  "groups" : [
+    {
+      "layers" : [
+        { "glass" : false, "image-name" : "eyes.svg", "name" : "eyes" },
+        { "glass" : false, "image-name" : "cloud.svg", "name" : "cloud" }
+      ],
+      "shadow" : { "kind" : "none", "opacity" : 0.5 },
+      "specular" : false,
+      "translucency" : { "enabled" : false, "value" : 0.5 }
+    }
+  ],
+  "supported-platforms" : { "squares" : [ "macOS" ] }
+}

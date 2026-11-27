@@ -20,6 +20,7 @@ struct WebSteps: View {
             case .reading: lines.append(("web", step.line, nil))
             case .thinking: lines.append(("sparkle", step.line, nil))
             case .usedSkill: lines.append(("bookmark", step.line, nil))
+            case .connector: lines.append(("external", step.line, nil))
             case .lookedBack: break // shown as its own list of pieces, not as a line
             }
         }
@@ -32,7 +33,7 @@ struct WebSteps: View {
             if !live {
                 Button { withAnimation(.spring(duration: 0.3)) { open.toggle() } } label: {
                     HStack(spacing: 6) {
-                        InkIcon(lines.contains { $0.icon == "search" || $0.icon == "web" } ? "web" : steps.contains { if case .lookedBack = $0 { true } else { false } } ? "clock" : lines.contains { $0.icon == "bookmark" } ? "bookmark" : "sparkle", size: 13)
+                        InkIcon(lines.contains { $0.icon == "search" || $0.icon == "web" } ? "web" : steps.contains { if case .lookedBack = $0 { true } else { false } } ? "clock" : lines.contains { $0.icon == "external" } ? "external" : lines.contains { $0.icon == "bookmark" } ? "bookmark" : "sparkle", size: 13)
                         Text(summary)
                         InkIcon("chevron-right", size: 10).rotationEffect(.degrees(open ? 90 : 0))
                     }
@@ -105,9 +106,11 @@ struct WebSteps: View {
         let read = steps.filter { if case .reading = $0 { true } else { false } }.count
         let skills = steps.compactMap { step -> String? in if case .usedSkill(let name) = step { name } else { nil } }
         let matches = steps.compactMap { step -> Int? in if case .lookedBack(_, let hits) = step { hits.count } else { nil } }
+        let used = steps.compactMap { step -> String? in if case .connector(let line) = step { line } else { nil } }
         let line = [thought ? "thought" : nil,
                     matches.isEmpty ? nil : "looked back through your history · " + (matches.reduce(0, +) == 0 ? "nothing found" : "\(matches.reduce(0, +)) \(matches.reduce(0, +) == 1 ? "match" : "matches")"),
                     skills.isEmpty ? nil : skills.count == 1 ? "used the skill “\(skills[0])”" : "used \(skills.count) skills",
+                    used.isEmpty ? nil : used.count == 1 ? used[0].prefix(1).lowercased() + used[0].dropFirst() : "\(used.count) connector steps",
                     searched > 0 ? "searched the web\(searched > 1 ? " \(searched) times" : "")" : nil,
                     read > 0 ? "read \(read) \(read == 1 ? "page" : "pages")" : nil].compactMap { $0 }.joined(separator: ", ")
         return line.prefix(1).uppercased() + line.dropFirst() // "Read 1 page", not "read 1 page"

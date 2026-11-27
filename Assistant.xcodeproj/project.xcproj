@@ -27,7 +27,7 @@
       "kind": "group",
       "name": "Products",
       "children": [
-        { "path": "<PRODUCTS>/Assistant.app", "id": "829A810630B30707007CBDCD", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/Bloub.app", "id": "829A810630B30707007CBDCD", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/AssistantTests.xctest", "id": "829A811330B30709007CBDCD", "type": "wrapper.cfbundle", "index": false },
         { "path": "<PRODUCTS>/AssistantUITests.xctest", "id": "829A811D30B30709007CBDCD", "type": "wrapper.cfbundle", "index": false },
       ],
@@ -37,7 +37,7 @@
     {
       "name": "Assistant",
       "id": "829A810530B30707007CBDCD",
-      "product": "Products/Assistant.app",
+      "product": "Products/Bloub.app",
       "product-type": "application",
       "build-phases": [
         "compile-sources",
@@ -63,6 +63,8 @@
         "ENABLE_USER_SELECTED_FILES": "readonly",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "",
+        "INFOPLIST_KEY_NSAppleEventsUsageDescription": "Bloub reads your Mail inbox when you switch Mail on, and sends messages and mail only after you approve them.",
+        "INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription": "Bloub reads your events to help you, and adds events only after you approve them.",
         "INFOPLIST_KEY_NSMicrophoneUsageDescription": "Bloub listens while you hold Option and Command.",
         "INFOPLIST_KEY_NSSpeechRecognitionUsageDescription": "What you say while holding Option and Command is turned into text.",
         "LD_RUNPATH_SEARCH_PATHS": [
@@ -71,7 +73,8 @@
         ],
         "MARKETING_VERSION": "1.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.notchassistant.Assistant",
-        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "PRODUCT_MODULE_NAME": "Assistant",
+        "PRODUCT_NAME": "Bloub",
         "REGISTER_APP_GROUPS": "YES",
         "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
         "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
@@ -108,7 +111,7 @@
         "SWIFT_EMIT_LOC_STRINGS": "NO",
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
         "SWIFT_VERSION": "5.0",
-        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/Assistant.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Assistant",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/Bloub.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Bloub",
       },
     }, {
       "name": "AssistantUITests",

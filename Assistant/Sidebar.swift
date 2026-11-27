@@ -21,6 +21,7 @@ struct Sidebar: View {
                     HStack(spacing: 8) {
                         Button {
                             withAnimation(.spring(duration: 0.4)) {
+                                overlays.customize = false
                                 mode = .chat
                                 store.selected = nil
                             }
@@ -41,6 +42,16 @@ struct Sidebar: View {
                     .padding(.vertical, 4)
                 }
             }
+            Button {
+                withAnimation(.spring(duration: 0.35)) {
+                    if overlays.customize { store.selected = nil } // pressed again: back to the home screen
+                    overlays.customize.toggle()
+                }
+            } label: { Label("Customize", ink: "sliders") }
+                .buttonStyle(GlassMenuRow())
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bloubTint.opacity(overlays.customize ? 0.22 : 0)))
+                .help("Skills, connectors and plugins")
+            ActivityRow(overlays: overlays)
             List {
                 if !query.isEmpty {
                     let hits = store.historyHits(query), words = HistoryIndex.words(query)
@@ -106,9 +117,9 @@ struct Sidebar: View {
     /// under a chat comes right after it.
     private func rows(_ chats: [Chat]) -> some View {
         ForEach(chats.flatMap { chat in [(chat, false)] + (chat.folded || chat.archived ? [] : store.children(of: chat.id).map { ($0, true) }) }, id: \.0.id) { chat, child in
-            ListRow(item: chat, selected: store.selected == chat.id, child: child, hasChildren: !child && !store.children(of: chat.id).isEmpty,
+            ListRow(item: chat, selected: store.selected == chat.id && overlays.page == nil, child: child, hasChildren: !child && !store.children(of: chat.id).isEmpty,
                     overlays: overlays, target: .chat(chat.id),
-                    open: { store.selected = chat.id },
+                    open: { overlays.customize = false; store.selected = chat.id },
                     toggleFold: { store.setChildrenFolded(chat.id, !chat.folded) })
                 .accessibilityActions { // the right-click menu, for VoiceOver
                     Button(chat.pinned ? "Unpin" : "Pin") { store.togglePin(chat.id) }

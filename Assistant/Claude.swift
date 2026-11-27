@@ -18,6 +18,7 @@ nonisolated enum Claude {
         case thinking(String)                    // a piece of the summary of what he thinks (Ben, 24 Nov)
         case question(String, options: [String]) // he asks you something, with quick answers (Ben, 24 Nov)
         case installSkill(String)                // he was asked to install a skill from this link: the app reviews it
+        case saveSkill(String)                   // a SKILL.md he wrote: the app shows it and asks
     }
 
     /// Tools only the app can do (Chat and Code): asking you with quick answers, and reviewing a skill from GitHub. The
@@ -41,6 +42,10 @@ nonisolated enum Claude {
             tool("install_skill", "The user asked to install or add a skill from a GitHub link. Call this with the link. The app reads and "
                  + "checks it and asks the user itself. Don't describe the skill, don't install anything yourself, and stop after calling it.",
                  ["url": ["type": "string"]], ["url"]),
+            tool("save_skill", "Offer the user a skill you wrote, when they ask you to make, change or save a skill. Pass the whole SKILL.md: "
+                 + "between two --- lines a name (lowercase-with-hyphens) and a description, then the instructions. The app shows it and the user "
+                 + "decides whether it goes into their / menu. Only this puts a skill there: a file you write yourself does not. Stop after calling it.",
+                 ["text": ["type": "string"]], ["text"]),
         ]
     }
 
@@ -54,6 +59,7 @@ nonisolated enum Claude {
         case thinking(String) // what he thought, as Claude summarises it
         case usedSkill(String) // H2: a skill he picked up by himself for this answer
         case lookedBack(query: String, hits: [HistoryHit]) // H5: he looked through your earlier chats and sessions
+        case connector(String) // a connector's tool he used, or why he didn't
 
         /// The line shown above the answer.
         var line: String {
@@ -62,6 +68,7 @@ nonisolated enum Claude {
             case .searching(let query): "Searched the web for “\(query)”"
             case .found(let count): "\(count) \(count == 1 ? "result" : "results")"
             case .usedSkill(let name): "Used the skill “\(name)”"
+            case .connector(let line): line
             case .lookedBack(_, let hits): hits.isEmpty ? "Looked back through your history · nothing found" : "Looked back through your history · \(hits.count) \(hits.count == 1 ? "match" : "matches")"
             case .reading(let url): "Read \(url.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "www.", with: ""))"
             }
@@ -180,8 +187,54 @@ nonisolated enum Claude {
     /// What Bloub reads when he looks back through your history (H5a), and the pieces it came from (for the line you see).
     typealias LookBack = @Sendable (_ query: String) async -> (briefing: String, hits: [HistoryHit])
 
+    /// Rounds of connector tools in one answer, so a confused answer can't run on and cost money.
+    static let connectorRounds = 10
+
+    /// Runs the tools Bloub called that the app can answer (a look back, your connectors) and returns their results in
+    /// Claude's shape; nil when one of them is something else, which ends the answer.
+    static func results(for uses: [[String: Any]], round: Int, lookBack: LookBack?, connected: Connected?, say: (Event) -> Void) async throws -> [[String: Any]]? {
+        func runs(_ name: String) -> Bool { name == "search_history" ? lookBack != nil && round < 2 : connected?.names.contains(name) == true }
+        guard !uses.isEmpty, uses.allSatisfy({ runs($0["name"] as? String ?? "") }) else { return nil }
+        var results: [[String: Any]] = []
+        for use in uses {
+            let name = use["name"] as? String ?? "", input = use["input"] as? [String: Any] ?? [:]
+            var result: [String: Any] = ["type": "tool_result", "tool_use_id": use["id"] as? String ?? ""]
+            if name == "search_history", let lookBack { // he looked back: he reads the short pieces, you see which ones
+                let query = input["query"] as? String ?? ""
+                let found = await lookBack(query)
+                say(.step(.lookedBack(query: query, hits: found.hits)))
+                result["content"] = found.briefing
+            } else if let connected, round < connectorRounds {
+                let used = await connected.use(name, MCP.data(input))
+                say(.step(.connector(used.line)))
+                result["content"] = used.reply
+                if used.failed { result["is_error"] = true }
+            } else {
+                result["content"] = "Too many tool uses for one answer. Answer with what you have."
+                result["is_error"] = true
+            }
+            try Task.checkCancellation() // you pressed Stop while a question waited: nothing more is sent
+            results.append(result)
+        }
+        return results
+    }
+
+    /// An answer's lines as they arrive; tests bring their own.
+    static let lines: Compatible.Lines = { request in
+        let (bytes, status) = try await open(request)
+        let lines = AsyncThrowingStream<String, Error> { out in
+            let task = Task {
+                do { for try await line in bytes.lines { out.yield(line) }; out.finish() } catch { out.finish(throwing: error) }
+            }
+            out.onTermination = { _ in task.cancel() }
+        }
+        return (lines, status)
+    }
+
     /// `lookBack`: when given, Bloub may search your earlier chats; its answer goes back to him and he carries on.
-    static func stream(model: AIModel, system: String, turns: [Turn], key: String, lookBack: LookBack? = nil) -> AsyncThrowingStream<Event, Error> {
+    /// `connected`: the connector tools he may use; their replies go back to him the same way.
+    static func stream(model: AIModel, system: String, turns: [Turn], key: String, lookBack: LookBack? = nil, connected: Connected? = nil,
+                       transport: @escaping Compatible.Lines = Claude.lines) -> AsyncThrowingStream<Event, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -198,7 +251,8 @@ nonisolated enum Claude {
                     var used = (input: 0, output: 0, searches: 0, read: 0, written: 0)
                     var web = !webToolsRefused
                     var round = 0
-                    while round < 4 {
+                    let limit = connected == nil ? 4 : connectorRounds + 3 // room to wrap up after the last tool
+                    while round < limit {
                         // Cached: tools and instructions, and the conversation up to your newest question (that one carries
                         // this question's memory note, so the next request won't have it the same).
                         let sent = turns.map(message) + tail
@@ -209,16 +263,16 @@ nonisolated enum Claude {
                             "messages": marking(sent, at: sent.count - 2),
                             "stream": true,
                         ]
-                        body["tools"] = (web ? webTools(model) : []) + clientTools(history: lookBack != nil && round < 2)
+                        body["tools"] = (web ? webTools(model) : []) + clientTools(history: lookBack != nil && round < 2) + (connected?.tools ?? [])
                         if model == .opus { body["output_config"] = ["effort": "medium"] } // Opus 5.5's default, said out loud
                         body["thinking"] = thinking
                         if model != .haiku { body["fallbacks"] = "default" }
                         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-                        let (bytes, status) = try await open(request)
+                        let (answered, status) = try await transport(request)
                         if status != 200 {
                             var text = ""
-                            for try await line in bytes.lines { text += line }
+                            for try await line in answered { text += line }
                             if status == 400, web, tail.isEmpty, text.contains("web_search") || text.contains("web_fetch") {
                                 webToolsRefused = true // the account has the web switched off: ask again without it
                                 web = false
@@ -228,7 +282,7 @@ nonisolated enum Claude {
                         }
                         var collector = Collector(numbering: tail.isEmpty ? [] : nil)
                         var now = (input: 0, output: 0, read: 0, written: 0)
-                        for try await line in bytes.lines {
+                        for try await line in answered {
                             guard line.hasPrefix("data:"),
                                   let json = try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any]
                             else { continue }
@@ -252,14 +306,9 @@ nonisolated enum Claude {
                         used = (used.input + now.input, used.output + now.output, used.searches + collector.searches,
                                 used.read + now.read, used.written + now.written)
                         let uses = collector.blocks.filter { $0["type"] as? String == "tool_use" }
-                        if collector.stop == "tool_use", let lookBack, round < 2, !uses.isEmpty, uses.allSatisfy({ $0["name"] as? String == "search_history" }) {
-                            var results: [[String: Any]] = []
-                            for use in uses { // he looked back: he reads the short pieces, you see which ones
-                                let query = (use["input"] as? [String: Any])?["query"] as? String ?? ""
-                                let found = await lookBack(query)
-                                continuation.yield(.step(.lookedBack(query: query, hits: found.hits)))
-                                results.append(["type": "tool_result", "tool_use_id": use["id"] as? String ?? "", "content": found.briefing])
-                            }
+                        if collector.stop == "tool_use", round < limit - 1,
+                           let results = try await results(for: uses, round: round, lookBack: lookBack, connected: connected, say: { continuation.yield($0) }) {
+                            if collector.blocks.contains(where: { !($0["text"] as? String ?? "").isEmpty }) { continuation.yield(.text("\n\n")) }
                             tail.append(["role": "assistant", "content": collector.blocks])
                             tail.append(["role": "user", "content": results])
                             round += 1
@@ -405,6 +454,7 @@ nonisolated enum Claude {
                         return [.question(text, options: (input["options"] as? [String] ?? []).prefix(4).map { String($0.prefix(60)) })]
                     }
                     if block["name"] as? String == "install_skill", let url = input["url"] as? String { return [.installSkill(url)] }
+                    if block["name"] as? String == "save_skill", let text = input["text"] as? String { return [.saveSkill(text)] }
                 }
                 if block["type"] as? String == "server_tool_use" {
                     let input = block["input"] as? [String: Any] ?? [:]
