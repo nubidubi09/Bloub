@@ -18,8 +18,9 @@ An AI assistant for the Mac. He lives in the notch and has a full app window wit
 Bloub is a small cloud with eyes, written in Swift, and runs on Claude with your own API key.
 
 <p align="center">
-  <img src="docs/images/activity.jpg" alt="Bloub's Activity page: he noticed an unstarted talk outline, wrote one, and asks which part should get the most time" width="760">
+  <a href="docs/images/demo.mp4"><img src="docs/images/demo.webp" alt="A 45-second walkthrough: Bloub notices an unstarted talk, writes the outline and asks; the notch, a long chat, code, browser, subagents, connectors, memory and approvals" width="100%"></a>
 </p>
+<p align="center"><sub>45 seconds, animated from the app's screens. <a href="docs/images/demo.mp4">Watch it in full quality</a>.</sub></p>
 
 <table>
 <tr><td><b>Works before you ask</b></td><td>Looks at your calendar and chats on his own, prepares what you need and asks when something is missing</td></tr>
@@ -83,6 +84,10 @@ preparing notes for a talk or noticing that two plans clash. There is also a mor
 - If he needs something from you, he **asks** on the Activity page and in the notch; your answer lets him carry on.
 
 What he did is on the **Activity** page; news also opens the notch and, if you allow it, a Mac notification.
+
+<p align="center">
+  <img src="docs/images/activity.jpg" alt="Bloub's Activity page: he noticed an unstarted talk outline, wrote one, and asks which part should get the most time" width="760">
+</p>
 
 **Only a first try with the real Claude so far.** Sending real messages and mail, Mac notifications, and waking after
 calendar changes have not been tried.
