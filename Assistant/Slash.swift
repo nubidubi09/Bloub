@@ -18,10 +18,21 @@ nonisolated struct Skill: Identifiable, Equatable, Sendable, Codable {
         var name = "", description = "", body = text, version = 1
         let lines = text.components(separatedBy: "\n")
         if lines.first?.trimmingCharacters(in: .whitespaces) == "---", let end = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) {
-            for line in lines[1..<end] {
-                guard let colon = line.firstIndex(of: ":") else { continue }
+            var i = 1
+            while i < end {
+                let line = lines[i]
+                i += 1
+                guard !line.hasPrefix(" "), !line.hasPrefix("\t"), let colon = line.firstIndex(of: ":") else { continue }
                 let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                var value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                if let mark = value.first, mark == ">" || mark == "|", value.count <= 2 { // a value over several indented lines (Anthropic's skills use it)
+                    var parts: [String] = []
+                    while i < end, lines[i].hasPrefix(" ") || lines[i].hasPrefix("\t") || lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
+                        parts.append(lines[i].trimmingCharacters(in: .whitespaces))
+                        i += 1
+                    }
+                    value = mark == ">" ? parts.filter { !$0.isEmpty }.joined(separator: " ") : parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                }
                 if key == "name" { name = value } else if key == "description" { description = value }
                 else if key == "version", let number = Int(value), number >= 1 { version = number }
             }

@@ -151,30 +151,23 @@ nonisolated enum SkillFetcher {
 
     /// A link to one skill reads that skill. A repository or folder holding several reads each of them (Ben, 27 Nov);
     /// every one still waits for your click.
-    static func reviews(_ link: GitHubLink, fetch: Fetch = live) async throws -> (reviews: [SkillReview], note: String?) {
+    static func reviews(_ link: GitHubLink, fetch: Fetch = live, limit: Int = most) async throws -> (reviews: [SkillReview], note: String?) {
         do { return ([try await review(link, fetch: fetch)], nil) } catch Problem.several, Problem.noSkill {}
         let (base, commit) = try await head(link, fetch: fetch)
-        let tree = (try await json("\(base)/git/trees/\(commit)?recursive=1", fetch: fetch) as? [String: Any])?["tree"] as? [[String: Any]] ?? []
-        let files = tree.filter { $0["type"] as? String == "blob" }.compactMap { $0["path"] as? String }
+        let files = try await tree(base: base, commit: commit, fetch: fetch)
         let found = skillFiles(files, under: link.path)
         guard !found.isEmpty else { throw Problem.noSkill(link.shown) }
         var reviews: [SkillReview] = [], left: [String] = []
-        for file in found.prefix(most) {
-            let folder = file.split(separator: "/").dropLast().joined(separator: "/"), prefix = folder.isEmpty ? "" : folder + "/"
-            let leaf = folder.split(separator: "/").last.map(String.init) ?? link.repo
-            let path = file.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? file
-            guard let url = URL(string: "https://raw.githubusercontent.com/\(link.owner)/\(link.repo)/\(commit)/\(path)") else { continue }
-            let data = try await fetch(url)
-            guard data.count <= maxBytes, let text = String(data: data, encoding: .utf8), let skill = Skill.parse(text, folderName: leaf) else { left.append(leaf); continue }
-            let others = Set(files.filter { $0.hasPrefix(prefix) && $0 != file }.compactMap { $0.dropFirst(prefix.count).split(separator: "/").first.map(String.init) })
-            reviews.append(SkillReview(name: skill.name, description: skill.description,
-                                       source: GitHubLink(owner: link.owner, repo: link.repo, path: folder).shown, commit: String(commit.prefix(7)),
-                                       text: text, notKept: others.sorted(), findings: SkillScan.findings(in: text)))
+        for file in found.prefix(limit) {
+            let leaf = file.split(separator: "/").dropLast().last.map(String.init) ?? link.repo
+            guard let text = try await raw(link.owner, link.repo, commit, file, fetch: fetch),
+                  let review = review(file: file, text: text, files: files, owner: link.owner, repo: link.repo, commit: commit) else { left.append(leaf); continue }
+            reviews.append(review)
         }
         guard !reviews.isEmpty else { throw Problem.tooBig }
         var note: [String] = []
         if found.count > 1 { note.append("This repository holds \(found.count) skills. Each one waits for your OK below.") }
-        if found.count > most { note.append("These are the first \(most): send another skill's own link for it.") }
+        if found.count > limit { note.append("These are the first \(limit): send another skill's own link for it.") }
         if !left.isEmpty { note.append("Left out, too long or unreadable: \(left.joined(separator: ", ")).") }
         return (reviews, note.isEmpty ? nil : note.joined(separator: " "))
     }
@@ -198,13 +191,37 @@ nonisolated enum SkillFetcher {
         return best.sorted { $0.key < $1.key }.map(\.value.file)
     }
 
-    private static func json(_ url: String, fetch: Fetch) async throws -> Any {
+    /// A SKILL.md from a repository's file list, named, scanned, its neighbours listed (never kept). Nil if it isn't a skill.
+    static func review(file: String, text: String, files: [String], owner: String, repo: String, commit: String) -> SkillReview? {
+        let folder = file.split(separator: "/").dropLast().joined(separator: "/"), prefix = folder.isEmpty ? "" : folder + "/"
+        let leaf = folder.split(separator: "/").last.map(String.init) ?? repo
+        guard let skill = Skill.parse(text, folderName: leaf) else { return nil }
+        let others = Set(files.filter { $0.hasPrefix(prefix) && $0 != file }.compactMap { $0.dropFirst(prefix.count).split(separator: "/").first.map(String.init) })
+        return SkillReview(name: skill.name, description: skill.description, source: GitHubLink(owner: owner, repo: repo, path: folder).shown,
+                           commit: String(commit.prefix(7)), text: text, notKept: others.sorted(), findings: SkillScan.findings(in: text))
+    }
+
+    /// Every file of a repository at one commit (one request).
+    static func tree(base: String, commit: String, fetch: Fetch) async throws -> [String] {
+        let tree = (try await json("\(base)/git/trees/\(commit)?recursive=1", fetch: fetch) as? [String: Any])?["tree"] as? [[String: Any]] ?? []
+        return tree.filter { $0["type"] as? String == "blob" }.compactMap { $0["path"] as? String }
+    }
+
+    /// One text file at one commit, from GitHub's file server (no API limit). Nil when it is too long or not text.
+    static func raw(_ owner: String, _ repo: String, _ commit: String, _ file: String, fetch: Fetch) async throws -> String? {
+        let path = file.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? file
+        guard let url = URL(string: "https://raw.githubusercontent.com/\(owner)/\(repo)/\(commit)/\(path)") else { return nil }
+        let data = try await fetch(url)
+        return data.count <= maxBytes ? String(data: data, encoding: .utf8) : nil
+    }
+
+    static func json(_ url: String, fetch: Fetch) async throws -> Any {
         guard let url = URL(string: url) else { throw Problem.notFound }
         return try JSONSerialization.jsonObject(with: try await fetch(url))
     }
 
     /// The repository's address and the exact commit the link means.
-    private static func head(_ link: GitHubLink, fetch: Fetch) async throws -> (base: String, commit: String) {
+    static func head(_ link: GitHubLink, fetch: Fetch) async throws -> (base: String, commit: String) {
         let base = "https://api.github.com/repos/\(link.owner)/\(link.repo)"
         var ref = link.ref
         if ref == nil { ref = (try await json(base, fetch: fetch) as? [String: Any])?["default_branch"] as? String }

@@ -173,6 +173,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Bloub on his own (off until you switch him on in Settings): what he reads from the app, and how he tells you.
         let pilot = Autopilot.shared, chats = store
+        DiscoverStore.recentChat = { // "Suggested for …" in Customize → Skills → Discover: matched on this Mac only
+            chats.chats.filter { !$0.messages.isEmpty }.max { $0.updated < $1.updated }
+                .map { chat in (chat.title, chat.messages.filter { $0.role == .user }.map(\.text).joined(separator: "\n")) }
+        }
         pilot.world.chats = { [weak mainWindow] in chats.historyDocs() + (mainWindow?.sessionDocs ?? []) }
         pilot.world.announce = { [weak notch] item in
             notch?.announce(item)
@@ -189,6 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG
         if CommandLine.arguments.contains("-autonomyDemo") { AutopilotDemo.seed(pilot) }
         if CommandLine.arguments.contains("-sidebarChats") || CommandLine.arguments.contains("-sidebarShot") { SidebarDemo.seed(store) }
+        if CommandLine.arguments.contains("-discoverDemo") { DiscoverDemo.seed() } // Discover and Plugins from sample data, no network
         if CommandLine.arguments.contains("-connectorDemo") {
             ConnectorsDemo.seed(.shared)
             if CommandLine.arguments.contains("-openApp"), CommandLine.arguments.contains("-connectorAsk") { // a waiting question to try by hand

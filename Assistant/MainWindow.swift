@@ -734,6 +734,12 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     func demoActivity() {
         showActivity()
+        if CommandLine.arguments.contains("-todoDemo") { // the To-do page with made-up items, for its picture
+            var settings = Autopilot.shared.settings
+            settings.on = true
+            Autopilot.shared.debugSeed([], settings: settings)
+            overlays.page = .todo
+        }
         scrollForPicture()
     }
 
@@ -1046,6 +1052,8 @@ struct MainView: View {
                 Group {
                     if overlays.activity {
                         ActivityPage(overlays: overlays)
+                    } else if overlays.page == .todo {
+                        TodoPage(overlays: overlays)
                     } else if overlays.customize {
                         CustomizeView(overlays: overlays)
                     } else if overlays.memory {

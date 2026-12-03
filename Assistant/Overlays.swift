@@ -3,7 +3,7 @@ import SwiftUI
 /// Our own menus and dialogs, in glass instead of Apple's, and whether Settings fills the window. The window catches
 /// right-clicks and asks this which chat or section is under the pointer.
 @Observable final class Overlays {
-    enum Target: Hashable { case chat(UUID), section(UUID), session(UUID), sessionSection(UUID), profile }
+    enum Target: Hashable { case chat(UUID), section(UUID), session(UUID), sessionSection(UUID), profile, todo(UUID) }
     enum Ask: Equatable {
         case renameChat(UUID), renameSection(UUID), newSection(moving: UUID?), deleteChat(UUID), deleteMemory(String?, project: String? = nil) // nil: everything (of yours, or of that project)
         case renameSession(UUID), deleteSession(UUID) // Code mode's sessions
@@ -12,6 +12,7 @@ import SwiftUI
         case deleteAllChats
         case subSession(UUID) // "New sub-session…" under this Code session
         case allowAll(UUID)   // every tool of this connector without asking
+        case editTodo(UUID)
     }
 
     var hovered: Target?           // set by the sidebar rows as the pointer moves over them
@@ -27,7 +28,7 @@ import SwiftUI
     }
     var customizeTab = CustomizeView.Tab.skills // which tab Customize opens on, once
     /// A page in the window's main area, beside your chats or sessions: one at a time.
-    enum Page { case customize, activity }
+    enum Page { case customize, activity, todo }
     var page: Page? {
         didSet { if page != nil { settings = nil; memory = false } }
     }
@@ -162,6 +163,11 @@ struct GlassMenu: View {
                 Button("Remove section") { act { store.deleteSection(id) } } // its chats go back to Recent
             case .profile:
                 profileItems
+            case .todo(let id):
+                Button("Edit…") { overlays.ask(.editTodo(id), text: TodoStore.shared.items.first { $0.id == id }?.text ?? "") }
+                Button("Not a to-do") { act { TodoStore.shared.dismiss(id) } }
+                Divider().padding(.vertical, 3)
+                Button("Delete") { act { TodoStore.shared.delete(id) } }.buttonStyle(GlassMenuRow(destructive: true))
             }
         }
         .buttonStyle(GlassMenuRow())
@@ -398,6 +404,7 @@ struct GlassDialog: View {
         case .renameSection: "Rename section"
         case .subSession(let id): "New sub-session of \u{201C}\(code.all.first { $0.id == id }?.title ?? "")\u{201D}"
         case .renameSession: "Rename session"
+        case .editTodo: "Edit to-do"
         case .addSkill: "Add a skill"
         case .allowAll(let id): "Allow all \(ConnectorStore.shared.connector(id)?.tools.count ?? 0) \(ConnectorStore.shared.connector(id)?.name ?? "") tools?"
         case .deleteAllChats: "Delete all your chats?"
@@ -446,6 +453,7 @@ struct GlassDialog: View {
             case .deleteSession(let id): if let task = code.all.first(where: { $0.id == id }) { code.delete(task) }
             case .subSession(let id): code.startDrafted(id)
             case .allowAll(let id): ConnectorStore.shared.setAll(.allow, in: id)
+            case .editTodo(let id): TodoStore.shared.edit(id, to: name)
             case .deleteMemory(let slug?, let project): Overlays.memory(of: project).delete(slug)
             case .deleteMemory(nil, let project): Overlays.memory(of: project).forgetAll()
             }

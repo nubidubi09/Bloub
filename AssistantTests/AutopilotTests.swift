@@ -10,7 +10,7 @@ import Testing
 
     private struct Setup {
         let pilot: Autopilot, claude: ScriptedClaude, calendar: DemoCalendar, messages: DemoMessages, mail: DemoMail
-        let home: URL, connectors: ConnectorStore, told: Told, chats: Chats
+        let home: URL, connectors: ConnectorStore, told: Told, chats: Chats, todos: TodoStore
     }
     private final class Chats { var docs: [HistoryDoc] = [] }
     private final class Clock { var now = Calendar.current.date(bySettingHour: 10, minute: 0, second: 0, of: .now)! }
@@ -22,7 +22,7 @@ import Testing
     }
 
     private func setUp(_ answers: [[[String: Any]]], clock: Clock = Clock(), judge: @escaping (String) async -> String? = { _ in nil },
-                       change: (inout AutonomySettings) -> Void = { _ in }) -> Setup {
+                       todos: TodoStore? = nil, change: (inout AutonomySettings) -> Void = { _ in }) -> Setup {
         let home = folder(), claude = ScriptedClaude(answers), calendar = DemoCalendar(), messages = DemoMessages(), mail = DemoMail()
         let connectors = ConnectorStore(file: folder().appending(path: "connectors.json"), secrets: .memory())
         connectors.calendar = calendar
@@ -30,17 +30,19 @@ import Testing
         mine.tools = CalendarTools.list
         connectors.add(mine)
         let told = Told(), chats = Chats()
-        let world = AutopilotWorld(caller: claude.call, key: { "k" }, connectors: connectors, chats: { chats.docs }, memory: { [] },
+        var world = AutopilotWorld(caller: claude.call, key: { "k" }, connectors: connectors, chats: { chats.docs }, memory: { [] },
                                    messages: messages, mail: mail, home: home, versions: folder(),
                                    budget: Budget(file: folder().appending(path: "b.json"), defaults: UserDefaults(suiteName: "pilot-\(UUID())")!),
                                    announce: { told.items.append($0) }, judge: judge, now: { clock.now })
+        let todos = todos ?? TodoStore(file: folder().appending(path: "todo.json"))
+        world.todos = todos
         let file = folder().appending(path: "autonomy.json")
         var settings = AutonomySettings()
         (settings.brief, settings.report) = (false, false)
         change(&settings)
         try? JSONEncoder().encode(Saved(settings: settings)).write(to: file) // saved before he starts, still off unless set
         return Setup(pilot: Autopilot(file: file, world: world), claude: claude, calendar: calendar, messages: messages, mail: mail,
-                     home: home, connectors: connectors, told: told, chats: chats)
+                     home: home, connectors: connectors, told: told, chats: chats, todos: todos)
     }
     private struct Saved: Encodable { var settings: AutonomySettings; var items: [ActivityItem] = []; var spending: [Spending] = [] }
 
@@ -120,6 +122,82 @@ import Testing
         on.on = true
         s.pilot.change(on)
         for _ in 0..<600 where s.pilot.busy || s.pilot.items.isEmpty || s.pilot.items.first?.state == .working { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    // MARK: To-do
+
+    @Test func theToDoListAddsTicksDismissesAndIsKept() throws {
+        let file = folder().appending(path: "todo.json")
+        let store = TodoStore(file: file)
+        store.add("  Send the Bagel application ")
+        store.add("   ")
+        store.add("Call the dentist")
+        let first = try #require(store.items.first)
+        store.toggle(first.id)
+        store.edit(store.items[1].id, to: "Call the dentist on Monday")
+        #expect(store.items.map(\.text) == ["Send the Bagel application", "Call the dentist on Monday"] && store.open == 1)
+        #expect(store.items[0].done && store.items[0].doneBy == .you && store.items[0].source == .you)
+        store.dismiss(store.items[1].id)
+        TodoStore.writer.sync {} // the save is written off the main thread
+        let again = TodoStore(file: file)
+        #expect(again.items.map(\.text) == ["Send the Bagel application"] && again.items[0].done)
+        #expect(again.dismissed == ["Call the dentist on Monday"])
+        again.delete(again.items[0].id)
+        #expect(again.items.isEmpty)
+    }
+
+    private func decision(add: [[String: Any]], done: [String]) -> [[String: Any]] {
+        [["type": "text", "text": String(decoding: MCP.data(["jobs": [], "todos_add": add, "todos_done": done]), as: UTF8.self)]]
+    }
+
+    @Test func heAddsAndTicksOffToDosButNeverRemovesYoursAndKeepsToTheRules() async throws {
+        let clock = Clock(), todos = TodoStore(file: folder().appending(path: "todo.json"))
+        todos.add("Send the Bagel application")
+        todos.apply(add: [["text": "Buy a birthday card", "why": "Lea's birthday is Friday.", "source": "calendar"],
+                          ["text": "Answer Sam", "why": "He asked.", "source": "messages"]], done: [], now: clock.now)
+        todos.dismiss(try #require(todos.items.first { $0.text == "Answer Sam" }).id)
+        let yours = try #require(todos.items.first { $0.source == .you }), card = try #require(todos.items.first { $0.text == "Buy a birthday card" })
+        let adds: [[String: Any]] = [
+            ["text": "send the BAGEL application", "why": "dup", "source": "chat"],      // already on the list
+            ["text": "ANSWER SAM", "why": "dismissed", "source": "messages"],            // you said it isn't one
+            ["text": "Print the slides", "why": "Talk tomorrow.", "source": "you", "due": "2026-12-05"], // he can't speak for you
+            ["text": "Pay the club fee", "why": "Mail.", "source": "nonsense", "due": "tomorrow"],
+            ["text": "A", "why": "", "source": "mail"], ["text": "B", "why": "", "source": "mail"],
+            ["text": "C", "why": "", "source": "mail"], ["text": "D", "why": "", "source": "mail"], // the 6th new one: over the cap
+            ["text": "", "why": "empty", "source": "mail"]]
+        let s = setUp([decision(add: adds, done: [card.id.uuidString, UUID().uuidString, "not-an-id"])], clock: clock, todos: todos, change: { $0.on = true })
+        s.chats.docs = [HistoryDoc(kind: .chat, id: "c", title: "T", date: clock.now, texts: ["x"], yours: [true])]
+        await s.pilot.wake()
+        let look = String(describing: s.claude.sent.first?["messages"] ?? "")
+        #expect(look.contains(yours.id.uuidString) && look.contains("Answer Sam") && look.contains("NOT TO-DOS") && look.contains("to-do list"))
+        let texts = s.todos.items.map(\.text)
+        #expect(texts == ["Send the Bagel application", "Buy a birthday card", "Print the slides", "Pay the club fee", "A", "B", "C"])
+        let slides = try #require(s.todos.items.first { $0.text == "Print the slides" }), fee = try #require(s.todos.items.first { $0.text == "Pay the club fee" })
+        #expect(slides.source == .chat && fee.source == .chat && fee.due == nil)
+        #expect(slides.due.map { Calendar.current.dateComponents([.year, .month, .day], from: $0) } == DateComponents(year: 2026, month: 12, day: 5))
+        #expect(s.todos.items[1].done && s.todos.items[1].doneBy == .bloub) // ticked; the unknown ids did nothing
+        #expect(!s.todos.items[0].done && s.todos.updated == clock.now)
+    }
+
+    @Test func offAddsNothingToTheToDoList() async {
+        let s = setUp([decision(add: [["text": "X", "why": "", "source": "chat"]], done: [])])
+        await s.pilot.wake(force: true)
+        #expect(s.claude.sent.isEmpty && s.todos.items.isEmpty && s.todos.updated == nil)
+    }
+
+    @Test func toDosAreGroupedByWhenTheyAreDue() {
+        let now = Calendar.current.date(bySettingHour: 10, minute: 0, second: 0, of: .now)!, today = Calendar.current.startOfDay(for: now)
+        func day(_ n: Int) -> Date { Calendar.current.date(byAdding: .day, value: n, to: today)! }
+        func group(due: Date? = nil, added: Date = now, done: Bool = false) -> TodoStore.Group {
+            TodoStore.group(TodoItem(text: "x", due: due, done: done, date: added), now: now)
+        }
+        #expect(group(due: day(1)) == .today && group(due: day(-3)) == .today && group(due: day(4)) == .week && group(due: day(20)) == .later)
+        #expect(group() == .today && group(added: day(-2)) == .week && group(added: day(-30)) == .later && group(due: day(1), done: true) == .done)
+        #expect(TodoStore.dueLabel(day(1), now: now) == ("Tomorrow", true) && !TodoStore.dueLabel(day(20), now: now).soon)
+        let store = TodoStore(file: folder().appending(path: "todo.json"))
+        store.apply(add: (0..<3).map { ["text": "T\($0)", "why": "", "source": "chat"] }, done: [], now: now)
+        for item in store.items { store.toggle(item.id, now: now + Double(item.text.last!.wholeNumberValue!)) }
+        #expect(store.grouped(now: now).map(\.group) == [.done] && store.grouped(now: now)[0].items.map(\.text) == ["T2", "T1", "T0"]) // newest ticked first
     }
 
     @Test func keysHiddenAndSystemFilesStayUntouchedAndChangesCanBeUndone() async throws {

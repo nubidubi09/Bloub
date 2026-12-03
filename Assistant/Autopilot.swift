@@ -124,6 +124,7 @@ struct AutopilotWorld {
     var announce: (ActivityItem) -> Void    // notch and Mac notification
     var judge: (String) async -> String? = { _ in "The safety check isn't set up." } // Auto: nil = safe to do now; else why it waits
     var now: () -> Date = { .now }
+    var todos: TodoStore = .shared                     // the to-do list he keeps up to date on each look
 }
 
 @MainActor @Observable final class Autopilot {
@@ -365,16 +366,27 @@ struct AutopilotWorld {
             change of plans? Suggest a job only when it clearly helps and hasn't been done already. Most looks should find \
             nothing or one job; never more than two. For each job: key (a short, stable name for the need, e.g. \
             "prepare-biology-talk-2026-12-01"), title (a few words), why (one sentence spoken to the user, "You …"), brief \
-            (what to do, concretely, with everything needed). \(Self.english) \(Self.untrusted)
+            (what to do, concretely, with everything needed).
+            Also keep the user's to-do list current. todos_add: things the user still has to do that you saw in their \
+            calendar, messages, mail or chats and that aren't on the list or among the dismissed ones; each with text (a few \
+            words, "Answer Mum about Thursday"), why (one sentence to the user), source (calendar, messages, mail or chat), \
+            and due (YYYY-MM-DD) only when you know it; at most \(TodoStore.cap). todos_done: ids of open items you can see \
+            are done. You can't delete or change items. Leave both empty when nothing changed. \(Self.english) \(Self.untrusted)
             """
-        let schema: [String: Any] = ["type": "object", "additionalProperties": false, "required": ["jobs"], "properties": ["jobs": [
-            "type": "array", "items": ["type": "object", "additionalProperties": false, "required": ["key", "title", "why", "brief"],
-                                       "properties": ["key": ["type": "string"], "title": ["type": "string"], "why": ["type": "string"], "brief": ["type": "string"]]]]]]
+        let schema: [String: Any] = ["type": "object", "additionalProperties": false, "required": ["jobs", "todos_add", "todos_done"], "properties": [
+            "jobs": ["type": "array", "items": ["type": "object", "additionalProperties": false, "required": ["key", "title", "why", "brief"],
+                                                "properties": ["key": ["type": "string"], "title": ["type": "string"], "why": ["type": "string"], "brief": ["type": "string"]]]],
+            "todos_add": ["type": "array", "items": ["type": "object", "additionalProperties": false, "required": ["text", "why", "source"],
+                                                     "properties": ["text": ["type": "string"], "why": ["type": "string"], "due": ["type": "string"],
+                                                                    "source": ["type": "string", "enum": ["calendar", "messages", "mail", "chat"]]]]],
+            "todos_done": ["type": "array", "items": ["type": "string"]]]]
+        let list = "\n\n" + world.todos.forBloub
         do {
-            let answer = try await ask(.haiku, ["system": system, "messages": [["role": "user", "content": seen]], "max_tokens": 3000,
+            let answer = try await ask(.haiku, ["system": system, "messages": [["role": "user", "content": seen + list]], "max_tokens": 3000,
                                                 "output_config": ["effort": "low", "format": ["type": "json_schema", "schema": schema]]])
             guard let text = answer.content.last(where: { $0["type"] as? String == "text" })?["text"] as? String,
-                  let jobs = MCP.object(Data(text.utf8))?["jobs"] as? [[String: Any]] else { throw Claude.Failure.other("His decision couldn't be read.") }
+                  let decision = MCP.object(Data(text.utf8)), let jobs = decision["jobs"] as? [[String: Any]] else { throw Claude.Failure.other("His decision couldn't be read.") }
+            world.todos.apply(add: decision["todos_add"] as? [[String: Any]] ?? [], done: decision["todos_done"] as? [String] ?? [], now: world.now())
             return jobs.compactMap { job in
                 func words(_ name: String, _ limit: Int) -> String { String((job[name] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit)) }
                 let key = words("key", 80), title = words("title", 80), brief = words("brief", 2000)

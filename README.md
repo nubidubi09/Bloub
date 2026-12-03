@@ -106,6 +106,17 @@ What he did is on the **Activity** page; news also opens the notch and, if you a
   <img src="docs/images/activity.jpg" alt="Bloub's Activity page: he noticed an unstarted talk outline, wrote one, and asks which part should get the most time" width="760">
 </p>
 
+**To-do (new).** A **To-do** page sits under Activity in the sidebar, with the number still open. On each look he
+takes on his own, Bloub adds what he saw you still need to do (with why and where he saw it: calendar, messages, mail
+or a chat) and ticks off what he can see is done, in the same request, so it costs nothing extra. He only adds and
+ticks: he never deletes or edits an item, never un-ticks one, and adds at most 5 at a time. You add, tick, edit and
+delete; **Not a to-do** removes an item and keeps him from adding it again. The list is kept on this Mac, and Claude
+sees it when he looks. With On his own switched off the list is yours alone. Not tried with the real Claude yet.
+
+<p align="center">
+  <img src="docs/images/todo.jpg" alt="The To-do page: Today, This week and Done, each item with a checkbox, why underneath, where it came from and the due date in orange when it's soon" width="680">
+</p>
+
 **Only a first try with the real Claude so far.** Sending real messages and mail, Mac notifications, and waking after
 calendar changes have not been tried.
 
@@ -202,6 +213,29 @@ yours must be added there as a test user; Google's "personal mode" works only fo
 tried against stand-ins in the tests; for the listed services only their public sign-in details were read, and some may
 refuse Bloub. Only tools work (not MCP's other parts), and apart from Google, services that require apps to be
 registered by hand don't connect.
+
+### Skills and plugins (new, tried with sample data only)
+
+![Discover skills](docs/images/discover.jpg)
+
+**Customize → Skills → Discover** lists Anthropic's skills (github.com/anthropics/skills), read at most once a day and
+kept on your Mac, so the list still shows offline. Search, simple categories (made from words in each description),
+and one "Suggested for" your latest chat, found by matching words on your Mac: no AI request, no cost. A tile says
+"checked" only when the app's own scan found nothing to warn about. Install always opens the review first: what the
+skill says, what the scan found, the full text, and a second click if something was found.
+
+![Plugins from GitHub](docs/images/plugins.jpg)
+
+**Customize → Plugins → From GitHub** lists the Claude Code plugins in Anthropic's official marketplace. Each card
+shows what Bloub can use: skills, commands and connectors, and "hooks skipped" or "agents skipped". Look inside reads
+the plugin and shows every part before anything is kept. Skills stay skills; commands become skills (a /name with
+instructions is the same thing in Bloub). Connectors are added switched off with every tool on Ask; a program still
+needs your OK of its exact command, a web server your sign-in. Connectors that need Claude Code's own settings or the
+plugin's files are left out. Hooks, agents, scripts and program files are never installed or run. Uninstall removes
+what the plugin added. **Your bundles** puts some skills and connectors under one name with one switch; skills have no
+on/off in Bloub, so the switch turns the bundle's connectors on or off.
+
+None of this has been tried against the real GitHub yet: only the formats were read, and the tests use stand-ins.
 
 ### Memory and settings
 

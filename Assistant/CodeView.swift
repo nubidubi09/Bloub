@@ -404,6 +404,7 @@ struct SessionSidebar: View {
                 }
             }
             ActivityRow(overlays: overlays)
+            TodoRow(overlays: overlays)
             }
             .padding(.vertical, 4)
             ScrollView { LazyVStack(alignment: .leading, spacing: 2) { // our own rows, evenly spaced like Claude's sidebar (Ben, 3 Dec)

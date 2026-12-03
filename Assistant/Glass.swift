@@ -279,7 +279,6 @@ struct GlassMenuRow: ButtonStyle {
                     .fill(.primary.opacity(!enabled ? 0 : configuration.isPressed ? 0.16 : hovering ? 0.09 : 0)))
                 .contentShape(Rectangle())
                 .onHover { hovering = $0 }
-                .animation(.spring(duration: 0.2), value: hovering)
         }
     }
 }

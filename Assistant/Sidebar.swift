@@ -45,16 +45,19 @@ struct Sidebar: View {
                     .padding(.vertical, 4)
                 }
             }
-            Button {
-                withAnimation(.easeOut(duration: 0.15)) {
-                    if overlays.customize { store.selected = nil } // pressed again: back to the home screen
-                    overlays.customize.toggle()
-                }
-            } label: { Label("Customize", ink: "sliders") }
-                .buttonStyle(GlassMenuRow())
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bloubTint.opacity(overlays.customize ? 0.22 : 0)))
-                .help("Skills, connectors and plugins")
-            ActivityRow(overlays: overlays)
+            VStack(alignment: .leading, spacing: 2) { // 34 points apart, like Code's rows (Ben)
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        if overlays.customize { store.selected = nil } // pressed again: back to the home screen
+                        overlays.customize.toggle()
+                    }
+                } label: { Label("Customize", ink: "sliders") }
+                    .buttonStyle(GlassMenuRow())
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bloubTint.opacity(overlays.customize ? 0.22 : 0)))
+                    .help("Skills, connectors and plugins")
+                ActivityRow(overlays: overlays)
+                TodoRow(overlays: overlays)
+            }
             ScrollView { LazyVStack(alignment: .leading, spacing: 2) { // our own rows, evenly spaced like Claude's sidebar (Ben, 3 Dec)
                 if !query.isEmpty {
                     let hits = store.historyHits(query), words = HistoryIndex.words(query)

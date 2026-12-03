@@ -216,7 +216,10 @@ struct ConnectorsPage: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if !busy && (problem != nil || tools == 0 || waiting) {
-                Button(problem == nil ? "Connect" : "Try again") { connectorStore.connect(connector.id, browse: openInBrowser) }
+                Button(problem == nil ? "Connect" : "Try again") {
+                    if !connector.enabled { connectorStore.setEnabled(connector.id, true) } // a plugin's connector comes in off: your click turns it on
+                    connectorStore.connect(connector.id, browse: openInBrowser)
+                }
                     .buttonStyle(SolidButtonStyle()).fixedSize()
             }
             ConnectionMenu(connector: connector, busy: busy,
@@ -509,6 +512,7 @@ struct ProgramApproval: View {
                 Spacer()
                 Button("Don’t") { connectorStore.remove(connector.id) }.buttonStyle(SolidButtonStyle())
                 Button("Run it") {
+                    connectorStore.setEnabled(connector.id, true) // a plugin's program comes in off: agreeing to run it turns it on
                     connectorStore.approve(connector.id)
                     connectorStore.connect(connector.id, browse: openInBrowser)
                 }

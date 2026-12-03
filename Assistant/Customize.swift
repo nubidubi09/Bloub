@@ -2,13 +2,14 @@ import ServiceManagement
 import SwiftUI
 
 /// Customize (Ben, 24 Nov, like Claude's): what Bloub can do beyond his own: Skills and Connectors (yours, and how to
-/// find more) and Plugins (not there yet, said honestly). A page like Settings and Memory, in the window's main area.
+/// find more) and Plugins (from GitHub, and your bundles). A page like Settings and Memory, in the window's main area.
 struct CustomizeView: View {
     let overlays: Overlays
     enum Tab: String, CaseIterable { case skills = "Skills", connectors = "Connectors", plugins = "Plugins" }
     private enum Scope: String, CaseIterable { case yours = "Yours", discover = "Discover" }
     @State private var tab = Tab.skills
     @State private var scope = CommandLine.arguments.contains("-tabDiscover") ? Scope.discover : Scope.yours // skills only
+    @State private var pluginPart = CommandLine.arguments.contains("-tabBundles") ? PluginsPage.Part.bundles : .github // plugins only
     @State private var query = ""
     @State private var link = ""
     private let store = SkillStore.shared
@@ -19,7 +20,10 @@ struct CustomizeView: View {
                 Text("Customize").font(.system(size: 30, weight: .semibold))
                 HStack(spacing: 14) {
                     let tabs = Segmented(options: Tab.allCases, selection: $tab) { $0.rawValue }.fixedSize()
-                    let scopes = Group { if tab == .skills { Segmented(options: Scope.allCases, selection: $scope) { $0.rawValue }.fixedSize() } }
+                    let scopes = Group {
+                        if tab == .skills { Segmented(options: Scope.allCases, selection: $scope) { $0.rawValue }.fixedSize() }
+                        if tab == .plugins { Segmented(options: PluginsPage.Part.allCases, selection: $pluginPart) { $0.rawValue }.fixedSize() }
+                    }
                     ViewThatFits(in: .horizontal) { // side by side, or one above the other in a narrow window
                         HStack(spacing: 14) { tabs; scopes }
                         VStack(alignment: .leading, spacing: 8) { tabs; scopes }
@@ -39,11 +43,9 @@ struct CustomizeView: View {
                     .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize() }
                 }
                 switch tab {
-                case .skills: if scope == .yours { yours } else { discover }
+                case .skills: if scope == .yours { yours } else { DiscoverSkills(link: $link, readLink: read) }
                 case .connectors: ConnectorsPage(overlays: overlays)
-                case .plugins:
-                    soon("Plugins", icon: "plus",
-                         "Plugins will bundle skills and connectors you can switch on together. They are not built yet.")
+                case .plugins: PluginsPage(part: pluginPart)
                 }
             }
             .frame(maxWidth: 860, alignment: .leading)
@@ -53,7 +55,8 @@ struct CustomizeView: View {
         }
         .onAppear {
             store.reload()
-            tab = CommandLine.arguments.contains("-tabConnectors") ? .connectors : overlays.customizeTab // self-test pictures
+            tab = CommandLine.arguments.contains("-tabConnectors") ? .connectors : CommandLine.arguments.contains("-tabPlugins") ? .plugins
+                : overlays.customizeTab // self-test pictures
             overlays.customizeTab = .skills
         }
     }
@@ -87,49 +90,12 @@ struct CustomizeView: View {
         }
     }
 
-    private var discover: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Add a skill from GitHub").font(.system(size: 17, weight: .semibold))
-                Text("Paste the link to a skill folder. Public repositories need no login. Bloub reads it and shows you everything, "
-                     + "including the full text, before anything is saved.")
-                    .font(.system(size: 14.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
-                    GlassField(title: "github.com/owner/repo/tree/main/skills/…", text: $link).onSubmit(read)
-                    Button("Read it", action: read).buttonStyle(SolidButtonStyle(prominent: true))
-                        .disabled(link.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-            .padding(16)
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.1)))
-            Button {
-                NSWorkspace.shared.open(URL(string: "https://github.com/search?q=filename%3ASKILL.md&type=code")!)
-            } label: {
-                Label("Look for skills on GitHub", ink: "external", size: 16).font(.system(size: 15))
-            }
-            .buttonStyle(.plain)
-            Text("Anyone can publish a skill, so read what Bloub shows you. He marks commands, private places, web addresses and anything that asks him to hide something.")
-                .font(.system(size: 13.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
     private func read() {
         let text = link.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         link = ""
         overlays.customize = false
         SlashActions.shared.reviewLink(text)
-    }
-
-    private func soon(_ title: String, icon: String, _ words: String) -> some View {
-        VStack(spacing: 10) {
-            InkIcon(icon, size: 30).foregroundStyle(.secondary)
-            Text("\(title) come later").font(.system(size: 17, weight: .semibold))
-            Text(words).font(.system(size: 14.5)).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 60)
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.1)))
     }
 }
 

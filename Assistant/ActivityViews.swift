@@ -14,7 +14,7 @@ struct ActivityRow: View {
 
     var body: some View {
         let unseen = pilot.unseen
-        Button { withAnimation(.spring(duration: 0.35)) { overlays.page = overlays.activity ? nil : .activity } } label: {
+        Button { withAnimation(.easeOut(duration: 0.15)) { overlays.page = overlays.activity ? nil : .activity } } label: { // snappy, no bounce (Ben, 3 Dec)
             HStack {
                 Label("Activity", ink: "list")
                 Spacer()
