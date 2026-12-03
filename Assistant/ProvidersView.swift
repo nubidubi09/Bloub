@@ -16,7 +16,7 @@ struct ProvidersSettings: View {
                 row(provider)
                 if open == provider {
                     VStack(alignment: .leading, spacing: 10) {
-                        if provider == .claude { claude } else { ProviderForm(settings: settings, provider: provider) }
+                        if provider == .claude { claude } else if provider == .claudeCode { PlanForm(settings: settings) } else { ProviderForm(settings: settings, provider: provider) }
                     }
                     .padding(.leading, 28)
                     .padding(.trailing, 4)
@@ -30,9 +30,11 @@ struct ProvidersSettings: View {
     private func row(_ provider: Provider) -> some View {
         let shown = open == provider
         let setup = settings.providers[provider] ?? ProviderSetup()
-        let ready = provider == .claude ? !settings.key.isEmpty : !setup.models.isEmpty && (setup.hasKey || provider == .own)
+        let ready = provider == .claude ? !settings.key.isEmpty : provider == .claudeCode ? ClaudeCode.executable != nil
+            : !setup.models.isEmpty && (setup.hasKey || provider == .own)
         let count = provider == .claude ? AIModel.claude.count : setup.models.count
-        let state = ready ? "\(count) \(count == 1 ? "model" : "models")\(provider == .own ? "" : " · key saved")"
+        let state = provider == .claudeCode ? (ready ? "Claude Code found" : "Needs Claude Code")
+            : ready ? "\(count) \(count == 1 ? "model" : "models")\(provider == .own ? "" : " · key saved")"
             : provider == .own ? "Add" : "Add a key"
         return Button { withAnimation(.spring(duration: 0.3)) { open = shown ? nil : provider } } label: {
             HStack(spacing: 10) {
@@ -55,6 +57,44 @@ struct ProvidersSettings: View {
             .font(.system(size: 14)).foregroundStyle(.secondary)
         GlassPicker(selection: $settings.model, options: AIModel.claude.map { ($0, $0.name) })
         if settings.model.isClaude { Text(settings.model.about).font(.system(size: 14)).foregroundStyle(.secondary) }
+    }
+}
+
+/// Your Claude plan through Claude Code (Ben, 3 Dec): you log in there yourself; Bloub only checks whether you did.
+private struct PlanForm: View {
+    @Bindable var settings: SettingsStore
+    @State private var login: String?
+
+    var body: some View {
+        Text("Chat answers use your Claude plan (Pro, Max…) instead of a key, through the Claude Code app on this Mac. You sign in there, not in Bloub: Bloub never sees your login. Code mode, connectors and working on his own still need a key.")
+            .font(.system(size: 14)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if ClaudeCode.executable == nil {
+            Text("Claude Code isn't installed. Get it at claude.com/code, then log in once.").font(.system(size: 14)).foregroundStyle(.orange)
+        } else {
+            HStack {
+                Text(login ?? "Log in once: open Terminal, type claude, then /login.").font(.system(size: 14))
+                    .foregroundStyle(login == "Logged in." ? Color.green : Color.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Check") { Task { login = await Self.status() } }.buttonStyle(SolidButtonStyle()).fixedSize()
+            }
+            GlassPicker(selection: $settings.model, options: AIModel.plan.map { ($0, $0.modelID.capitalized) })
+        }
+    }
+
+    /// Asks Claude Code whether you are logged in (it answers with JSON; nothing about your login reaches Bloub but yes or no).
+    static func status() async -> String {
+        guard let executable = ClaudeCode.executable else { return "Claude Code isn't installed." }
+        return await Task.detached {
+            let process = Process(), out = Pipe()
+            process.executableURL = executable
+            process.arguments = ["auth", "status"]
+            (process.standardOutput, process.standardError) = (out, FileHandle.nullDevice)
+            guard (try? process.run()) != nil else { return "Claude Code couldn't start." }
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            return json?["loggedIn"] as? Bool == true ? "Logged in." : ClaudeCode.loginHelp
+        }.value
     }
 }
 

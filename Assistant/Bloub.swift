@@ -19,12 +19,14 @@ struct Bloub: View {
     let hidden: ClosedRange<CGFloat> // sideways positions where the camera would hide him unless he is low enough
     var ink: Color = .white          // his body: white on the black notch, the text colour in the app window
     var eyes: Color = .black         // his eyes: the background they sit on
+    var pausesInBackground = true    // in the app window he holds still while Bloub isn't the app in front (Ben, 3 Dec); the notch keeps moving
     @State private var engine = BloubEngine()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var active: Bool { AppFront.shared.active }
 
     var body: some View {
         // With Reduce Motion he holds still and only his eyes follow you, a few times a second.
-        TimelineView(.animation(minimumInterval: reduceMotion ? 0.2 : nil)) { timeline in
+        TimelineView(.animation(minimumInterval: reduceMotion ? 0.2 : 1.0 / 30, paused: pausesInBackground && !active)) { timeline in
             let typingCaret = timeline.date.timeIntervalSince(typedAt) < 2.5 ? caret : nil
             let f = engine.frame(at: timeline.date, center: center, caret: typingCaret, maxTravel: maxTravel, still: reduceMotion)
             Canvas { ctx, size in
@@ -312,4 +314,17 @@ final class BloubEngine {
         27.14, 17.21, 29.27, 15.8, 31.56, 14.71, 34, 13.84, 36.59, 13.18, 39.43, 12.97, 42.3, 13.07, 45.01, 13.58, 
         47.59, 14.37
     ]
+}
+
+/// Whether Bloub is the app in front: the mascots in the app window hold still otherwise (Ben, 3 Dec).
+@Observable final class AppFront {
+    static let shared = AppFront()
+    private(set) var active = NSApplication.shared.isActive
+    private init() {
+        for (name, value) in [(NSApplication.didBecomeActiveNotification, true), (NSApplication.didResignActiveNotification, false)] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { AppFront.shared.active = value }
+            }
+        }
+    }
 }

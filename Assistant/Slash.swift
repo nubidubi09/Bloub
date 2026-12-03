@@ -197,14 +197,15 @@ nonisolated struct Skill: Identifiable, Equatable, Sendable, Codable {
 
 /// The built-in commands of the "/" menu (Ben's first set, 24 Nov).
 nonisolated enum SlashCommand: String, CaseIterable, Sendable {
-    case model, mode, browser, terminal, memory, settings, limit
+    case model, mode, usage, browser, terminal, memory, settings, limit
 
     static let allNames = Set(allCases.map(\.rawValue))
 
     var text: String {
         switch self {
         case .model: "Switch between Opus, Sonnet and Haiku"
-        case .mode: "Plan first, Ask first or Automatic"
+        case .mode: "Plan first, Ask first, Automatic or Turbo"
+        case .usage: "Your Claude plan's usage, and how to spend less"
         case .browser: "Open or close the browser"
         case .terminal: "Open or close the terminal"
         case .memory: "Open what Bloub remembers about you"
@@ -217,6 +218,7 @@ nonisolated enum SlashCommand: String, CaseIterable, Sendable {
         switch self {
         case .model: "sparkle"
         case .mode: "sliders"
+        case .usage: "usage"
         case .browser: "web"
         case .terminal: "terminal"
         case .memory: "memory"
@@ -325,6 +327,7 @@ nonisolated enum SlashMenu {
         switch command {
         case .settings: openSettings(.profile)
         case .limit: openSettings(.ai)
+        case .usage: openSettings(.usage) // the block with Spend less (Ben, 3 Dec)
         case .memory: openMemory()
         case .browser: toggleBrowser()
         case .terminal: toggleTerminal()

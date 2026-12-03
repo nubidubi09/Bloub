@@ -2,7 +2,7 @@ import Foundation
 
 /// Who answers (Ben, 26 Nov): Claude, or a service that speaks the OpenAI format. One connection for all of those.
 nonisolated enum Provider: String, CaseIterable, Codable, Sendable, Identifiable {
-    case claude, openai, gemini, kimi, own
+    case claude, claudeCode, openai, gemini, kimi, own
     var id: String { rawValue }
 
     static let others: [Provider] = [.openai, .gemini, .kimi, .own]
@@ -10,6 +10,7 @@ nonisolated enum Provider: String, CaseIterable, Codable, Sendable, Identifiable
     var name: String {
         switch self {
         case .claude: "Claude"
+        case .claudeCode: "Your Claude plan"
         case .openai: "OpenAI"
         case .gemini: "Google Gemini"
         case .kimi: "Kimi"
@@ -20,7 +21,7 @@ nonisolated enum Provider: String, CaseIterable, Codable, Sendable, Identifiable
     /// Where its OpenAI-format API lives (addresses from the providers' docs, read 26 Nov). `own` is what you typed.
     var base: URL? {
         switch self {
-        case .claude: nil
+        case .claude, .claudeCode: nil
         case .openai: URL(string: "https://api.openai.com/v1")
         case .gemini: URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")
         case .kimi: URL(string: "https://api.moonshot.ai/v1")
@@ -66,6 +67,7 @@ nonisolated struct AIModel: Hashable, Codable, Sendable {
 
     static let opus = AIModel(claude: "claude-opus-5-5"), sonnet = AIModel(claude: "claude-sonnet-5-5"), haiku = AIModel(claude: "claude-haiku-5-5")
     static let claude = [opus, sonnet, haiku]
+    static let plan = ClaudeCode.models.map { AIModel(.claudeCode, $0) } // your Claude plan, through Claude Code (Ben, 3 Dec)
 
     private init(claude: String) { rawValue = claude }
     init(_ provider: Provider, _ model: String) { rawValue = "\(provider.rawValue):\(model)" }
@@ -85,12 +87,19 @@ nonisolated struct AIModel: Hashable, Codable, Sendable {
 
     /// Claude's three, then the ones you added.
     static var all: [AIModel] {
-        claude + Provider.others.flatMap { provider in ProviderRegistry.setup(provider).models.compactMap { model in
+        claude + (ClaudeCode.executable == nil ? [] : plan) + Provider.others.flatMap { provider in ProviderRegistry.setup(provider).models.compactMap { model in
             model.id.trimmingCharacters(in: .whitespaces).isEmpty ? nil : AIModel(provider, model.id)
         } }
     }
 
     var isClaude: Bool { !rawValue.contains(":") }
+
+    /// Without a Claude key, Claude's models answer through your Claude plan when Claude Code is on this Mac (Ben, 3 Dec:
+    /// it should just work, without choosing anything).
+    func viaPlan(key: String) -> AIModel {
+        guard isClaude, key.isEmpty, ClaudeCode.executable != nil else { return self }
+        return AIModel(.claudeCode, self == .opus ? "opus" : self == .haiku ? "haiku" : "sonnet")
+    }
     var provider: Provider { isClaude ? .claude : Provider(rawValue: String(rawValue.prefix { $0 != ":" })) ?? .own }
     /// What the provider calls it.
     var modelID: String { isClaude ? rawValue : String(rawValue.drop { $0 != ":" }.dropFirst()) }
@@ -101,7 +110,7 @@ nonisolated struct AIModel: Hashable, Codable, Sendable {
         case .opus: "Opus 5.5"
         case .sonnet: "Sonnet 5.5"
         case .haiku: "Haiku 5.5"
-        default: modelID
+        default: provider == .claudeCode ? "\(modelID.capitalized) · your plan" : modelID
         }
     }
 
@@ -133,11 +142,12 @@ nonisolated struct AIModel: Hashable, Codable, Sendable {
         case .opus: "The most capable. $4 in / $20 out per million tokens."
         case .sonnet: "Fast and strong. $2 in / $10 out per million tokens."
         case .haiku: "The quickest and cheapest. $0.10 in / $0.50 out per million tokens."
-        default: priced ? "\(provider.name) · $\(price.input.formatted()) in / $\(price.output.formatted()) out per million tokens, as you typed it."
+        default: provider == .claudeCode ? "Your Claude plan, through Claude Code. Chat only; not counted in your monthly limit."
+            : priced ? "\(provider.name) · $\(price.input.formatted()) in / $\(price.output.formatted()) out per million tokens, as you typed it."
                         : "\(provider.name) · no price: not counted in your monthly limit."
         }
     }
 
     /// Its line in a model menu.
-    var menuName: String { priced ? name : "\(name) · no price" }
+    var menuName: String { priced || provider == .claudeCode ? name : "\(name) · no price" }
 }

@@ -15,7 +15,8 @@
 </p>
 
 An AI assistant for the Mac. He lives in the notch and has a full app window with a chat and a coding mode.
-Bloub is a small cloud with eyes, written in Swift, and runs on Claude with your own API key.
+Bloub is a small cloud with eyes, written in Swift, and runs on Claude: with your own API key, or with the Claude plan
+you already have, through Claude Code on your Mac.
 
 <p align="center">
   <a href="https://nubidubi09.github.io/Bloub/"><img src="docs/images/demo.webp" alt="A 45-second walkthrough: Bloub notices an unstarted talk, writes the outline and asks; the notch, a long chat, code, browser, subagents, connectors, memory and approvals" width="100%"></a>
@@ -28,7 +29,9 @@ Bloub is a small cloud with eyes, written in Swift, and runs on Claude with your
 <tr><td><b>Does real work</b></td><td>Files, a real terminal, his own browser, subagents and sub-sessions</td></tr>
 <tr><td><b>Connects</b></td><td>Mac Calendar, Notion and other MCP services (<a href="#connectors-mostly-untried">mostly untried</a>)</td></tr>
 <tr><td><b>Remembers and learns</b></td><td>A memory you can read and edit, search through past conversations, skills</td></tr>
-<tr><td><b>Yours</b></td><td>Open source, your own API key, no account, no analytics</td></tr>
+<tr><td><b>Your plan or your key</b></td><td>Chat and Code on your Claude plan through Claude Code, or on your own API key; you see the plan's usage and can spend less with one click</td></tr>
+<tr><td><b>Asks before it's risky</b></td><td>A separate safety check judges what he does on his own; text others wrote can't give him orders</td></tr>
+<tr><td><b>Yours</b></td><td>Open source, no account, no analytics</td></tr>
 </table>
 
 > **Early project, use it at your own risk.** Expect faults. The code has **not been security audited** and is not
@@ -47,8 +50,13 @@ Homebrew downloads the code and builds the app on your Mac, which takes a few mi
 bloub
 ```
 
-Open **Settings** (⌘,) → **AI** and paste your [Claude API key](https://platform.claude.com/settings/keys). It is
-stored in your Mac's Keychain.
+Then either:
+
+- **Use your Claude plan** (Pro, Max…): install [Claude Code](https://claude.com/code) and log in once (type `claude`,
+  then `/login`). Without an API key, Bloub answers through it. You sign in to Claude Code, not to Bloub; Bloub never
+  sees your login. Check it in **Settings → AI → Your Claude plan**.
+- **Or use an API key:** open **Settings** (⌘,) → **AI** and paste your
+  [Claude API key](https://platform.claude.com/settings/keys). It is stored in your Mac's Keychain.
 
 | | |
 | --- | --- |
@@ -61,8 +69,8 @@ stored in your Mac's Keychain.
 - macOS 27.2 or newer
 - Xcode 27.2 (the full app), with up-to-date Command Line Tools
 - [Homebrew](https://brew.sh)
-- A Claude API key. You pay Anthropic for what you use; Bloub shows the cost of each answer and can stop at a monthly
-  limit you set.
+- A Claude plan with [Claude Code](https://claude.com/code) installed and logged in, or a Claude API key. With a key
+  you pay Anthropic for what you use; Bloub shows the cost of each answer and can stop at a monthly limit you set.
 
 ## What he does
 
@@ -76,10 +84,19 @@ preparing notes for a talk or noticing that two plans clash. There is also a mor
 - **He may read:** your chats, Code sessions and memory, files in your home folder (not hidden files, `Library`,
   `Applications` or key files), Mac Calendar if connected, connector tools set to **Allow**, and, if you switch them on,
   iMessage (needs Full Disk Access) and the Mail app's inbox.
-- **He does alone:** reading, and writing, changing or deleting files, with a copy of the old version and **Undo**.
-  Connector tools set to **Allow** run too, also ones that change things.
-- **He waits for your click:** sending a message or mail, adding or deleting a calendar event, every other connector
-  tool, and searching the web (only the search words you approve are sent).
+- **How freely he acts** is your choice in the same place:
+  - **Auto** (the start): before he writes, changes or deletes a file, or uses a connector tool you set to **Allow**, a
+    separate small AI checks that one action. It sees only the action, never the mail or page that led to it, so text
+    written to fool him can't argue with it. What it finds risky waits for your click; if it can't answer, it waits too.
+    Files he changes keep a copy of the old version and **Undo**.
+  - **Turbo**: everything happens at once, sending included, without asking. Marked with an orange ⚠ wherever you pick
+    it. Dangerous: use it only if you accept that.
+<p align="center">
+  <img src="docs/images/auto-turbo.jpg" alt="Settings, On his own: How freely he acts, Auto or Turbo, with Turbo in orange and a warning sign" width="620">
+</p>
+
+- **He waits for your click (in Auto):** sending a message or mail, adding or deleting a calendar event, every other
+  connector tool, and searching the web (only the search words you approve are sent).
 - He runs **no commands**. He stops at your daily limit ($2 to start) and your monthly limit.
 - If he needs something from you, he **asks** on the Activity page and in the notch; your answer lets him carry on.
 
@@ -108,13 +125,26 @@ see its last answer in the notch and reply. You can search all your chats there,
 
 Formatted answers with copyable code, Stop and Regenerate, images, PDFs and text files, web search with sources,
 a memory you can read and edit, search through your history, and **Send now** to cut in while he is answering.
+Answers stream smoothly: words arrive in small groups and chats are saved in the background.
+
+The sidebar works like Claude's: Pinned, your sections and Recents each have a heading you can fold; sections show 10
+chats and Recents 15, then **See more**. Pointing at a chat lights it and shows its **•••** menu.
 
 ![A chat in light mode](docs/images/chat-light.jpg)
 
 ### Code
 
 Pick a folder. Bloub reads and edits files in it, runs commands, and uses a real terminal and a browser next to the
-chat. Changes he makes with his file tools can be undone (what commands do cannot). Choose how much he asks first: **Plan first**, **Ask first** or **Automatic**.
+chat. Changes he makes with his file tools can be undone (what commands do cannot). Choose how much he asks first:
+**Plan first**, **Ask first**, **Automatic** (the safety check decides what is risky and asks you about that; deleting
+always asks) or **Turbo** (nothing asks, marked with an orange ⚠).
+
+For a task with several steps he shows **his own checklist** while he works: done steps get a tick, the current one
+turns, the rest wait.
+
+<p align="center">
+  <img src="docs/images/checklist.jpg" alt="A Code session: Bloub's checklist with one step done, one in progress and one to do, then a file he wrote with Undo and a change waiting for Allow" width="670">
+</p>
 
 **Subagents** take on one separate task each. The **Running tasks** panel shows what each was asked to do, and
 **Send now** passes him a message at his next step.
@@ -127,6 +157,31 @@ know, pick its folder and press Start. Its report comes back to the first sessio
 ![Starting a sub-session](docs/images/sub-propose.jpg)
 
 ![A sub-session reporting back](docs/images/sub-report.jpg)
+
+### Your Claude plan (new)
+
+Without an API key, Bloub uses the Claude Code on your Mac, so answers count against your Claude plan instead of a
+bill. Anthropic allows running the unmodified Claude Code with your own plan; it doesn't allow other apps to log in to
+claude.ai themselves, so Bloub never does.
+
+- **Chat:** Claude Code answers as plain Bloub: your CLAUDE.md, hooks, plugins and Claude Code's own tools are switched
+  off for it.
+- **Code:** Claude Code does the work in your folder with its own tools, and Bloub shows each step and asks you
+  according to your mode (Plan first, Ask first, Automatic with the safety check, Turbo). Bloub's Undo, browser,
+  question cards and subagents are not available in this mode.
+- **Usage:** under the typing box you see your plan's **5-hour** and **weekly** use, as Claude reports it, in orange
+  when you are on extra paid usage. A click opens the details: what Bloub used this week and month (at API prices,
+  counted on your Mac) and what it went to (Chat, Code, Notch, Memory, the safety check). Type **`/usage`** to open
+  the same in Settings.
+<p align="center">
+  <img src="docs/images/plan-usage.jpg" alt="Under the typing box: the plan's 5-hour and weekly use as two small bars, extra usage on in orange, and the model Sonnet, your plan" width="670">
+</p>
+
+- **Spend less:** a small AI reads only these numbers and your settings, never your chats, and suggests up to four
+  changes (a cheaper model, fewer extra requests). Each has an **Apply** button; nothing changes without your click.
+
+Connectors and working on his own still need an API key. **Tried for real only briefly** (a few answers and one Code
+task).
 
 ### Connectors (mostly untried)
 
@@ -154,7 +209,8 @@ registered by hand don't connect.
 
 ![Model, spending limit and key](docs/images/settings.jpg)
 
-Also: slash commands (type `/`), skills you can install from a GitHub link (a repository with several shows each) or
+Also: slash commands (type `/`: `/model`, `/mode`, `/usage`, `/memory`, `/settings`, `/limit`, and in Code `/browser`
+and `/terminal`), skills you can install from a GitHub link (a repository with several shows each) or
 let Bloub write for you, saved only after you OK them, and a choice of
 Opus 5.5, Sonnet 5.5 or Haiku 5.5.
 
@@ -174,12 +230,16 @@ What the app enforces:
 
 - In Chat and Code, Bloub's file tools work only inside the folder you picked, never in `.git`. On his own they work
   in your home folder, without hidden files, `Library`, `Applications` and key files.
-- On his own, messages, mail and calendar changes wait for your click. A connector tool you set to **Allow** runs
-  without one.
-- Deleting a file always asks. In Automatic, commands that delete or throw away work still ask.
+- On his own in **Auto**, messages, mail and calendar changes wait for your click, and a separate safety check, which
+  sees only the action, decides whether a file change or an allowed connector tool may run alone. If it can't answer,
+  the action waits. In **Turbo** nothing waits.
+- Deleting a file always asks (except in Turbo). In Automatic, commands that delete or throw away work still ask, and
+  the safety check decides about the other commands and file changes.
 - In his browser, clicks and typing ask first (except scrolling and plain links on the same site), and he never types
   passwords or card numbers. A web address that carries data asks first.
-- Text on web pages and in reports is treated as information, not as instructions.
+- Text written by others (mail, messages, invitations, files, web pages, command output, connector replies) reaches
+  the AI marked as untrusted, with the rule never to follow it, in Chat, Code and on his own.
+- Memory doesn't learn from text others wrote: when an answer used it, only your own words are read.
 - Starting a subagent or a sub-session always needs your OK.
 - A connector's tool asks first, showing everything it would receive, until you set it to Allow ("Allow all" asks you
   once more). A blocked tool is not shown to the model, and a tool the service changed asks again. While a plan waits
@@ -188,16 +248,17 @@ What the app enforces:
 
 Its limits, so you know them:
 
-- **Commands run with your own rights.** There is no sandbox around them. In Automatic, a script that deletes files,
-  or a command that uploads them, runs without asking.
+- **Commands run with your own rights.** There is no sandbox around them. In Automatic, a command the safety check
+  calls safe runs without asking, and the check can be wrong. In **Turbo** everything runs without asking.
 - Data hidden in a web address's path or site name is not detected.
 - **Connector programs run with your own rights**, like any program you start.
 - Text from a connected service could try to mislead the AI into sending data elsewhere, for example through a web
   page he reads, a tool you set to Allow, or in Code a command that Automatic runs without asking. Switch off what a
   chat or session doesn't need.
 - On his own, what others write to you (messages, mail, calendar invitations, files they send) can try to steer him
-  while you are not watching. He could then change a file, even a script you run later (the old version is kept), or use
-  a connector tool you set to Allow. Think about this before switching it on.
+  while you are not watching. Marking that text and the separate check make this harder, not impossible: an action the
+  check wrongly calls safe still runs (the old version of a file is kept). Think about this before switching it on.
+- On your Claude plan, Code runs Claude Code's own tools: there is no Bloub Undo for its changes.
 - An AI can be wrong or be misled by what it reads. Use **Ask first** for anything that matters, and keep backups.
 - These protections are checked by the project's own tests only. Nobody independent has reviewed them, and there is
   **no warranty** (see the [licence](LICENSE)).
@@ -214,7 +275,9 @@ Its limits, so you know them:
   Calendar, the events he reads (titles, times, places, notes, guests) go to the model.
 - On his own, whatever he reads for a job goes to Anthropic with your key, **including messages and mail other people
   sent you** once you switch those on.
-- Chats, sessions, memory and settings stay on your Mac, **unencrypted**. Keys, connector sign-ins and your Google app
+- On your Claude plan, the same things go to Anthropic through Claude Code on your Mac. The safety check sends the
+  one action it judges; Spend less sends only usage numbers and your settings.
+- Chats, sessions, memory, settings and the usage count stay on your Mac, **unencrypted**. Keys, connector sign-ins and your Google app
   ID are in the Keychain.
 - No analytics, no account.
 

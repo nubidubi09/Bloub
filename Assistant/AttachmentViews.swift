@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 import UniformTypeIdentifiers
 
 /// The + in the typing row: choose files to attach (with connectors it opens `PlusButton`'s list first).
@@ -69,7 +70,7 @@ struct AttachmentChip: View {
     var body: some View {
         let url = folder.appending(path: attachment.file)
         Group {
-            if attachment.kind == .image, let image = NSImage(contentsOf: url) {
+            if attachment.kind == .image, let image = NSImage.thumbnail(of: url, maxPixel: 400) { // at most 132 × 92 points: no need to decode the whole picture
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFill()
@@ -174,5 +175,17 @@ extension View {
         }
         .overlay { if dropping.wrappedValue { DropZone() } }
         .animation(.spring(duration: 0.25), value: dropping.wrappedValue)
+    }
+}
+
+extension NSImage {
+    /// The picture shrunk to at most `maxPixel` on its longer side, without decoding the full size first. Nil when it isn't a picture.
+    nonisolated static func thumbnail(of url: URL, maxPixel: Int) -> NSImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let small = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                        kCGImageSourceCreateThumbnailWithTransform: true,
+                                                                        kCGImageSourceThumbnailMaxPixelSize: maxPixel] as CFDictionary)
+        else { return nil }
+        return NSImage(cgImage: small, size: NSSize(width: small.width, height: small.height))
     }
 }

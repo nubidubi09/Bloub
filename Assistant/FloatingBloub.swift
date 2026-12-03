@@ -59,9 +59,10 @@ struct FloatingBloub: View {
     static var lastTyped = Date.distantPast // the typing rows tell him
     @State private var motion = Motion()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var active: Bool { AppFront.shared.active } // holds still while Bloub isn't the app in front
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? 0.2 : nil)) { timeline in // Reduce Motion: he stays home
+        TimelineView(.animation(minimumInterval: reduceMotion ? 0.2 : 1.0 / 30, paused: !active)) { timeline in // Reduce Motion: he stays home
             let now = timeline.date.timeIntervalSinceReferenceDate
             if let row = WindowProbe.frame("home") {
                 let home = CGPoint(x: row.minX - 22, y: row.minY + 13)

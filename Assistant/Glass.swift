@@ -188,6 +188,7 @@ struct LensedBackdrop: View {
 struct GlassPicker<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [(Value, String)]
+    var danger: Value? = nil // Turbo (Ben, 3 Dec): a small warning sign and orange text
     @Namespace private var drop
     @Environment(\.colorScheme) private var scheme
 
@@ -197,9 +198,12 @@ struct GlassPicker<Value: Hashable>: View {
                 Button {
                     withAnimation(.spring(duration: 0.4, bounce: 0.25)) { selection = option }
                 } label: {
-                    Text(title)
+                    HStack(spacing: 4) {
+                        if option == danger { InkIcon("warning", size: 13) }
+                        Text(title)
+                    }
                         .font(.system(size: 15, weight: selection == option ? .semibold : .medium))
-                        .foregroundStyle(selection == option ? .primary : .secondary)
+                        .foregroundStyle(option == danger ? AnyShapeStyle(.orange) : selection == option ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
                         .frame(height: 34)

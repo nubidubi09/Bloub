@@ -9,6 +9,9 @@ struct Sidebar: View {
     @Bindable var preferences: SidebarPreferences
     @State private var query = demoSearch
     @State private var showArchived = CommandLine.arguments.contains("-menuDemo") // for pictures
+    @AppStorage("sidebarPinnedFolded") private var pinnedFolded = false
+    @AppStorage("sidebarRecentFolded") private var recentFolded = false
+    @State private var seeingMore: Set<String> = [] // groups opened past their first chats
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -20,7 +23,7 @@ struct Sidebar: View {
                 } else {
                     HStack(spacing: 8) {
                         Button {
-                            withAnimation(.spring(duration: 0.4)) {
+                            withAnimation(.easeOut(duration: 0.15)) {
                                 overlays.customize = false
                                 mode = .chat
                                 store.selected = nil
@@ -43,7 +46,7 @@ struct Sidebar: View {
                 }
             }
             Button {
-                withAnimation(.spring(duration: 0.35)) {
+                withAnimation(.easeOut(duration: 0.15)) {
                     if overlays.customize { store.selected = nil } // pressed again: back to the home screen
                     overlays.customize.toggle()
                 }
@@ -52,7 +55,7 @@ struct Sidebar: View {
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bloubTint.opacity(overlays.customize ? 0.22 : 0)))
                 .help("Skills, connectors and plugins")
             ActivityRow(overlays: overlays)
-            List {
+            ScrollView { LazyVStack(alignment: .leading, spacing: 2) { // our own rows, evenly spaced like Claude's sidebar (Ben, 3 Dec)
                 if !query.isEmpty {
                     let hits = store.historyHits(query), words = HistoryIndex.words(query)
                     Section(hits.count == 1 ? "1 result" : "\(hits.count) results") {
@@ -64,22 +67,27 @@ struct Sidebar: View {
                 } else {
                     ForEach(orderedGroups) { group in groupContent(group) }
                     if !store.archivedChats.isEmpty {
-                        Section(isExpanded: $showArchived) { rows(store.archivedChats) } header: { Text("Archived · \(store.archivedChats.count)") }
+                        GroupHeader(title: "Archived · \(store.archivedChats.count)", folded: Binding(get: { !showArchived }, set: { showArchived = !$0 }))
+                        if showArchived { limited(store.archivedChats, group: "archived", first: 15) }
                     }
                 }
             }
-            .listStyle(.sidebar)
+            .padding(.horizontal, 8).padding(.bottom, 8) }
+            .scrollIndicators(.automatic)
             .foregroundStyle(Color(nsColor: .secondaryLabelColor)) // the group headings, readable in dark mode too
             .font(.system(size: 15))
             .scrollContentBackground(.hidden)
             .padding(.horizontal, -12)
-            .animation(.spring(duration: 0.35), value: store.chats)
-            .animation(.spring(duration: 0.35), value: store.sections)
+            .animation(.easeOut(duration: 0.15), value: store.chats.map(\.id)) // only when chats come, go or move: never while one is being written
+            .animation(.easeOut(duration: 0.15), value: store.sections.map(\.id))
             ProfileRow(overlays: overlays)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
         .background(SidebarFill()) // solid, apart from the chat side
+        #if DEBUG
+        .onAppear { if isTestRun, CommandLine.arguments.contains("-hoverChat"), let id = store.chats.dropFirst().first?.id { overlays.hovered = .chat(id) } } // a pointed-at row, for its picture
+        #endif
     }
 
     private var orderedGroups: [SidebarChatGroup] {
@@ -92,24 +100,26 @@ struct Sidebar: View {
     }
 
     @ViewBuilder private func groupContent(_ group: SidebarChatGroup) -> some View {
+        // Like Claude's sidebar (Ben, 3 Dec): a heading with a chevron for every group; sections show 10 chats, Recents 15, then See more.
         switch group {
         case .pinned:
-            Section("Pinned") { rows(store.pinned) }
+            GroupHeader(title: "Pinned", folded: $pinnedFolded)
+            if !pinnedFolded { limited(store.pinned, group: "pinned", first: 10) }
         case .section(let section):
-            Section(isExpanded: Binding(get: { !section.folded }, set: { store.setFolded(section.id, !$0) })) {
-                rows(store.chats(in: section.id))
-            } header: {
-                Text(section.name)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onHover { hover(.section(section.id), $0) }
-            }
+            let folded = Binding(get: { section.folded }, set: { store.setFolded(section.id, $0) })
+            GroupHeader(title: section.name, folded: folded, hover: { hover(.section(section.id), $0) })
+            if !section.folded { limited(store.chats(in: section.id), group: section.id.uuidString, first: 10) }
         case .recent:
-            Section {
-                rows(store.chats(in: nil))
-            } header: {
-                Text("Recent")
-            }
+            GroupHeader(title: "Recents", folded: $recentFolded)
+            if !recentFolded { limited(store.chats(in: nil), group: "recent", first: 15) }
+        }
+    }
+
+    @ViewBuilder private func limited(_ chats: [Chat], group: String, first: Int) -> some View {
+        let open = seeingMore.contains(group)
+        rows(open ? chats : Array(chats.prefix(first)))
+        if chats.count > first {
+            SeeMoreRow(hidden: chats.count - first, open: Binding(get: { open }, set: { if $0 { seeingMore.insert(group) } else { seeingMore.remove(group) } }))
         }
     }
 
@@ -162,13 +172,13 @@ struct MoreButton: View {
 
     var body: some View {
         Button { overlays.open(target, at: CGPoint(x: frame.minX, y: frame.maxY + 4)) } label: {
-            InkIcon("more", size: 16)
-                .foregroundStyle(hovering ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)) // lights up when pointed at (Ben, 24 Nov)
-                .frame(width: 24, height: 24)
+            HStack(spacing: 3) { ForEach(0..<3, id: \.self) { _ in Circle().frame(width: 4, height: 4) } } // real round dots, not commas (Ben, 3 Dec)
+                .foregroundStyle(Color(nsColor: .labelColor).opacity(hovering ? 1 : 0.8))
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(Color(nsColor: .labelColor).opacity(hovering ? 0.08 : 0)))
                 .contentShape(Rectangle())
-                .animation(.easeOut(duration: 0.12), value: hovering)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowPress())
         .onHover { hovering = $0 }
         .focused($focused)
         .opacity(visible || focused ? 1 : 0) // shows on hover, or when the keyboard lands on it

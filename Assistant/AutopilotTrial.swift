@@ -48,11 +48,12 @@ enum AutopilotTrial {
         if claude.isEmpty { problem = "No Claude key: macOS didn't hand it over." }
         let chat = HistoryDoc(kind: .chat, id: UUID().uuidString, title: "School this week", date: .now - 80_000,
                               texts: ["I still haven't started the outline for my biology talk. It's stressing me out. I also haven't decided which part to focus on, so don't pick that for me.", "Understood. It's on your list."], yours: [true, false])
-        let world = AutopilotWorld(caller: AI.call, key: { claude }, connectors: connectors, chats: { [chat] },
+        var world = AutopilotWorld(caller: AI.call, key: { claude }, connectors: connectors, chats: { [chat] },
                                    memory: { ["- Family: Mum's number is +43 660 0000000", "- School: biology notes are in Documents/School"] },
                                    messages: messages, mail: DemoMail(), home: home, versions: folder.appending(path: "versions"),
                                    budget: Budget(file: folder.appending(path: "spend.json"), defaults: UserDefaults(suiteName: "autonomy-trial")!),
                                    announce: { _ in })
+        world.judge = { await Judge.check($0, helper: Helper(caller: AI.call, key: { claude })) }
         let pilot = Autopilot(file: folder.appending(path: "autonomy.json"), world: world)
         var settings = AutonomySettings()
         (settings.limit, settings.messages, settings.brief, settings.report) = (0.8, true, false, false)

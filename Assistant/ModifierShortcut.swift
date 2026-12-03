@@ -32,27 +32,45 @@ nonisolated struct ShortcutPress {
 }
 
 /// Option and Command, from any app: it reports the moment they go down, whether that became a tap or talking, and
-/// when another key showed it was a different shortcut. It checks the held keys 33 times a second. That only works
-/// while other apps are in front if the app has Input Monitoring permission (asked for at launch).
+/// when another key showed it was a different shortcut. A change of the modifier keys wakes it; only while both are
+/// down does it check the held keys 33 times a second (to see the hold and the other key). That only works while other
+/// apps are in front if the app has Input Monitoring permission (asked for at launch).
 final class ModifierShortcut {
     private var press = ShortcutPress()
     private var timer: Timer?
+    private let event: @MainActor (ShortcutPress.Event) -> Void
 
     init(on event: @escaping @MainActor (ShortcutPress.Event) -> Void) {
-        timer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let flags = CGEventSource.flagsState(.combinedSessionState)
-                let got = self.press.step(both: flags.contains([.maskCommand, .maskAlternate]),
-                                          more: flags.contains(.maskShift) || flags.contains(.maskControl),
-                                          typed: { seconds in [CGEventType.keyDown, .leftMouseDown].contains {
-                                              CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < seconds } },
-                                          now: ProcessInfo.processInfo.systemUptime)
-                if let got {
-                    notchLog.notice("Option+Cmd \(String(describing: got), privacy: .public)")
-                    event(got)
-                }
+        self.event = event
+        _ = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poll() }
+        }
+        _ = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
+            MainActor.assumeIsolated { self?.poll() }
+            return e
+        }
+        poll() // keys already down at launch
+    }
+
+    private func poll() {
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        let both = flags.contains([.maskCommand, .maskAlternate])
+        let got = press.step(both: both,
+                             more: flags.contains(.maskShift) || flags.contains(.maskControl),
+                             typed: { seconds in [CGEventType.keyDown, .leftMouseDown].contains {
+                                 CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < seconds } },
+                             now: ProcessInfo.processInfo.systemUptime)
+        if both, timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.poll() }
             }
+        } else if !both {
+            timer?.invalidate()
+            timer = nil
+        }
+        if let got {
+            notchLog.notice("Option+Cmd \(String(describing: got), privacy: .public)")
+            event(got)
         }
     }
 }

@@ -18,6 +18,8 @@ extension Autopilot {
             file = temp.appending(path: "autonomy.json")
         }
         #endif
+        let (caller, key) = (world.caller, world.key)
+        world.judge = { await Judge.check($0, helper: Helper(caller: caller, key: key)) } // Auto's separate safety check
         return Autopilot(file: file, world: world)
     }()
 

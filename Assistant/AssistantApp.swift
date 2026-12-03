@@ -98,6 +98,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     go.finish()
                     return
                 }
+                if args.contains("-streamAnswer") { // words keep coming, 15 ms apart, never ending: to measure the typing speed
+                    Task {
+                        var n = 0
+                        while true {
+                            n += 1
+                            if case .terminated = go.yield(.text(n % 40 == 0 ? "and `code`.\n\n- an **item** here" : "some *words* here ")) { break }
+                            try? await Task.sleep(for: .milliseconds(15))
+                        }
+                    }
+                    return
+                }
                 go.yield(.text(answer))
                 if !endless { go.finish() }
             }
@@ -196,6 +207,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { notch.toggle() }
         }
         if CommandLine.arguments.contains("-openApp") { mainWindow.show() } // lets a test open the app window
+        if CommandLine.arguments.contains("-streamAnswer"), CommandLine.arguments.contains("-openApp") { // a chat that streams forever, left open
+            let id = store.newChat()
+            store.selected = id
+            store.ask("Stream", in: id)
+        }
         if CommandLine.arguments.contains("-menuDemo") { mainWindow.demoMenu() } // nested and archived items with the three-dots menu open, for pictures
         if CommandLine.arguments.contains("-enterDemo") { mainWindow.demoEnter() } // presses Return, alone and with other keys, in the typing box
         if CommandLine.arguments.contains("-openSettings") { showSettings() } // lets a test open the settings
@@ -315,6 +331,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
     }
+
+    func applicationWillTerminate(_ notification: Notification) { store.flush(); mainWindow?.flush() } // the chats waiting for their save go to disk now
 
     func showSettings() { mainWindow?.show(settings: true) }
 

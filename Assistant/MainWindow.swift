@@ -29,6 +29,8 @@ final class MainWindow: NSObject, NSWindowDelegate {
     }
 
     /// Shows the window, with `chat` open if given, or with Settings open.
+    func flush() { code.flush() } // the app is quitting: sessions waiting for their save go to disk now
+
     func show(chat: UUID? = nil, settings: Bool = false) {
         if let chat {
             store.selected = chat
@@ -199,6 +201,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
         if CommandLine.arguments.contains("-connectorAsk") { ConnectorsDemo.ask(task.connectors, chat: task.id) } // a tool question in Code
         if CommandLine.arguments.contains("-hoverDots") { overlays.hovered = .session(task.id) } // the row as it looks pointed at
         task.send("Fix the typo in hello.txt and leave me a note.")
+        if CommandLine.arguments.contains("-planCard") { // his checklist, for its picture
+            task.showPlan([.init(text: "Read hello.txt", state: .done), .init(text: "Fix the typo", state: .working), .init(text: "Leave a note", state: .pending)])
+        }
         let args = CommandLine.arguments
         if args.contains("-shellDemo") { // types into your shell like a keyboard: colours, then a full-screen program
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
@@ -1230,7 +1235,8 @@ struct ChatView: View {
                       unqueue: { if let id = store.selected { store.unqueue($0, in: id) } },
                       sendNow: { if let id = store.selected { store.sendNow($0, in: id) } },
                       plug: store.plug(store.selected))
-            HStack(spacing: 12) { // under the typing row, like Code mode: model, effort, how full the memory is
+            HStack(spacing: 12) { // under the typing row, like Code mode: your plan's usage, then model, effort, how full the memory is
+                PlanUsageLine()
                 Spacer()
                 ModelMenu(model: settings.model) { settings.model = $0 }
                 if settings.model.isClaude { Text(settings.model == .sonnet ? "High" : "Medium").foregroundStyle(.secondary) } // the effort each Claude model answers with

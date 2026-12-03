@@ -275,8 +275,15 @@ struct AutonomySettingsPage: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 toggle("Let Bloub work on his own",
-                       "He looks every 15 minutes and after changes, while your Mac is awake and Bloub runs. What he looks at is sent to Claude with your key. Anything permanent waits for your click.",
+                       "He looks every 15 minutes and after changes, while your Mac is awake and Bloub runs. What he looks at is sent to Claude with your key.",
                        set(\.on))
+                Divider()
+                Text("How freely he acts").font(.system(size: 14, weight: .semibold))
+                GlassPicker(selection: Binding(get: { settings.isTurbo }, set: { turbo in set(\.turbo).wrappedValue = turbo ? true : nil }),
+                            options: [(false, "Auto"), (true, "Turbo")], danger: true).frame(maxWidth: 260)
+                hint(settings.isTurbo
+                     ? "Turbo: he changes files, sends messages and mail, changes your calendar and uses every connector without asking. Dangerous."
+                     : "Auto: a separate safety check looks at each change he wants to make; anything risky waits for your click. Sending always waits.")
                 Divider()
                 Text("Daily limit for what he starts himself").font(.system(size: 14, weight: .semibold))
                 Segmented(options: [0.5, 1, 2, 5], selection: set(\.limit)) { Budget.money($0) }.fixedSize()

@@ -32,6 +32,7 @@ struct Typewriter: TextRenderer {
         var i = 0.0
         for line in layout {
             for run in line {
+                if shown - i >= Double(run.count) + 3 { ctx.draw(run); i += Double(run.count); continue } // all of it settled: one draw
                 for glyph in run {
                     let p = min(1, max(0, (shown - i) / 4))
                     if p == 0 { return } // everything after this letter is still to come

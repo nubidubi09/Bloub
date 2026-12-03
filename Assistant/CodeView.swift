@@ -22,9 +22,13 @@ import os
     var openCode = false                  // the self-test opens the app in Code mode
     @ObservationIgnored var chatDocs: (() -> [HistoryDoc])? // your chats, for a session's look back (H5)
     private let file: URL
+    private let saveDelay: Duration?
+    private var saveTask: Task<Void, Never>?
+    private var dirty = false
 
-    init(file: URL = CodeSessions.defaultFile) {
+    init(file: URL = CodeSessions.defaultFile, saveDelay: Duration? = isTestRun ? nil : .seconds(1)) {
         self.file = file
+        self.saveDelay = saveDelay
         if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode([CodeTask.Saved].self, from: data) {
             all = saved.map { CodeTask(saved: $0, key: SettingsStore.shared.key) }
             all.forEach(watch)
@@ -319,15 +323,38 @@ import os
         if !open, hidForBrowser { environmentOpen = true; hidForBrowser = false }
     }
 
+    /// Waits a second after the last change and writes off the main thread; `flush()` (the app quitting) writes at once.
     func save() {
-        do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(all.map(\.saved)).write(to: file, options: .atomic)
-            try JSONEncoder().encode(sections).write(to: sectionsFile, options: .atomic)
-        } catch {
-            notchLog.error("saving sessions failed: \(error.localizedDescription, privacy: .public)")
+        dirty = true
+        saveTask?.cancel()
+        guard let saveDelay else { return write(wait: true) }
+        saveTask = Task {
+            try? await Task.sleep(for: saveDelay)
+            if !Task.isCancelled { write(wait: false) }
         }
     }
+
+    func flush() {
+        saveTask?.cancel()
+        if dirty { write(wait: true) }
+    }
+
+    private func write(wait: Bool) {
+        dirty = false
+        let tasks = all.map(\.saved), sections = sections, file = file, sectionsFile = sectionsFile
+        let job = {
+            do {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(tasks).write(to: file, options: .atomic)
+                try JSONEncoder().encode(sections).write(to: sectionsFile, options: .atomic)
+            } catch {
+                notchLog.error("saving sessions failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        if wait { Self.writer.sync(execute: job) } else { Self.writer.async(execute: job) }
+    }
+
+    private static let writer = DispatchQueue(label: "bloub.sessions.save", qos: .utility) // one at a time, in order
 }
 
 /// Code mode's sidebar: search, new session, your sessions; you at the bottom. No chats here.
@@ -337,6 +364,9 @@ struct SessionSidebar: View {
     @Bindable var preferences: SidebarPreferences
     @State private var query = demoSearch
     @State private var showArchived = CommandLine.arguments.contains("-menuDemo") // for pictures
+    @AppStorage("codePinnedFolded") private var pinnedFolded = false
+    @AppStorage("codeSessionsFolded") private var loneFolded = false
+    @State private var seeingMore: Set<String> = [] // groups opened past their first sessions
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -376,7 +406,7 @@ struct SessionSidebar: View {
             ActivityRow(overlays: overlays)
             }
             .padding(.vertical, 4)
-            List {
+            ScrollView { LazyVStack(alignment: .leading, spacing: 2) { // our own rows, evenly spaced like Claude's sidebar (Ben, 3 Dec)
                 if !query.isEmpty {
                     let hits = sessions.historyHits(query), words = HistoryIndex.words(query)
                     Section(hits.count == 1 ? "1 result" : "\(hits.count) results") {
@@ -389,25 +419,27 @@ struct SessionSidebar: View {
                         }
                     }
                 } else {
+                    // Like Claude's sidebar (Ben, 3 Dec): headings with chevrons; sections show 10, Sessions 15, then See more.
                     if !sessions.pinned.isEmpty {
-                        Section("Pinned") { rows(sessions.pinned) }
+                        GroupHeader(title: "Pinned", folded: $pinnedFolded)
+                        if !pinnedFolded { limited(sessions.pinned, group: "pinned", first: 10) }
                     }
                     ForEach(sessions.sections) { section in
-                        Section(isExpanded: Binding(get: { !section.folded }, set: { sessions.setSectionFolded(section.id, !$0) })) {
-                            rows(sessions.sessions(in: section.id))
-                        } header: {
-                            Text(section.name).onHover { inside in
-                                if inside { overlays.hovered = .sessionSection(section.id) } else if overlays.hovered == .sessionSection(section.id) { overlays.hovered = nil }
-                            }
-                        }
+                        GroupHeader(title: section.name, folded: Binding(get: { section.folded }, set: { sessions.setSectionFolded(section.id, $0) }), hover: { inside in
+                            if inside { overlays.hovered = .sessionSection(section.id) } else if overlays.hovered == .sessionSection(section.id) { overlays.hovered = nil }
+                        })
+                        if !section.folded { limited(sessions.sessions(in: section.id), group: section.id.uuidString, first: 10) }
                     }
-                    Section("Sessions") { rows(sessions.sessions(in: nil)) }
+                    GroupHeader(title: "Sessions", folded: $loneFolded)
+                    if !loneFolded { limited(sessions.sessions(in: nil), group: "sessions", first: 15) }
                     if !sessions.archived.isEmpty {
-                        Section(isExpanded: $showArchived) { rows(sessions.archived) } header: { Text("Archived · \(sessions.archived.count)") }
+                        GroupHeader(title: "Archived · \(sessions.archived.count)", folded: Binding(get: { !showArchived }, set: { showArchived = !$0 }))
+                        if showArchived { limited(sessions.archived, group: "archived", first: 15) }
                     }
                 }
             }
-            .listStyle(.sidebar)
+            .padding(.horizontal, 8).padding(.bottom, 8) }
+            .scrollIndicators(.automatic)
             .foregroundStyle(Color(nsColor: .secondaryLabelColor))
             .font(.system(size: 15))
             .scrollContentBackground(.hidden)
@@ -417,6 +449,14 @@ struct SessionSidebar: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
         .background(SidebarFill()) // solid, apart from the chat side
+    }
+
+    @ViewBuilder private func limited(_ tasks: [CodeTask], group: String, first: Int) -> some View {
+        let open = seeingMore.contains(group)
+        rows(open ? tasks : Array(tasks.prefix(first)))
+        if tasks.count > first {
+            SeeMoreRow(hidden: tasks.count - first, open: Binding(get: { open }, set: { if $0 { seeingMore.insert(group) } else { seeingMore.remove(group) } }))
+        }
     }
 
     /// Each session, with what is nested under it.
@@ -530,6 +570,7 @@ private struct NewSession: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if PlanUsage.shared.visible { HStack { PlanUsageCard(); Spacer() }.padding([.top, .leading], 16) } // your plan, top left (Ben, 3 Dec)
             Spacer()
             ZStack(alignment: .topTrailing) {
                 PeekingBloub(place: place).padding(.trailing, 22)
@@ -579,9 +620,10 @@ private struct NewSession: View {
 private struct PeekingBloub: View {
     let place: WindowPlace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var active: Bool { AppFront.shared.active } // holds still while Bloub isn't the app in front
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || !active)) { timeline in
             let t = reduceMotion ? 1.0 : timeline.date.timeIntervalSinceReferenceDate
             // 0 hidden, 1 peeking with his eyes over the edge; the self-test holds him up so its picture can check him
             let peek = reduceMotion || isTestRun ? 1 : (sin(t * 0.9) + 1) / 2
@@ -606,6 +648,10 @@ private struct SessionView: View {
     @State private var viewport: CGFloat = 0  // the message area's height, for the room under the newest message
 
     var body: some View {
+        sessionBody
+    }
+
+    private var sessionBody: some View {
         VStack(spacing: 0) {
             ScrollViewReader { scroller in
                 ScrollView {
@@ -741,6 +787,8 @@ private struct SessionView: View {
             let before = task.entries.prefix { $0.id != entry.id }.last { if case .bloub = $0.kind { true } else { false } }
             let settled = before.map { typedOut.contains($0.id) } ?? true
             SourcesLine(sources: sources).opacity(settled ? 1 : 0).allowsHitTesting(settled).animation(.easeOut(duration: 0.25), value: settled)
+        case .plan(let steps):
+            PlanCard(steps: steps)
         case .notice(let said):
             Label(said, ink: "warning", size: 19).font(.system(size: 16)).foregroundStyle(.secondary)
         case .failure(let said): // Claude couldn't be reached: say why and offer to ask again
@@ -958,11 +1006,12 @@ private struct CodeBar: View {
             Group {
                 ModelMenu(model: model, choices: choices, pick: pickModel)
                 if model.isClaude { Text("High").foregroundStyle(.secondary) } // Code mode asks Claude to think harder than chat
-                ChipMenu(title: mode.name, options: ApprovalMode.allCases.map { ($0, $0.name) }, pick: pickMode)
+                ChipMenu(title: mode.name, options: ApprovalMode.allCases.map { ($0, $0.name) }, pick: pickMode, danger: mode == .turbo)
                 UsageRing(budget: .shared, memory: used)
             }
             .fixedSize() // the choices keep their size; the folder name gives way
         }
+        HStack { PlanUsageLine(); Spacer() } // your plan's usage, like in Chat (mockup 2); its own row, the bar above is full
         if !model.isClaude { // mockup approved 26 Nov
             Text("No web search with this model." + (choices?.contains(.opus) == false
                  ? " This session stays with \(model.provider.name); start a new one to change provider." : ""))
@@ -995,21 +1044,32 @@ struct ModelMenu: View {
     }
 }
 
+/// Orange for Turbo; otherwise the colour around it stays.
+struct DangerTint: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.foregroundStyle(.orange) } else { content }
+    }
+}
+
 struct ChipMenu<Value: Hashable>: View {
     let title: String
     let options: [(Value, String)]
     var heading: ((Value) -> String)? = nil // a line above the first option of each group
     let pick: (Value) -> Void
     var startsOpen = false
+    var danger = false // Turbo (Ben, 3 Dec): a small warning sign and orange text
     @State private var open = false
     @FocusState private var chosen: Int? // the option the keyboard is on
 
     var body: some View {
         Button { withAnimation(.spring(duration: 0.25)) { open.toggle() } } label: {
             HStack(spacing: 3) {
+                if danger { InkIcon("warning", size: 12) }
                 Text(title)
                 InkIcon("chevrons-up-down", size: 12)
             }
+            .modifier(DangerTint(on: danger))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1709,5 +1769,47 @@ private struct SubagentLine: View {
         case .stopped: return "Subagent stopped: \(run.name)\(cost)"
         case .failed: return "Subagent didn't finish: \(run.name)\(cost)"
         }
+    }
+}
+
+/// His checklist, like the one Claude shows while it works (Ben, 3 Dec): a tick when done, a turning circle for the
+/// step he is on, a dashed circle for what is still to come.
+struct PlanCard: View {
+    let steps: [CodeTask.PlanStep]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func mark(_ state: CodeTask.PlanStep.State) -> some View {
+        ZStack {
+            switch state {
+            case .done:
+                Circle().fill(bloubAccent)
+                Image(systemName: "checkmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(.white)
+            case .working:
+                Circle().stroke(Color(nsColor: .labelColor).opacity(0.2), lineWidth: 2)
+                Circle().trim(from: 0, to: 0.3).stroke(Color(nsColor: .labelColor), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(reduceMotion ? 0 : 360))
+                    .animation(reduceMotion ? nil : .linear(duration: 1).repeatForever(autoreverses: false), value: steps)
+            case .pending:
+                Circle().strokeBorder(Color(nsColor: .secondaryLabelColor), style: StrokeStyle(lineWidth: 1.5, dash: [2.5, 2.5]))
+            }
+        }
+        .frame(width: 16, height: 16)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                HStack(spacing: 10) {
+                    mark(step.state)
+                    Text(step.text).font(.system(size: 15))
+                        .foregroundStyle(step.state == .pending ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                        .strikethrough(false)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(step.text), \(step.state == .done ? "done" : step.state == .working ? "in progress" : "to do")")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .solidCard(padding: 14)
     }
 }

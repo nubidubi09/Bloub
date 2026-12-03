@@ -28,13 +28,14 @@ enum Appearance: String, CaseIterable {
 
 /// How Code mode handles changes. Anything permanent always needs your OK, whatever you pick.
 enum ApprovalMode: String, CaseIterable, Codable {
-    case plan, ask, auto
+    case plan, ask, auto, turbo
 
     var name: String {
         switch self {
         case .plan: "Plan first"
         case .ask: "Ask first"
         case .auto: "Automatic"
+        case .turbo: "Turbo"
         }
     }
 
@@ -42,7 +43,8 @@ enum ApprovalMode: String, CaseIterable, Codable {
         switch self {
         case .plan: "Bloub shows the whole plan and waits for your OK before he starts."
         case .ask: "Bloub asks before each change."
-        case .auto: "Bloub works on his own and only asks before anything permanent."
+        case .auto: "Bloub works on his own. A separate safety check asks you before anything risky, and deleting always asks."
+        case .turbo: "Bloub does everything without asking, deleting and commands included. Dangerous."
         }
     }
 }
@@ -111,7 +113,7 @@ enum ApprovalMode: String, CaseIterable, Codable {
         lookBack = defaults.object(forKey: "lookBack") as? Bool ?? true
         subagents = defaults.object(forKey: "subagents") as? Bool ?? true
         key = isTestRun ? "" : Keychain.read(account: "ai-key") ?? "" // a rebuilt app makes macOS ask for your Mac password
-        picture = NSImage(contentsOf: Self.pictureFile)
+        picture = NSImage.thumbnail(of: Self.pictureFile, maxPixel: 512) // shown small; no need for the full size
         Claude.cacheHour = cacheHour
     }
 
@@ -419,6 +421,7 @@ struct SettingsView: View {
                 .font(.system(size: 14)).foregroundStyle(.secondary)
         case .usage:
             let budget = Budget.shared
+            if PlanUsage.shared.visible { PlanUsageCard().padding(.bottom, 8) } // your Claude plan (Ben, 3 Dec)
             HStack(alignment: .top, spacing: 44) {
                 usage("Today", budget.spentToday)
                 VStack(alignment: .leading, spacing: 2) {
@@ -450,8 +453,8 @@ struct SettingsView: View {
         case .skills:
             SkillsPage()
         case .code:
-            GlassPicker(selection: $settings.approval, options: ApprovalMode.allCases.map { ($0, $0.name) })
-            Text(settings.approval.about + " Anything permanent always needs your OK.")
+            GlassPicker(selection: $settings.approval, options: ApprovalMode.allCases.map { ($0, $0.name) }, danger: .turbo)
+            Text(settings.approval.about + ([.plan, .ask].contains(settings.approval) ? " Anything permanent always needs your OK." : ""))
                 .font(.system(size: 14)).foregroundStyle(.secondary)
             Toggle(isOn: $settings.subagents) {
                 VStack(alignment: .leading, spacing: 2) {

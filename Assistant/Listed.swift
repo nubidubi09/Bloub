@@ -35,6 +35,66 @@ enum Nesting {
 enum RowFrames { nonisolated(unsafe) static var all: [UUID: CGRect] = [:] } // written and read on the main thread only
 
 /// One row of the Chat list or of Code's session list: the same in both.
+/// A chat's or session's name in the sidebar: short (Ben, 3 Dec), cut at a word, on one line.
+nonisolated enum ShortTitle {
+    static let length = 26
+    static func of(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard line.count > length else { return line }
+        let cut = line.prefix(length)
+        let word = cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut
+        return word.trimmingCharacters(in: .whitespaces.union(.punctuationCharacters)) // no "…": a long name fades out at the edge
+    }
+}
+
+/// A group's heading like Claude's sidebar (Ben, 3 Dec): its name and a chevron, in line with the chats; a click folds it.
+struct GroupHeader: View {
+    let title: String
+    @Binding var folded: Bool
+    var hover: ((Bool) -> Void)? = nil
+
+    var body: some View {
+        Button { folded.toggle() } label: {
+            HStack(spacing: 6) {
+                Text(title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(Color(nsColor: .secondaryLabelColor)).lineLimit(1)
+                InkIcon("chevron-right", size: 9).rotationEffect(.degrees(folded ? 0 : 90)).foregroundStyle(Color(nsColor: .tertiaryLabelColor))
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 10).padding(.top, 16).padding(.bottom, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
+        .onHover { hover?($0) }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+        .accessibilityLabel("\(title), \(folded ? "folded" : "open")")
+        .accessibilityHint(folded ? "Shows its chats" : "Hides its chats")
+    }
+}
+
+/// After the first chats of a group: "See more" / "See less".
+struct SeeMoreRow: View {
+    let hidden: Int
+    @Binding var open: Bool
+
+    var body: some View {
+        Button { open.toggle() } label: {
+            Text(open ? "See less" : "See more (\(hidden))").font(.system(size: 13.5)).foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                .padding(.leading, 10).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+    }
+}
+
+/// Pressing a row answers at once, like a real button (Ben, 3 Dec: snappy, no wobble).
+struct RowPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
 struct ListRow: View {
     let item: any Listed
     let selected: Bool
@@ -62,27 +122,34 @@ struct ListRow: View {
                 HStack(spacing: 8) {
                     Text(item.title)
                         .lineLimit(1)
+                        .fixedSize()
                         .fontWeight(selected ? .medium : .regular)
                         .foregroundStyle(Color(nsColor: child && !selected ? .secondaryLabelColor : .labelColor)) // .primary came out black on black in dark mode
-                    Spacer(minLength: 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .clipped()
+                        .mask(LinearGradient(stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing)) // fades out, like Claude's sidebar (Ben, 3 Dec)
                     if status == .waiting { Text("Waits for you").font(.system(size: 11.5)).foregroundStyle(Color(nsColor: .systemOrange)).fixedSize() }
                     else if status == .working { UnreadDot().accessibilityLabel("Working") }
                     else if item.unread && !dots { UnreadDot() }
                 }
+                .frame(minHeight: 22)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RowPress())
             MoreButton(overlays: overlays, target: target, visible: dots) // always there, so Tab reaches it
         }
         .padding(.leading, child ? 18 : 0)
-        .listRowBackground( // our own calm highlight instead of Apple's selection colour; pointing at a row lights it a little
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(selected ? bloubTint.opacity(0.22) : Color(nsColor: .labelColor).opacity(dots ? 0.07 : 0))
-                .padding(.horizontal, 8)
+        .padding(.leading, 10).padding(.trailing, 4).padding(.vertical, 3)
+        .background( // pointing at a row lights a soft square around it, the "…" included (Ben, 3 Dec)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(selected ? AnyShapeStyle(bloubTint.opacity(0.22)) : AnyShapeStyle(Color(nsColor: .labelColor).opacity(dots ? 0.07 : 0)))
         )
+        .contentShape(Rectangle())
+        .listRowBackground(Color.clear) // our square, not Apple's
+        .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { RowFrames.all[item.id] = $0 } // where it is, for the click self-test
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .onHover { inside in
+        .onHover { inside in // at once: no animation on pointing
             if inside { overlays.hovered = target } else if overlays.hovered == target { overlays.hovered = nil }
         }
     }

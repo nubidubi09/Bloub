@@ -80,7 +80,7 @@ nonisolated struct Chat: Codable, Identifiable, Equatable, Sendable, Listed {
     var title: String {
         if let name, !name.isEmpty { return name }
         let first = messages.first { $0.role == .user }?.text ?? "New chat"
-        return first.count > 40 ? String(first.prefix(40)) + "…" : first
+        return ShortTitle.of(first)
     }
 
     /// Search looks at the title and at everything said in the chat.
@@ -96,7 +96,7 @@ nonisolated struct ChatSection: Codable, Identifiable, Equatable, Sendable {
     var folded = false
 }
 
-private nonisolated struct Saved: Codable {
+private nonisolated struct Saved: Codable, Sendable {
     var chats: [Chat]
     var sections: [ChatSection]
 }
@@ -120,7 +120,7 @@ private nonisolated struct Saved: Codable {
         You are Bloub, a small cloud-shaped AI assistant that lives in the notch of the user's Mac and in its app. \
         Be honest and direct: if the user is wrong, say so kindly and explain why. Match your tone to the user's mood. \
         Never claim to have done something you didn't do. You cannot yet act on the computer or send messages; say so \
-        if asked. \
+        if asked. \(Outside.rule) \
         \(inNotch ? """
         You are answering in the notch: reply in one to three short sentences, no lists or headings. \
         Questions in the notch usually come with screenshots of the user's screen (your own window is left out). \
@@ -208,12 +208,16 @@ private nonisolated struct Saved: Codable {
     /// How an answer is fetched; tests pass a fake one.
     typealias Asker = (_ model: AIModel, _ system: String, _ turns: [Claude.Turn], _ key: String) -> AsyncThrowingStream<Claude.Event, Error>
     private let asker: Asker? // nil: the real Claude; tests pass their own
+    private let saveDelay: Duration?
+    private var saveTask: Task<Void, Never>?
+    private var dirty = false
     private let brain: Brain? // Bloub's memory of you; nil in tests that don't need it
     private var answering: [UUID: Task<Void, Never>] = [:] // so deleting a chat stops its answer (and its cost)
     private var stopping: Set<UUID> = [] // chats whose answer you stopped: what came so far stays
 
     /// `file` is where the chats are kept and `asker` how answers are fetched; tests pass their own.
-    init(file: URL = ChatStore.defaultFile, asker: Asker? = nil, brain: Brain? = .shared) {
+    init(file: URL = ChatStore.defaultFile, asker: Asker? = nil, brain: Brain? = .shared, saveDelay: Duration? = isTestRun ? nil : .seconds(1)) {
+        self.saveDelay = saveDelay
         self.brain = brain
         self.file = file
         self.asker = asker
@@ -393,7 +397,7 @@ private nonisolated struct Saved: Codable {
                 if !chosen.isEmpty { content = Claude.withSkills(SkillStore.block(chosen), content) }
                 asked[asked.count - 1] = Claude.Turn(role: last.role, content: content, images: last.images, files: last.files)
             }
-            let events = asker?(model, system, asked, key) ?? AI.stream(model: model, system: system, turns: asked, key: key, lookBack: lookBack(excluding: id), connected: connected)
+            let events = asker?(model, system, asked, key) ?? PlanUsage.$feature.withValue(fromNotch ? "Notch" : "Chat") { AI.stream(model: model, system: system, turns: asked, key: key, lookBack: lookBack(excluding: id), connected: connected) }
             answering[id] = Task {
                 await receive(events, into: id, model: model, usedSkills: chosen.map(\.name))
                 answering[id] = nil
@@ -411,8 +415,11 @@ private nonisolated struct Saved: Codable {
                     if CommandLine.arguments.contains("-suggestionDemo"), let demo = proposals.pending.first(where: { $0.kind == .create }) { // for its picture
                         update(id) { c in if let i = c.messages.firstIndex(where: { $0.id == reply.id }) { c.messages[i].suggestion = demo.id } }
                     }
+                    // web pages, connector replies, attachments or screenshots: then memory reads only your words (Ben, 3 Dec)
+                    let outside = reply.steps?.isEmpty == false || reply.sources?.isEmpty == false
+                        || chat(id)?.messages.contains { $0.attachments?.isEmpty == false || ($0.screenshots ?? 0) > 0 } == true
                     await brain?.learn(question: question, answer: reply.text,
-                                       source: MemorySource(kind: .chat, id: id.uuidString, title: chat(id)?.title ?? "Chat"))
+                                       source: MemorySource(kind: .chat, id: id.uuidString, title: chat(id)?.title ?? "Chat"), outside: outside)
                 }
             }
         }
@@ -459,13 +466,28 @@ private nonisolated struct Saved: Codable {
                 if let i = chat.messages.firstIndex(where: { $0.id == answer }) { change(&chat.messages[i]) }
             }
         }
+        // Words that stream in are gathered for 40 ms and put into the chat together; every other event, the end and a failure put them in first.
+        var pending = "", pendingFlush = false
+        func flush() {
+            guard !pending.isEmpty, let target = answer else { pending = ""; return }
+            let piece = pending
+            pending = ""
+            update(id, save: false) { chat in // saved once at the end, not every word
+                if let i = chat.messages.firstIndex(where: { $0.id == target }) { chat.messages[i].text += piece }
+            }
+        }
         do {
             for try await event in events {
+                if case .text = event {} else { flush() }
                 switch event {
                 case .text(let piece):
-                    if let target = textAnswer ?? answer, target == answer { update(id, save: false) { chat in // saved once at the end, not every word
-                        if let i = chat.messages.firstIndex(where: { $0.id == target }) { chat.messages[i].text += piece }
-                    } } else { say(piece) }
+                    if let target = textAnswer ?? answer, target == answer {
+                        pending += piece
+                        if !pendingFlush {
+                            pendingFlush = true
+                            Task { try? await Task.sleep(for: .milliseconds(40)); pendingFlush = false; flush() }
+                        }
+                    } else { say(piece) }
                 case .usage(let i, let o):
                     if i >= 0 { input = i }
                     output = o
@@ -514,6 +536,7 @@ private nonisolated struct Saved: Codable {
                 say(failure.message, notice: true)
             }
         }
+        flush()
         let stopped = stopping.remove(id) != nil
         if answer == nil && !stopped { say("Claude sent an empty answer. Try again.", notice: true) }
         let target = textAnswer ?? answer // cost and sources belong to his words, not to a question under them
@@ -738,11 +761,36 @@ private nonisolated struct Saved: Codable {
         if save { self.save() }
     }
 
+    /// Saving waits a second after the last change and happens off the main thread, so typing and streaming never stall on the disk.
+    /// `flush()` (the app quitting) writes what is waiting at once. `saveDelay` nil: write at once (tests reopen the file straight away).
     private func save() {
+        dirty = true
+        saveTask?.cancel()
+        guard let saveDelay else { return write(wait: true) }
+        saveTask = Task {
+            try? await Task.sleep(for: saveDelay)
+            if !Task.isCancelled { write(wait: false) }
+        }
+    }
+
+    /// Writes any change that is still waiting for its second, and returns when it is on disk.
+    func flush() {
+        saveTask?.cancel()
+        if dirty { write(wait: true) }
+    }
+
+    private func write(wait: Bool) {
+        dirty = false
+        let snapshot = Saved(chats: chats.filter { !$0.messages.isEmpty }, sections: sections), file = file
+        if wait { Self.writer.sync { Self.persist(snapshot, to: file) } } else { Self.writer.async { Self.persist(snapshot, to: file) } }
+    }
+
+    private static let writer = DispatchQueue(label: "bloub.chats.save", qos: .utility) // one at a time, in order: the newest always lands last
+
+    private nonisolated static func persist(_ snapshot: Saved, to file: URL) {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(Saved(chats: chats.filter { !$0.messages.isEmpty }, sections: sections))
-            try data.write(to: file, options: .atomic)
+            try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
         } catch {
             notchLog.error("saving chats failed: \(error.localizedDescription, privacy: .public)")
         }

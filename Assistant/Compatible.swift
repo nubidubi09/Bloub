@@ -6,6 +6,7 @@ nonisolated enum AI {
     /// One whole answer for Code mode and memory. The request and the answer keep Claude's shape inside the app.
     static func call(body: Data, key: String, thinking: (@Sendable (String) -> Void)? = nil) async throws -> Data {
         let json = try JSONSerialization.jsonObject(with: body) as? [String: Any] ?? [:]
+        if let model = AIModel(rawValue: json["model"] as? String ?? "").map({ $0.viaPlan(key: key) }), model.provider == .claudeCode { return try await ClaudeCode.call(json, model: model) }
         guard let model = AIModel(rawValue: json["model"] as? String ?? ""), !model.isClaude else {
             return try await Claude.call(body: body, key: key, thinking: thinking) // the Claude key goes to Claude only
         }
@@ -15,7 +16,9 @@ nonisolated enum AI {
     /// An answer for Chat, as it arrives.
     static func stream(model: AIModel, system: String, turns: [Claude.Turn], key: String, lookBack: Claude.LookBack? = nil,
                        connected: Connected? = nil) -> AsyncThrowingStream<Claude.Event, Error> {
-        model.isClaude ? Claude.stream(model: model, system: system, turns: turns, key: key, lookBack: lookBack, connected: connected)
+        let model = model.viaPlan(key: key)
+        return model.provider == .claudeCode ? ClaudeCode.stream(model: model, system: system, turns: turns)
+            : model.isClaude ? Claude.stream(model: model, system: system, turns: turns, key: key, lookBack: lookBack, connected: connected)
                        : Compatible.stream(model: model, system: system, turns: turns, lookBack: lookBack, connected: connected)
     }
 }
@@ -65,7 +68,7 @@ nonisolated enum Compatible {
         return body
     }
 
-    private static func text(_ value: Any?) -> String {
+    static func text(_ value: Any?) -> String {
         if let string = value as? String { return string }
         return (value as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
     }

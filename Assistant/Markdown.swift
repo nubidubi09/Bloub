@@ -25,7 +25,19 @@ nonisolated enum MarkdownBlock: Equatable {
 }
 
 nonisolated enum Markdown {
+    /// Parsing the same text again (every typing frame redraws the answer) comes from here; bounded, thread-safe.
+    private final class Box<T>: @unchecked Sendable { let value: T; init(_ value: T) { self.value = value } }
+    private static let blockCache: NSCache<NSString, Box<[MarkdownBlock]>> = { let c = NSCache<NSString, Box<[MarkdownBlock]>>(); c.countLimit = 64; return c }()
+    private static let inlineCache: NSCache<NSString, Box<AttributedString>> = { let c = NSCache<NSString, Box<AttributedString>>(); c.countLimit = 1024; return c }()
+
     static func blocks(_ text: String) -> [MarkdownBlock] {
+        if let hit = blockCache.object(forKey: text as NSString) { return hit.value }
+        let parsed = parse(text)
+        blockCache.setObject(Box(parsed), forKey: text as NSString)
+        return parsed
+    }
+
+    private static func parse(_ text: String) -> [MarkdownBlock] {
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = [], quote: [String] = []
         var list: (ordered: Bool, start: Int, items: [String])?
@@ -83,6 +95,13 @@ nonisolated enum Markdown {
 
     /// Bold, italics, inline code and links inside one line.
     static func inline(_ text: String) -> AttributedString {
+        if let hit = inlineCache.object(forKey: text as NSString) { return hit.value }
+        let out = readInline(text)
+        inlineCache.setObject(Box(out), forKey: text as NSString)
+        return out
+    }
+
+    private static func readInline(_ text: String) -> AttributedString {
         var out = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
         // An answer can contain anything: only web, mail and memory links stay clickable, never one that starts a program.
         for (link, range) in out.runs[\.link] where link.map({ !["http", "https", "mailto", "bloub-memory"].contains($0.scheme?.lowercased() ?? "") }) == true {
@@ -127,7 +146,7 @@ struct AnswerView: View {
         let out = animate ? shown : .infinity
         VStack(alignment: .leading, spacing: 10) {
             ForEach(blocks.indices, id: \.self) { i in
-                block(blocks[i], out: out - Double(starts[i]))
+                block(blocks[i], out: min(out - Double(starts[i]), Double(blocks[i].length) + 20)) // a finished block gets the same number every frame, so it isn't drawn again
                     .opacity(out > Double(starts[i]) ? 1 : 0) // a code block's box waits for its first letter
             }
         }
@@ -168,7 +187,7 @@ struct AnswerView: View {
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                             .frame(minWidth: 18, alignment: .trailing)
-                        Text(Markdown.inline(items[i])).textRenderer(Typewriter(shown: out - Double(starts[i])))
+                        Text(Markdown.inline(items[i])).textRenderer(Typewriter(shown: min(out - Double(starts[i]), Double(starts[i + 1] - starts[i]) + 20)))
                     }
                     .opacity(out > Double(starts[i]) ? 1 : 0)
                 }

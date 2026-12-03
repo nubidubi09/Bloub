@@ -65,7 +65,7 @@ struct NotchView: View {
         HStack {
             Bloub(center: model.mascotCenter, caret: caret, typedAt: model.lastTyped,
                   entrance: model.answeredRecently ? .answered : .greet(big: model.greetBig),
-                  maxTravel: model.maxTravel, maxRight: model.maxRight, hidden: model.hidden)
+                  maxTravel: model.maxTravel, maxRight: model.maxRight, hidden: model.hidden, pausesInBackground: false)
                 .frame(width: NotchModel.mascotBox, height: NotchModel.mascotBox)
                 .padding(.leading, NotchModel.inset - 3) // the cloud starts 3 points into its box
             Spacer()
@@ -212,7 +212,7 @@ struct ThinkingDots: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             HStack(spacing: 2) { // each dot has a fixed 10-point spot, so growing never shifts the gaps
                 ForEach(0..<3, id: \.self) { i in
